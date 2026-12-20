@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Launcher for the PlexiSign desktop app (uses the project virtualenv when present).
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -x "$DIR/.venv/bin/python" ]]; then
+    exec "$DIR/.venv/bin/python" "$DIR/run.py" "$@"
+fi
+exec python3 "$DIR/run.py" "$@"

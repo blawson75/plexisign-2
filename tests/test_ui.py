@@ -1,0 +1,750 @@
+"""Offscreen UI tests: drive the real canvas with synthetic mouse/key events."""
+
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRectF, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+
+from plexisign import cutters, model  # noqa: E402
+from plexisign.ui import theme  # noqa: E402
+from plexisign.ui.main_window import MainWindow  # noqa: E402
+
+
+class UITestCase(unittest.TestCase):
+    def setUp(self):
+        app.setStyle("Fusion")
+        app.setStyleSheet(theme.STYLESHEET)
+        self.win = MainWindow()
+        self.win.resize(1440, 900)
+        self.win.show()
+        app.processEvents()
+        self.win.fit_view()
+        app.processEvents()
+        self.c = self.win.canvas
+        self.c.setFocus()
+
+    def tearDown(self):
+        self.win.dirty = False
+        self.win.close()
+        self.win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+
+    # helpers -----------------------------------------------------------
+    def pt(self, x, y):
+        p = self.c.world_to_screen(x, y)
+        return QPoint(int(round(p.x())), int(round(p.y())))
+
+    def click(self, x, y, mods=Qt.NoModifier):
+        QTest.mouseClick(self.c, Qt.LeftButton, mods, self.pt(x, y))
+        app.processEvents()
+
+    def dclick(self, x, y, mods=Qt.NoModifier):
+        QTest.mouseDClick(self.c, Qt.LeftButton, mods, self.pt(x, y))
+        app.processEvents()
+
+    def press(self, x, y, mods=Qt.NoModifier):
+        QTest.mousePress(self.c, Qt.LeftButton, mods, self.pt(x, y))
+        app.processEvents()
+
+    def move(self, x, y, mods=Qt.NoModifier):
+        QTest.mouseMove(self.c, self.pt(x, y))
+        app.processEvents()
+
+    def release(self, x, y, mods=Qt.NoModifier):
+        QTest.mouseRelease(self.c, Qt.LeftButton, mods, self.pt(x, y))
+        app.processEvents()
+
+    def drag(self, x0, y0, x1, y1, mods=Qt.NoModifier, steps=4):
+        self.press(x0, y0, mods)
+        for i in range(1, steps + 1):
+            t = i / steps
+            self.move(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, mods)
+        self.release(x1, y1, mods)
+
+    def make_rect(self, x0=50, y0=50, x1=150, y1=100):
+        self.win.set_tool("rect")
+        self.drag(x0, y0, x1, y1)
+        shapes = self.win.doc["shapes"]
+        self.assertTrue(shapes)
+        return shapes[-1]
+
+    def bbox(self, shape):
+        return model.subpaths_bbox(shape["subpaths"])
+
+    def assertBBoxAlmost(self, got, want, delta=0.9):
+        for g, w in zip(got, want):
+            self.assertAlmostEqual(g, w, delta=delta, msg=f"bbox {got} != {want}")
+
+    # tests -------------------------------------------------------------
+    def test_window_starts_empty(self):
+        self.assertEqual(self.win.doc["shapes"], [])
+        self.assertEqual(self.win.tool, "select")
+        self.assertEqual(len(self.win.fonts) > 0, True)
+
+    def test_draw_rectangle_and_select(self):
+        sh = self.make_rect(50, 50, 150, 100)
+        self.assertEqual(sh["type"], "path")
+        self.assertEqual(sh["name"], "Rectangle")
+        self.assertBBoxAlmost(self.bbox(sh), (50, 50, 150, 100))
+        self.assertEqual(self.win.tool, "select")
+        self.assertEqual(self.win.selection, [sh["id"]])
+        self.assertTrue(self.win.shape_box.isVisible())
+
+    def test_draw_ellipse_square_line(self):
+        self.win.set_tool("ellipse")
+        self.drag(100, 100, 160, 140, mods=Qt.ShiftModifier)
+        ell = self.win.doc["shapes"][-1]
+        bb = self.bbox(ell)
+        self.assertAlmostEqual(bb[2] - bb[0], bb[3] - bb[1], delta=0.9)
+        self.assertAlmostEqual(bb[2] - bb[0], 60, delta=1.0)
+        self.win.set_tool("line")
+        self.drag(200, 200, 260, 230)
+        line = self.win.doc["shapes"][-1]
+        self.assertEqual(line["closed_hint"], True)
+        self.assertFalse(line["subpaths"][0]["closed"])
+        self.assertEqual(len(line["subpaths"][0]["nodes"]), 2)
+
+    def test_select_move_undo_redo(self):
+        sh = self.make_rect()
+        self.win.set_tool("select")
+        self.drag(100, 75, 120, 85)
+        self.assertBBoxAlmost(self.bbox(sh), (70, 60, 170, 110))
+        self.win.undo()
+        self.assertBBoxAlmost(self.bbox(self.win.doc["shapes"][0]), (50, 50, 150, 100))
+        self.win.redo()
+        self.assertBBoxAlmost(self.bbox(self.win.doc["shapes"][0]), (70, 60, 170, 110))
+
+    def test_scale_and_rotate_handles(self):
+        sh = self.make_rect(50, 50, 150, 100)
+        self.win.set_tool("select")
+        bb = self.bbox(sh)
+        # drag the south-east handle
+        self.drag(bb[2], bb[3], 200, 130)
+        self.assertBBoxAlmost(self.bbox(self.win.doc["shapes"][0]), (50, 50, 200, 130), delta=1.2)
+        # shrink via north-west handle
+        bb = self.bbox(self.win.doc["shapes"][0])
+        self.drag(bb[0], bb[1], 100, 80)
+        self.assertBBoxAlmost(self.bbox(self.win.doc["shapes"][0]), (100, 80, 200, 130), delta=1.2)
+        # rotate with the rotate handle: from straight up to the right of centre
+        bb = self.bbox(self.win.doc["shapes"][0])
+        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+        rc = self.c.rotate_handle_point(bb)
+        self.press(rc[0], rc[1])
+        self.move(cx + 80, cy)
+        self.release(cx + 80, cy)
+        nb = self.bbox(self.win.doc["shapes"][0])
+        self.assertAlmostEqual(nb[2] - nb[0], 50, delta=1.5)   # width/height swapped
+        self.assertAlmostEqual(nb[3] - nb[1], 100, delta=1.5)
+
+    def test_text_place_edit_font_and_curves(self):
+        self.win.set_tool("text")
+        self.click(100, 100)
+        shapes = self.win.doc["shapes"]
+        self.assertEqual(len(shapes), 1)
+        sh = shapes[0]
+        self.assertEqual(sh["type"], "text")
+        self.assertEqual(sh["text"], "Text")
+        self.assertTrue(len(sh["subpaths"]) >= 4)
+        bb1 = self.bbox(sh)
+
+        self.win.text_edit.setPlainText("CUT")
+        self.win.text_timer.stop()
+        self.win._apply_text_edit()
+        app.processEvents()
+        sh = self.win.doc["shapes"][0]
+        self.assertEqual(sh["text"], "CUT")
+        self.assertEqual(sh["name"], "Text: CUT")
+        self.assertTrue(len(sh["subpaths"]) >= 3)
+
+        # font change
+        old_font = sh["font"]
+        other_idx = next(i for i, f in enumerate(self.win.fonts) if f["id"] != old_font)
+        self.win.font_combo.setCurrentIndex(other_idx)
+        app.processEvents()
+        self.assertNotEqual(self.win.doc["shapes"][0]["font"], old_font)
+        # size change
+        self.win.size_spin.setValue(60.0)
+        app.processEvents()
+        self.assertEqual(self.win.doc["shapes"][0]["size"], 60.0)
+        bb2 = self.bbox(self.win.doc["shapes"][0])
+        self.assertGreater(bb2[2] - bb2[0], (bb1[2] - bb1[0]) * 1.5)
+
+        # text still cuts as paths before conversion
+        tp = cutters.build_toolpath(self.win.doc["shapes"], self.win.doc["page"], self.win.doc["settings"])
+        self.assertGreaterEqual(tp["stats"]["contours"], 3)
+        self.assertGreater(tp["stats"]["cut_length_mm"], 50)
+
+        # convert to curves
+        self.win.convert_selection_to_curves()
+        sh = self.win.doc["shapes"][0]
+        self.assertEqual(sh["type"], "path")
+        self.assertTrue(sh["name"].endswith("(curves)"))
+        self.assertNotIn("text", sh)
+        # undo restores editable text
+        self.win.undo()
+        self.assertEqual(self.win.doc["shapes"][0]["type"], "text")
+        self.assertEqual(self.win.doc["shapes"][0]["text"], "CUT")
+
+    def test_double_click_text_focuses_editor(self):
+        self.win.set_tool("text")
+        self.click(100, 100)
+        sh = self.win.doc["shapes"][0]
+        bb = self.bbox(sh)
+        self.win.set_selection([])
+        self.win.set_tool("select")
+        self.dclick((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+        app.processEvents()
+        self.assertEqual(self.win.tool, "select")
+        self.assertEqual(len(self.win.selection), 1)
+        self.assertTrue(self.win.text_edit.hasFocus())
+        self.assertTrue(self.win.text_box.isVisible())
+
+
+    def test_double_click_shape_switches_to_node_tool(self):
+        sh = self.make_rect(50, 50, 150, 100)
+        self.win.set_selection([])
+        self.win.set_tool("select")
+        self.dclick(100, 75)
+        app.processEvents()
+        self.assertEqual(self.win.tool, "node")
+        self.assertEqual(self.win.selection, [sh["id"]])
+
+    def test_node_editing_add_move_smooth_delete(self):
+        sh = self.make_rect(50, 50, 150, 100)
+        sid = sh["id"]
+        self.win.set_tool("node")
+        # double click top edge midpoint inserts a node
+        self.dclick(100, 50)
+        sh = self.win.shape_by_id(sid)
+        self.assertEqual(len(sh["subpaths"][0]["nodes"]), 5)
+        self.assertEqual(len(self.win.sel_nodes), 1)
+        # drag the new node upward
+        self.drag(100, 50, 100, 25)
+        sh = self.win.shape_by_id(sid)
+        ys = [n["y"] for n in sh["subpaths"][0]["nodes"]]
+        self.assertAlmostEqual(min(ys), 25, delta=1.0)
+        # smooth it -> handles become real
+        self.win.smooth_nodes()
+        sh = self.win.shape_by_id(sid)
+        new_ni = next(i for i, n in enumerate(sh["subpaths"][0]["nodes"]) if n["y"] < 30)
+        nd = sh["subpaths"][0]["nodes"][new_ni]
+        self.assertTrue(nd["s"])
+        self.assertTrue(abs(nd["ox"] - nd["x"]) > 1e-6)
+        # drag out handle; in handle mirrors
+        self.drag(nd["ox"], nd["oy"], nd["x"] + 25, nd["y"] - 15)
+        sh = self.win.shape_by_id(sid)
+        nd = sh["subpaths"][0]["nodes"][new_ni]
+        self.assertAlmostEqual(nd["ox"], nd["x"] + 25, delta=1.2)
+        self.assertAlmostEqual(nd["ix"], nd["x"] - 25, delta=1.2)
+        self.assertAlmostEqual(nd["iy"], nd["y"] + 15, delta=1.2)
+        # corner and delete
+        self.win.corner_nodes()
+        self.assertFalse(self.win.shape_by_id(sid)["subpaths"][0]["nodes"][new_ni]["s"])
+        self.win.delete_selected_nodes()
+        sh = self.win.shape_by_id(sid)
+        self.assertEqual(len(sh["subpaths"][0]["nodes"]), 4)
+        self.assertEqual(self.win.sel_nodes, set())
+
+    def test_node_drag_moves_anchor_and_handles(self):
+        self.win.set_tool("ellipse")
+        self.drag(100, 100, 200, 160)
+        ell = self.win.doc["shapes"][0]
+        self.win.set_tool("node")
+        self.click(150, 100)  # top anchor
+        self.assertEqual(len(self.win.sel_nodes), 1)
+        self.drag(150, 100, 150, 80)
+        nd = self.win.doc["shapes"][0]["subpaths"][0]["nodes"][0]
+        self.assertAlmostEqual(nd["y"], 80, delta=1.0)
+        self.assertAlmostEqual(nd["oy"], 80, delta=1.0)  # handle moved with anchor
+
+    def test_pen_tool_closed_and_open(self):
+        self.win.set_tool("pen")
+        self.click(50, 50)
+        self.click(150, 50)
+        self.click(100, 120)
+        self.click(50, 50)  # close
+        shapes = self.win.doc["shapes"]
+        self.assertEqual(len(shapes), 1)
+        sub = shapes[0]["subpaths"][0]
+        self.assertTrue(sub["closed"])
+        self.assertEqual(len(sub["nodes"]), 3)
+        self.assertIsNone(self.c.pen)
+        # open path finished with Enter
+        self.win.set_tool("pen")
+        self.click(200, 200)
+        self.click(260, 200)
+        self.drag(300, 240, 320, 260)  # smooth node
+        QTest.keyClick(self.c, Qt.Key_Return)
+        app.processEvents()
+        self.assertEqual(len(self.win.doc["shapes"]), 2)
+        sub2 = self.win.doc["shapes"][1]["subpaths"][0]
+        self.assertFalse(sub2["closed"])
+        self.assertEqual(len(sub2["nodes"]), 3)
+        self.assertIsNone(self.c.pen)
+
+    def test_pen_single_click_escape_removes_shape(self):
+        self.win.set_tool("pen")
+        self.click(50, 50)
+        self.assertEqual(len(self.win.doc["shapes"]), 1)
+        QTest.keyClick(self.c, Qt.Key_Escape)
+        app.processEvents()
+        self.assertEqual(len(self.win.doc["shapes"]), 0)
+        self.assertEqual(len(self.win.undo_stack), 0)
+
+    def test_weld_subtract_intersect(self):
+        a = self.make_rect(50, 50, 150, 100)
+        b = self.make_rect(100, 50, 200, 100)
+        self.win.set_selection([a["id"], b["id"]])
+        self.win._apply_boolean("weld")
+        shapes = self.win.doc["shapes"]
+        self.assertEqual(len(shapes), 1)
+        self.assertBBoxAlmost(self.bbox(shapes[0]), (50, 50, 200, 100), delta=1.2)
+        self.win.undo()
+        self.assertEqual(len(self.win.doc["shapes"]), 2)
+        # subtract: topmost (B) minus A leaves 150..200
+        self.win.set_selection([s["id"] for s in self.win.doc["shapes"]])
+        self.win._apply_boolean("subtract")
+        shapes = self.win.doc["shapes"]
+        self.assertEqual(len(shapes), 1)
+        self.assertBBoxAlmost(self.bbox(shapes[0]), (150, 50, 200, 100), delta=1.2)
+        self.win.undo()
+        # intersect leaves 100..150
+        self.win.set_selection([s["id"] for s in self.win.doc["shapes"]])
+        self.win._apply_boolean("intersect")
+        shapes = self.win.doc["shapes"]
+        self.assertEqual(len(shapes), 1)
+        self.assertBBoxAlmost(self.bbox(shapes[0]), (100, 50, 150, 100), delta=1.2)
+
+    def test_outline_dialog_applies_offset(self):
+        sh = self.make_rect(100, 100, 200, 150)
+
+        class FakeDlg:
+            def __init__(self, *a, **k):
+                pass
+
+            def exec(self):
+                return QDialog.Accepted
+
+            def values(self):
+                return (5.0, "miter")
+
+        with mock.patch("plexisign.ui.main_window.OffsetDialog", FakeDlg):
+            self.win.outline_selection()
+        bb = self.bbox(self.win.doc["shapes"][0])
+        self.assertBBoxAlmost(bb, (95, 95, 205, 155), delta=1.2)
+
+    def test_break_apart_close_reverse_flip_align(self):
+        # a ring compound: topmost outer rectangle minus the inner one -> 2 contours
+        b = self.make_rect(80, 80, 170, 120)   # inner (below)
+        a = self.make_rect(50, 50, 200, 150)   # outer (topmost)
+        self.win.set_selection([a["id"], b["id"]])
+        self.win._apply_boolean("subtract")
+        self.assertEqual(len(self.win.doc["shapes"][0]["subpaths"]), 2)
+        self.win.break_apart()
+        self.assertEqual(len(self.win.doc["shapes"]), 2)
+        # reverse changes direction
+        self.win.set_selection([self.win.doc["shapes"][0]["id"]])
+        before = [dict(n) for n in self.win.doc["shapes"][0]["subpaths"][0]["nodes"]]
+        self.win.reverse_selection()
+        after = self.win.doc["shapes"][0]["subpaths"][0]["nodes"]
+        self.assertEqual((before[0]["x"], before[0]["y"]), (after[-1]["x"], after[-1]["y"]))
+        # close/open toggle
+        self.win.set_tool("line")
+        self.drag(300, 300, 350, 320)
+        line = self.win.doc["shapes"][-1]
+        self.win.set_selection([line["id"]])
+        self.win.toggle_closed()
+        self.assertTrue(self.win.shape_by_id(line["id"])["subpaths"][0]["closed"])
+        self.win.toggle_closed()
+        self.assertFalse(self.win.shape_by_id(line["id"])["subpaths"][0]["closed"])
+        # flip horizontal around bbox
+        self.win.set_selection([line["id"]])
+        bb0 = self.bbox(self.win.shape_by_id(line["id"]))
+        self.win.flip_h()
+        bb1 = self.bbox(self.win.shape_by_id(line["id"]))
+        self.assertAlmostEqual(bb0[0], bb1[0], delta=0.4)
+        self.assertAlmostEqual(bb0[2], bb1[2], delta=0.4)
+        # align two rectangles
+        r1 = self.make_rect(50, 300, 100, 340)
+        self.win.set_selection([])
+        r2 = self.make_rect(120, 380, 180, 420)
+        self.win.set_selection([r1["id"], r2["id"]])
+        self.win.align_selection("left")
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(r1["id"]))[0],
+                               self.bbox(self.win.shape_by_id(r2["id"]))[0], delta=0.5)
+        self.win.align_selection("top")
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(r1["id"]))[1],
+                               self.bbox(self.win.shape_by_id(r2["id"]))[1], delta=0.5)
+
+    def test_duplicate_select_all_nudge_delete_layers(self):
+        a = self.make_rect(50, 50, 100, 100)
+        self.win.duplicate_selection()
+        self.assertEqual(len(self.win.doc["shapes"]), 2)
+        dup = self.win.doc["shapes"][1]
+        self.assertBBoxAlmost(self.bbox(dup), (55, 55, 105, 105))
+        self.win.select_all()
+        self.assertEqual(len(self.win.selection), 2)
+        x_before = self.bbox(self.win.doc["shapes"][0])[0]
+        self.win.nudge_selection(2.0, 0.0)
+        self.assertAlmostEqual(self.bbox(self.win.doc["shapes"][0])[0], x_before + 2.0, delta=0.01)
+        # layers list mirrors doc (topmost first)
+        self.assertEqual(self.win.layers.count(), 2)
+        first_item_id = self.win.layers.item(0).data(Qt.UserRole)
+        self.assertEqual(first_item_id, dup["id"])
+        # move layer down
+        self.win.set_selection([dup["id"]])
+        self.win._move_layer(-1)
+        self.assertEqual(self.win.doc["shapes"][0]["id"], dup["id"])
+        # hide second layer via item check box
+        item = self.win.layers.item(0)
+        item.setCheckState(Qt.Unchecked)
+        app.processEvents()
+        self.assertFalse(self.win.doc["shapes"][1]["visible"])
+        # lock & delete protection
+        self.win.set_selection([a["id"]])
+        self.win.toggle_lock_layers()
+        self.assertTrue(self.win.shape_by_id(a["id"])["locked"])
+        self.win.delete_selected()
+        self.assertEqual(len(self.win.doc["shapes"]), 2)
+        self.win.toggle_lock_layers()
+        self.win.delete_selected()
+        self.assertEqual(len(self.win.doc["shapes"]), 1)
+
+    def test_property_panel_edits(self):
+        sh = self.make_rect(50, 50, 150, 100)
+        self.win.set_tool("select")
+        self.win.set_selection([sh["id"]])
+        # move via X field
+        self.win.spin_x.setValue(80.0)
+        app.processEvents()
+        self.assertAlmostEqual(self.bbox(self.win.doc["shapes"][0])[0], 80, delta=0.2)
+        # resize via W field
+        self.win.spin_w.setValue(200.0)
+        app.processEvents()
+        self.assertAlmostEqual(self.bbox(self.win.doc["shapes"][0])[2] - self.bbox(self.win.doc["shapes"][0])[0], 200, delta=0.5)
+        # fill off/on
+        self.win.fill_chk.setChecked(False)
+        app.processEvents()
+        self.assertIsNone(self.win.doc["shapes"][0]["fill"])
+        self.win.fill_chk.setChecked(True)
+        app.processEvents()
+        self.assertEqual(self.win.doc["shapes"][0]["fill"], model.DEFAULT_FILL)
+        # stroke width
+        self.win.stroke_w.setValue(1.5)
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["shapes"][0]["stroke_width"], 1.5)
+
+    def test_preview_and_gcode_profile(self):
+        self.make_rect(50, 50, 150, 100)
+        self.win.preview_btn.setChecked(True)
+        app.processEvents()
+        self.assertTrue(self.win.preview_on)
+        self.assertIsNotNone(self.win.toolpath)
+        self.assertEqual(self.win.toolpath["stats"]["contours"], 1)
+        self.assertIn("contours", self.win.preview_stats.text())
+        # switching to G-code updates ranges & output
+        idx = self.win.profile_combo.findData("gcode")
+        self.win.profile_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.assertEqual(self.win.doc["settings"]["profile"], "gcode")
+        self.assertEqual(self.win.speed_spin.value(), 1200.0)
+        tp, out = self.win._build_cutter_output()
+        self.assertIn("G21", out)
+        self.assertEqual(tp["stats"]["contours"], 1)
+        # overcut setting triggers preview refresh
+        self.win.overcut_spin.setValue(1.0)
+        app.processEvents()
+        self.assertEqual(self.win.doc["settings"]["overcut"], 1.0)
+        _, out = self.win._build_cutter_output()
+        self.assertIn("G1 Z-0.500", out)
+        self.win.preview_btn.setChecked(False)
+        app.processEvents()
+        self.assertFalse(self.win.preview_on)
+        self.assertIsNone(self.win.toolpath)
+
+    def test_lynx_profile_defaults_are_applied_and_editable(self):
+        idx = self.win.profile_combo.findData("lynx_s60")
+        self.assertGreaterEqual(idx, 0)
+        self.win.profile_combo.setCurrentIndex(idx)
+        app.processEvents()
+        settings = self.win.doc["settings"]
+        self.assertEqual(settings["profile"], "lynx_s60")
+        self.assertEqual(self.win.baud_combo.currentData(), 9600)
+        self.assertEqual(self.win.data_bits_combo.currentData(), 8)
+        self.assertEqual(self.win.parity_combo.currentData(), "none")
+        self.assertEqual(self.win.stop_bits_combo.currentData(), 1)
+        self.assertEqual(self.win.flow_combo.currentData(), "none")
+        self.assertIn("HP-GL/HP-GL/2", self.win.profile_note.text())
+
+        self.win.baud_combo.setCurrentIndex(self.win.baud_combo.findData(19200))
+        self.win.data_bits_combo.setCurrentIndex(self.win.data_bits_combo.findData(7))
+        self.win.parity_combo.setCurrentIndex(self.win.parity_combo.findData("even"))
+        self.win.stop_bits_combo.setCurrentIndex(self.win.stop_bits_combo.findData(2))
+        self.win.flow_combo.setCurrentIndex(self.win.flow_combo.findData("rtscts"))
+        app.processEvents()
+        self.assertEqual(settings["baud"], 19200)
+        self.assertEqual(settings["data_bits"], 7)
+        self.assertEqual(settings["parity"], "even")
+        self.assertEqual(settings["stop_bits"], 2.0)
+        self.assertEqual(settings["flow"], "rtscts")
+
+    def test_invalid_serial_combo_index_is_ignored(self):
+        previous = dict(self.win.doc["settings"])
+        self.win._on_combo_setting("data_bits", self.win.data_bits_combo, -1, int)
+        self.assertEqual(self.win.doc["settings"], previous)
+
+    def test_import_svg_and_project_roundtrip(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100">'
+               '<path id="star" d="M20 20 L60 20 L60 60 L20 60 Z" fill="#ff8800" stroke="#000000" stroke-width="1"/>'
+               '<circle cx="120" cy="50" r="20" fill="none" stroke="#0000ff" stroke-width="0.5"/></svg>')
+        with tempfile.TemporaryDirectory() as td:
+            svg_path = os.path.join(td, "art.svg")
+            with open(svg_path, "w") as fh:
+                fh.write(svg)
+            self.assertTrue(self.win.import_svg_path(svg_path))
+            self.assertEqual(len(self.win.doc["shapes"]), 2)
+            self.assertEqual(len(self.win.selection), 2)
+            self.assertEqual(self.win.doc["shapes"][1]["stroke"], "#0000ff")
+            # save project and reload into a second window
+            proj = os.path.join(td, "job.plexisign")
+            self.win.current_path = proj
+            self.assertTrue(self.win.save_project())
+            self.assertFalse(self.win.dirty)
+            win2 = MainWindow()
+            win2.show()
+            app.processEvents()
+            self.assertTrue(win2.open_path(proj))
+            self.assertEqual(len(win2.doc["shapes"]), 2)
+            self.assertIn("job.plexisign", win2.windowTitle())
+            win2.dirty = False
+            win2.close()
+            win2.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            app.processEvents()
+
+    def test_zoom_and_pan(self):
+        z0 = self.win.zoom
+        px0 = self.win.pan_x
+        self.win.zoom_at(self.c.world_to_screen(100, 100), 1.25)
+        self.assertAlmostEqual(self.win.zoom, z0 * 1.25, places=5)
+        # world point under cursor unchanged
+        w = self.c.screen_to_world(self.c.world_to_screen(100, 100))
+        self.assertAlmostEqual(w.x(), 100, places=3)
+        # space-drag pans
+        QTest.keyPress(self.c, Qt.Key_Space)
+        self.c.drag = {"kind": "pan", "start": self.c.world_to_screen(0, 0), "pan": (self.win.pan_x, self.win.pan_y)}
+        target = self.c.world_to_screen(10, 10)
+        QTest.mouseMove(self.c, QPoint(int(target.x()), int(target.y())))
+        self.c.drag = None
+        QTest.keyRelease(self.c, Qt.Key_Space)
+        self.assertNotAlmostEqual(self.win.pan_x, px0)
+
+    def test_tool_shortcuts_and_delete(self):
+        sh = self.make_rect()
+        QTest.keyClick(self.c, Qt.Key_V)
+        self.assertEqual(self.win.tool, "select")
+        QTest.keyClick(self.c, Qt.Key_P)
+        self.assertEqual(self.win.tool, "pen")
+        QTest.keyClick(self.c, Qt.Key_Escape)
+        self.win.set_tool("select")
+        self.win.set_selection([sh["id"]])
+        self.c.setFocus()
+        QTest.keyClick(self.c, Qt.Key_Delete)
+        app.processEvents()
+        self.assertEqual(len(self.win.doc["shapes"]), 0)
+
+    def test_f_key_fits_only_from_canvas_and_typing_letter_in_editor_is_safe(self):
+        self.win.zoom = 9.0
+        self.c.setFocus()
+        QTest.keyClick(self.c, Qt.Key_F)
+        app.processEvents()
+        self.assertLess(self.win.zoom, 9.0)
+        # Typing 'f' inside the text editor must not trigger Fit or a tool change.
+        self.win.set_tool("text")
+        self.click(100, 100)
+        z = self.win.zoom
+        self.win.font_combo.setFocus()
+        QTest.keyClick(self.win.text_edit, Qt.Key_F)
+        QTest.keyClick(self.win.text_edit, Qt.Key_V)
+        app.processEvents()
+        self.assertEqual(self.win.zoom, z)
+        self.assertEqual(self.win.tool, "select")
+
+    @staticmethod
+    def _make_trace_png(path):
+        img = QImage(240, 180, QImage.Format_RGB32)
+        img.fill(QColor("#ffffff"))
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#000000"))
+        p.drawEllipse(QRectF(20, 20, 100, 120))
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QRectF(50, 55, 40, 50))
+        p.setBrush(QColor("#000000"))
+        p.drawRect(QRectF(150, 40, 60, 90))
+        p.end()
+        img.save(path)
+
+    def test_trace_dialog_defaults_and_live_update(self):
+        from plexisign import trace
+        from plexisign.ui.dialogs import TraceDialog
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "logo.png")
+            self._make_trace_png(path)
+            dlg = TraceDialog(self.win, path, initial_width=80.0)
+            app.processEvents()
+            self.assertIsNotNone(dlg.values())
+            self.assertEqual(dlg.values().contours, 3)
+            self.assertAlmostEqual(dlg.values().width_mm, 80.0, places=1)
+            self.assertTrue(dlg.ok_btn.isEnabled())
+            self.assertIn("3 contours", dlg.info.text())
+            # raising the simplification tolerance reduces node count
+            nodes_before = dlg.values().nodes
+            dlg.simplify.setValue(2.0)
+            dlg._timer.stop()
+            dlg._run()
+            self.assertLess(dlg.values().nodes, nodes_before)
+            self.assertEqual(dlg.values().contours, 3)
+            # inverting a mostly-white logo traces the white background instead
+            dlg.invert.setChecked(True)
+            dlg._timer.stop()
+            dlg._run()
+            self.assertIsNotNone(dlg.values())
+            dlg.close()
+
+    def test_trace_image_path_adds_centred_shape_and_undo(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "logo.png")
+            self._make_trace_png(path)
+
+            def accept_modal():
+                dlg = app.activeModalWidget()
+                if dlg is not None:
+                    dlg.accept()
+
+            QTimer.singleShot(250, accept_modal)
+            ok = self.win.trace_image_path(path, width_mm=120.0)
+            app.processEvents()
+            self.assertTrue(ok)
+            shapes = self.win.doc["shapes"]
+            self.assertEqual(len(shapes), 1)
+            sh = shapes[0]
+            self.assertEqual(sh["type"], "path")
+            self.assertEqual(sh["name"], "Trace: logo.png")
+            self.assertEqual(len(sh["subpaths"]), 3)
+            bb = self.bbox(sh)
+            # width is close to the requested 120 mm (simplify can pull in extremes)
+            self.assertAlmostEqual(bb[2] - bb[0], 120.0, delta=1.5)
+            # centred on the 600 x 600 page
+            self.assertAlmostEqual((bb[0] + bb[2]) / 2.0, 300.0, delta=1.0)
+            self.assertAlmostEqual((bb[1] + bb[3]) / 2.0, 300.0, delta=1.0)
+            self.assertEqual(self.win.selection, [sh["id"]])
+            self.assertIn("Traced 3 contours", self.win.hint_label.text())
+            self.assertTrue(self.win.dirty)
+            self.assertTrue(self.win.shape_box.isVisible())
+            # undo removes the traced shape again
+            self.win.undo()
+            self.assertEqual(self.win.doc["shapes"], [])
+            self.win.redo()
+            self.assertEqual(len(self.win.doc["shapes"]), 1)
+
+    def test_trace_bad_image_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            bogus = os.path.join(td, "not_an_image.png")
+            with open(bogus, "wb") as fh:
+                fh.write(b"not a png")
+            with mock.patch("plexisign.ui.main_window.QMessageBox.warning") as warn:
+                self.assertFalse(self.win.trace_image_path(bogus))
+            warn.assert_called_once()
+            self.assertEqual(self.win.doc["shapes"], [])
+
+    def test_color_separation_checkbox_preview_and_output(self):
+        a = self.make_rect(50, 50, 120, 100)
+        a["fill"] = "#ef4444"
+        b = self.make_rect(200, 50, 270, 100)
+        b["fill"] = "#2563eb"
+        c = self.make_rect(120, 200, 190, 250)
+        c["fill"] = "#ef4444"
+        self.win.set_selection([])
+        self.win.doc_changed()
+        self.win.preview_btn.setChecked(True)
+        app.processEvents()
+        self.assertEqual(self.win.toolpath["stats"]["passes"], 1)
+        self.assertFalse(self.win.color_chk.isChecked())
+        # switch colour separation on
+        self.win.color_chk.setChecked(True)
+        app.processEvents()
+        self.assertTrue(self.win.doc["settings"]["by_color"])
+        tp = self.win.toolpath
+        self.assertEqual(tp["stats"]["passes"], 2)
+        self.assertEqual([c["pass"] for c in tp["contours"]], [1, 1, 2])
+        self.assertEqual([c["color"] for c in tp["contours"]], ["#ef4444", "#ef4444", "#2563eb"])
+        self.assertIn("2 colour passes", self.win.preview_stats.text())
+        self.assertIn("P2 #2563eb", self.win.preview_stats.text())
+        _, hpgl = self.win._build_cutter_output()
+        self.assertIn("SP2;", hpgl)
+        idx = self.win.profile_combo.findData("gcode")
+        self.win.profile_combo.setCurrentIndex(idx)
+        app.processEvents()
+        # colour separation survives the profile switch
+        self.assertTrue(self.win.doc["settings"]["by_color"])
+        _, gcode = self.win._build_cutter_output()
+        self.assertIn("M0 ; change to colour #2563eb", gcode)
+        # off again -> single pass
+        self.win.color_chk.setChecked(False)
+        app.processEvents()
+        self.assertEqual(self.win.toolpath["stats"]["passes"], 1)
+        self.assertNotIn("colour passes", self.win.preview_stats.text())
+        self.win.preview_btn.setChecked(False)
+        app.processEvents()
+
+    def test_send_to_cutter_worker_over_pty(self):
+        import pty
+        import select
+        import time
+        self.make_rect(50, 50, 150, 100)
+        master, slave = pty.openpty()
+        name = os.ttyname(slave)
+        _, expected = self.win._build_cutter_output()
+        self.assertTrue(expected.startswith("IN;"))
+        self.win.port_combo.setEditText(name)
+        got = bytearray()
+        try:
+            with mock.patch("plexisign.ui.main_window.QMessageBox.information") as info, \
+                 mock.patch("plexisign.ui.main_window.QMessageBox.warning") as warn:
+                self.win.send_to_cutter()
+                deadline = time.time() + 10.0
+                while time.time() < deadline:
+                    app.processEvents()
+                    r, _, _ = select.select([master], [], [], 0.02)
+                    if r:
+                        got.extend(os.read(master, 65536))
+                    if self.win.worker is None and len(got) >= len(expected):
+                        break
+                app.processEvents()
+            self.assertIsNone(self.win.worker)
+            self.assertEqual(bytes(got), expected.encode("ascii"))
+            self.assertEqual(self.win.doc["settings"]["port"], name)
+            self.assertTrue(self.win.dirty)
+            info.assert_called_once()
+            warn.assert_not_called()
+            self.assertIn("Sent", self.win.hint_label.text())
+            self.assertTrue(self.win.send_btn.isEnabled())
+        finally:
+            os.close(master)
+            os.close(slave)
+
+
+if __name__ == "__main__":
+    unittest.main()

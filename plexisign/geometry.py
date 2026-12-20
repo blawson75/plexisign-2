@@ -1,0 +1,182 @@
+"""Area geometry operations (weld, subtract, intersect, offset, simplify).
+
+Curves are flattened to polygons at a fine tolerance, processed with Shapely
+and converted back to straight-segment subpaths.  Subpaths of a shape are
+combined with the even-odd rule, so holes behave as expected.
+"""
+
+from __future__ import annotations
+
+import math
+
+import shapely
+from shapely.geometry import GeometryCollection, MultiPolygon, Polygon
+from shapely.ops import unary_union
+
+from .model import closed_ring, subpath_from_points
+
+FLATTEN_TOL = 0.05
+
+
+def _polygons(geom):
+    """Extract the polygonal parts of an arbitrary geometry as a list."""
+    if geom is None or geom.is_empty:
+        return []
+    if isinstance(geom, Polygon):
+        return [geom] if geom.area > 1e-12 else []
+    if isinstance(geom, (MultiPolygon, GeometryCollection)):
+        out = []
+        for g in geom.geoms:
+            out.extend(_polygons(g))
+        return out
+    return []
+
+
+def _clean(geom):
+    """Repair invalid geometry and return a polygonal geometry (or None)."""
+    if geom is None or geom.is_empty:
+        return None
+    cleaned = shapely.make_valid(geom)
+    polys = _polygons(cleaned)
+    if not polys:
+        return None
+    return unary_union(polys)
+
+
+def evenodd_geometry(subpaths, tol=FLATTEN_TOL):
+    """Combine closed subpaths of one shape using the even-odd rule."""
+    geom = None
+    for sub in subpaths:
+        ring = closed_ring(sub, tol)
+        if ring is None:
+            continue
+        try:
+            poly = Polygon(ring)
+            if not poly.is_valid:
+                poly = _clean(poly)
+            if poly is None or poly.is_empty:
+                continue
+        except Exception:
+            continue
+        geom = poly if geom is None else geom.symmetric_difference(poly)
+        geom = _clean(geom)
+    return geom
+
+
+def geometry_to_subpaths(geom, decimals=3, min_edge=1e-4):
+    """Convert polygonal geometry to closed, straight-segment subpaths."""
+    out = []
+    for poly in _polygons(geom):
+        rings = [poly.exterior] + list(poly.interiors)
+        for ring in rings:
+            pts = [(round(x, decimals), round(y, decimals)) for x, y in ring.coords]
+            deduped = []
+            for p in pts:
+                if not deduped or abs(p[0] - deduped[-1][0]) > min_edge or abs(p[1] - deduped[-1][1]) > min_edge:
+                    deduped.append(p)
+            if len(deduped) > 1 and deduped[0] == deduped[-1]:
+                deduped.pop()
+            if len(deduped) >= 3:
+                out.append(subpath_from_points(deduped, closed=True))
+    return out
+
+
+def boolean_op(op, shape_subpaths, tol=FLATTEN_TOL):
+    """Run a boolean operation over a list of shapes (each a subpath list).
+
+    ``weld``      union of all shapes
+    ``subtract``  first shape minus the union of the remaining shapes
+    ``intersect`` intersection of all shapes
+    """
+    geoms = []
+    for subpaths in shape_subpaths:
+        g = evenodd_geometry(subpaths, tol)
+        if g is not None:
+            geoms.append(g)
+    if not geoms:
+        return []
+    if op == "weld":
+        result = geoms[0]
+        for g in geoms[1:]:
+            result = _clean(result.union(g))
+    elif op == "subtract":
+        result = geoms[0]
+        for g in geoms[1:]:
+            result = _clean(result.difference(g))
+            if result is None:
+                break
+    elif op == "intersect":
+        result = geoms[0]
+        for g in geoms[1:]:
+            result = _clean(result.intersection(g))
+            if result is None:
+                break
+    else:
+        raise ValueError(f"unknown boolean operation: {op}")
+    if result is None:
+        return []
+    return geometry_to_subpaths(result)
+
+
+def offset_subpaths(subpaths, distance, join="round", miter_limit=4.0,
+                    tol=FLATTEN_TOL, quad_segs=12):
+    """Grow (positive) or shrink (negative) a shape's outline."""
+    geom = evenodd_geometry(subpaths, tol)
+    if geom is None:
+        return []
+    join_style = {"round": 1, "miter": 2, "bevel": 3}.get(join, 1)
+    result = geom.buffer(float(distance), quad_segs=quad_segs,
+                         join_style=join_style, mitre_limit=float(miter_limit))
+    result = _clean(result)
+    if result is None:
+        return []
+    return geometry_to_subpaths(result)
+
+
+def simplify_subpaths(subpaths, tolerance, tol=FLATTEN_TOL):
+    """Reduce node count while keeping the outline within ``tolerance`` mm."""
+    geom = evenodd_geometry(subpaths, tol)
+    if geom is None:
+        return []
+    result = geom.simplify(max(0.0, float(tolerance)), preserve_topology=True)
+    result = _clean(result)
+    if result is None:
+        return []
+    return geometry_to_subpaths(result)
+
+
+def point_in_ring(x, y, ring):
+    """Ray-casting point-in-polygon for a list of (x, y) with closing point."""
+    inside = False
+    n = len(ring)
+    j = n - 1
+    for i in range(n):
+        xi, yi = ring[i]
+        xj, yj = ring[j]
+        if (yi > y) != (yj > y):
+            xint = (xj - xi) * (y - yi) / (yj - yi) + xi
+            if x < xint:
+                inside = not inside
+        j = i
+    return inside
+
+
+def signed_area(points):
+    """Shoelace area.  Positive means clockwise on screen (y down)."""
+    area = 0.0
+    n = len(points)
+    for i in range(n):
+        x1, y1 = points[i]
+        x2, y2 = points[(i + 1) % n]
+        area += x1 * y2 - x2 * y1
+    return area * 0.5
+
+
+def arc_length(points, closed=False):
+    total = 0.0
+    n = len(points)
+    for i in range(n - 1):
+        total += math.dist(points[i], points[i + 1])
+    if closed and n > 2:
+        total += math.dist(points[-1], points[0])
+    return total

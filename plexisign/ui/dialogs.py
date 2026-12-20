@@ -1,0 +1,324 @@
+"""Dialogs and the serial-send worker thread."""
+
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QRectF, QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFormLayout, QHBoxLayout, QLabel, QSizePolicy, QSpinBox,
+                               QVBoxLayout, QWidget)
+
+from .. import serial_send, trace
+
+
+class OffsetDialog(QDialog):
+    def __init__(self, parent=None, initial=2.0):
+        super().__init__(parent)
+        self.setWindowTitle("Outline / Offset")
+        self.setModal(True)
+        self.setMinimumWidth(340)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 14)
+        lay.setSpacing(10)
+        info = QLabel("Grows or shrinks closed shapes by a distance. Positive values "
+                      "expand the outline, negative values pull it inward.")
+        info.setWordWrap(True)
+        info.setObjectName("Muted")
+        lay.addWidget(info)
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.distance = QDoubleSpinBox()
+        self.distance.setRange(-5000.0, 5000.0)
+        self.distance.setDecimals(2)
+        self.distance.setSingleStep(0.5)
+        self.distance.setSuffix(" mm")
+        self.distance.setValue(float(initial))
+        self.distance.selectAll()
+        form.addRow("Distance", self.distance)
+        self.join = QComboBox()
+        self.join.addItem("Round corners", "round")
+        self.join.addItem("Miter corners", "miter")
+        self.join.addItem("Bevel corners", "bevel")
+        form.addRow("Corner style", self.join)
+        lay.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Apply")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def values(self):
+        return float(self.distance.value()), self.join.currentData()
+
+
+class SimplifyDialog(QDialog):
+    def __init__(self, parent=None, initial=0.2):
+        super().__init__(parent)
+        self.setWindowTitle("Simplify Paths")
+        self.setModal(True)
+        self.setMinimumWidth(340)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 14)
+        lay.setSpacing(10)
+        info = QLabel("Reduces the number of nodes while keeping the outline within the "
+                      "given tolerance. Curves become straight segments.")
+        info.setWordWrap(True)
+        info.setObjectName("Muted")
+        lay.addWidget(info)
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.tolerance = QDoubleSpinBox()
+        self.tolerance.setRange(0.01, 100.0)
+        self.tolerance.setDecimals(2)
+        self.tolerance.setSingleStep(0.05)
+        self.tolerance.setSuffix(" mm")
+        self.tolerance.setValue(float(initial))
+        self.tolerance.selectAll()
+        form.addRow("Tolerance", self.tolerance)
+        lay.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Simplify")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def value(self):
+        return float(self.tolerance.value())
+
+
+class TracePreview(QWidget):
+    """Shows the source bitmap dimmed with the traced contours overlaid."""
+
+    def __init__(self, pixmap, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(360, 300)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.pixmap = pixmap
+        self.result = None
+        self.error = ""
+
+    def set_result(self, result, error=""):
+        self.result = result
+        self.error = error
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.fillRect(self.rect(), QColor("#eef2f7"))
+        margin = 18.0
+        avail_w = max(10.0, self.width() - 2 * margin)
+        avail_h = max(10.0, self.height() - 2 * margin)
+        pm = self.pixmap
+        res = self.result
+        if res is not None and pm is not None and not pm.isNull():
+            # Fit the *image* so traced contours line up with the artwork.
+            iw, ih = pm.width(), pm.height()
+            scale = min(avail_w / iw, avail_h / ih)
+            dw, dh = iw * scale, ih * scale
+            ox = (self.width() - dw) / 2.0
+            oy = (self.height() - dh) / 2.0
+            target = QRectF(ox, oy, dw, dh)
+            p.setOpacity(0.55)
+            p.drawPixmap(target, pm, QRectF(0, 0, iw, ih))
+            p.setOpacity(1.0)
+            p.setPen(QPen(QColor("#cbd5e1"), 1.0))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(target)
+            min_x, min_y, span_x, span_y, gw, gh = res.ink_box
+            sx = dw / max(1e-9, float(gw))
+            sy = dh / max(1e-9, float(gh))
+
+            def to_preview(x_mm, y_mm):
+                gx = min_x + (x_mm / max(1e-9, res.width_mm)) * span_x
+                gy = min_y + (y_mm / max(1e-9, res.height_mm)) * span_y
+                return ox + (gx + 0.5) * sx, oy + (gy + 0.5) * sy
+
+            path = QPainterPath()
+            for sub in res.subpaths:
+                nodes = sub.get("nodes", [])
+                if not nodes:
+                    continue
+                x0, y0 = to_preview(nodes[0]["x"], nodes[0]["y"])
+                path.moveTo(x0, y0)
+                for nd in nodes[1:]:
+                    path.lineTo(*to_preview(nd["x"], nd["y"]))
+                if sub.get("closed"):
+                    path.closeSubpath()
+            path.setFillRule(Qt.OddEvenFill)
+            p.setPen(QPen(QColor("#1d4ed8"), 1.5))
+            p.setBrush(QColor(37, 99, 235, 70))
+            p.drawPath(path)
+        elif self.error:
+            p.setPen(QColor("#b91c1c"))
+            f = p.font()
+            f.setPixelSize(12)
+            p.setFont(f)
+            p.drawText(self.rect().adjusted(24, 24, -24, -24),
+                       Qt.AlignCenter | Qt.TextWordWrap, self.error)
+        p.end()
+
+
+class TraceDialog(QDialog):
+    """Options and live preview for tracing a bitmap into vector outlines."""
+
+    def __init__(self, parent=None, path="", initial_width=100.0):
+        super().__init__(parent)
+        self.setWindowTitle("Trace Image")
+        self.setModal(True)
+        self.resize(860, 580)
+        self.path = path
+        self.result = None
+        self._error = ""
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(14, 14, 14, 12)
+        root.setSpacing(14)
+
+        self.preview = TracePreview(QPixmap(path))
+        root.addWidget(self.preview, 1)
+
+        side = QVBoxLayout()
+        side.setSpacing(8)
+        title = QLabel("TRACE BITMAP")
+        title.setObjectName("SectionTitle")
+        side.addWidget(title)
+        name = QLabel(os.path.basename(path))
+        name.setObjectName("Muted")
+        name.setWordWrap(True)
+        side.addWidget(name)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.threshold = QSpinBox()
+        self.threshold.setRange(0, 255)
+        self.threshold.setValue(128)
+        self.threshold.setToolTip("Pixels darker than this level become filled shapes. "
+                                  "Raise it to capture more detail, lower it to drop noise.")
+        form.addRow("Threshold", self.threshold)
+        self.invert = QCheckBox("Trace light areas")
+        self.invert.setToolTip("Invert the selection: trace bright pixels instead of dark ones")
+        form.addRow("", self.invert)
+        self.smoothing = QSpinBox()
+        self.smoothing.setRange(0, 3)
+        self.smoothing.setValue(1)
+        self.smoothing.setSuffix(" pass")
+        self.smoothing.setToolTip("Smooths jagged edges before tracing. 0 keeps the raw pixels.")
+        form.addRow("Smoothing", self.smoothing)
+        self.simplify = QDoubleSpinBox()
+        self.simplify.setRange(0.0, 20.0)
+        self.simplify.setDecimals(2)
+        self.simplify.setSingleStep(0.05)
+        self.simplify.setValue(0.25)
+        self.simplify.setSuffix(" mm")
+        self.simplify.setToolTip("Node reduction tolerance: larger values give fewer nodes and simpler cuts.")
+        form.addRow("Simplify", self.simplify)
+        self.width = QDoubleSpinBox()
+        self.width.setRange(1.0, 20000.0)
+        self.width.setDecimals(1)
+        self.width.setSingleStep(5.0)
+        self.width.setValue(float(initial_width))
+        self.width.setSuffix(" mm")
+        self.width.setToolTip("Width of the traced shape on the page (height follows the image proportions)")
+        form.addRow("Width", self.width)
+        side.addLayout(form)
+
+        self.info = QLabel("Tracing…")
+        self.info.setObjectName("Stat")
+        self.info.setWordWrap(True)
+        side.addWidget(self.info)
+        side.addStretch(1)
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.ok_btn = self.buttons.button(QDialogButtonBox.Ok)
+        self.ok_btn.setText("Place on page")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        side.addWidget(self.buttons)
+
+        holder = QWidget()
+        holder.setFixedWidth(270)
+        holder.setLayout(side)
+        root.addWidget(holder)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(140)
+        self._timer.timeout.connect(self._run)
+        self.threshold.valueChanged.connect(self._schedule)
+        self.invert.toggled.connect(self._schedule)
+        self.smoothing.valueChanged.connect(self._schedule)
+        self.simplify.valueChanged.connect(self._schedule)
+        self.width.valueChanged.connect(self._schedule)
+        self._run()
+
+    def _schedule(self, *_):
+        self._timer.start()
+
+    def _run(self):
+        try:
+            res = trace.trace_image(
+                self.path,
+                threshold=int(self.threshold.value()),
+                invert=bool(self.invert.isChecked()),
+                blur=int(self.smoothing.value()),
+                simplify_mm=float(self.simplify.value()),
+                target_width_mm=float(self.width.value()),
+            )
+        except Exception as exc:  # noqa: BLE001 - shown to the user in the dialog
+            self.result = None
+            self._error = str(exc)
+            self.info.setText(self._error)
+            self.info.setStyleSheet("color: #b91c1c;")
+            self.ok_btn.setEnabled(False)
+            self.preview.set_result(None, self._error)
+            return
+        self.result = res
+        self._error = ""
+        self.info.setStyleSheet("")
+        self.info.setText(
+            f"{res.contours} contour{'s' if res.contours != 1 else ''} · {res.nodes} nodes\n"
+            f"{res.width_mm:.1f} × {res.height_mm:.1f} mm on the page\n"
+            f"Source {res.source_px[0]} × {res.source_px[1]} px (traced at {res.grid_px[0]} × {res.grid_px[1]})")
+        self.ok_btn.setEnabled(True)
+        self.preview.set_result(res, "")
+
+    def accept(self):
+        if self._timer.isActive():
+            self._timer.stop()
+            self._run()
+        if self.result is not None:
+            super().accept()
+
+    def values(self):
+        return self.result
+
+
+class SendWorker(QThread):
+    progress = Signal(int, int)
+    succeeded = Signal(int)
+    failed = Signal(str)
+
+    def __init__(self, port, data, baud, flow, data_bits=8, parity="none",
+                 stop_bits=1, parent=None):
+        super().__init__(parent)
+        self.port = port
+        self.data = data
+        self.baud = int(baud)
+        self.flow = flow
+        self.data_bits = int(data_bits)
+        self.parity = parity
+        self.stop_bits = float(stop_bits)
+
+    def run(self):
+        try:
+            sent = serial_send.send_bytes(
+                self.port, self.data, baud=self.baud, flow=self.flow,
+                data_bits=self.data_bits, parity=self.parity,
+                stop_bits=self.stop_bits,
+                progress=lambda s, t: self.progress.emit(s, t))
+            self.succeeded.emit(sent)
+        except Exception as exc:  # noqa: BLE001 - report any failure to the UI
+            self.failed.emit(str(exc))

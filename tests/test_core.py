@@ -1,0 +1,514 @@
+"""Backend tests for PlexiSign geometry, fonts, cutters and formats."""
+
+import math
+import os
+import re
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from plexisign import cutters, fonts, formats, geometry, model
+from plexisign.model import (ellipse_subpaths, make_shape, new_document,
+                             rect_subpaths, subpaths_bbox)
+
+
+def rect_shape(x, y, w, h, **kw):
+    return make_shape(subpaths=rect_subpaths(x, y, w, h), name="Rect", **kw)
+
+
+class GeometryTests(unittest.TestCase):
+    def test_ellipse_bbox(self):
+        subs = ellipse_subpaths(100, 100, 50, 20)
+        bb = subpaths_bbox(subs, 0.01)
+        for got, want in zip(bb, (50, 80, 150, 120)):
+            self.assertAlmostEqual(got, want, places=3)
+
+    def test_weld_overlapping(self):
+        a = rect_subpaths(0, 0, 20, 20)
+        b = rect_subpaths(10, 0, 20, 20)
+        out = geometry.boolean_op("weld", [a, b])
+        self.assertEqual(len(out), 1)
+        bb = subpaths_bbox(out)
+        self.assertAlmostEqual(bb[0], 0, places=2)
+        self.assertAlmostEqual(bb[2], 30, places=2)
+        # area of result ring
+        pts = [(n["x"], n["y"]) for n in out[0]["nodes"]]
+        self.assertAlmostEqual(abs(geometry.signed_area(pts)), 600, places=1)
+
+    def test_subtract_creates_hole(self):
+        base = rect_subpaths(0, 0, 40, 40)
+        cut = rect_subpaths(10, 10, 20, 20)
+        out = geometry.boolean_op("subtract", [base, cut])
+        # outer ring + hole ring (hole comes from difference -> polygon with interior)
+        self.assertEqual(len(out), 2)
+        areas = sorted(abs(geometry.signed_area([(n["x"], n["y"]) for n in s["nodes"]])) for s in out)
+        self.assertAlmostEqual(areas[0], 400, places=1)    # hole ring
+        self.assertAlmostEqual(areas[1], 1600, places=1)   # outer ring
+
+    def test_intersect(self):
+        a = rect_subpaths(0, 0, 20, 20)
+        b = rect_subpaths(10, 10, 20, 20)
+        out = geometry.boolean_op("intersect", [a, b])
+        pts = [(n["x"], n["y"]) for n in out[0]["nodes"]]
+        self.assertAlmostEqual(abs(geometry.signed_area(pts)), 100, places=1)
+
+    def test_evenodd_hole(self):
+        # ring made of two nested same-direction squares -> hole
+        outer = rect_subpaths(0, 0, 40, 40)[0]
+        inner = rect_subpaths(10, 10, 20, 20)[0]
+        g = geometry.evenodd_geometry([outer, inner])
+        self.assertAlmostEqual(g.area, 1200, places=1)
+        self.assertEqual(len(g.interiors), 1)
+
+    def test_offset_outward_and_inward(self):
+        sub = rect_subpaths(10, 10, 20, 20)
+        grown = geometry.offset_subpaths(sub, 5, join="miter")
+        bb = subpaths_bbox(grown)
+        self.assertAlmostEqual(bb[0], 5, places=1)
+        self.assertAlmostEqual(bb[2], 35, places=1)
+        shrunk = geometry.offset_subpaths(sub, -3, join="miter")
+        bb = subpaths_bbox(shrunk)
+        self.assertAlmostEqual(bb[0], 13, places=1)
+        self.assertAlmostEqual(bb[2], 27, places=1)
+
+    def test_simplify_circle(self):
+        subs = ellipse_subpaths(50, 50, 20, 20)
+        simple = geometry.simplify_subpaths(subs, 0.5)
+        self.assertEqual(len(simple), 1)
+        self.assertLess(len(simple[0]["nodes"]), 30)
+        bb = subpaths_bbox(simple)
+        self.assertAlmostEqual(bb[2] - bb[0], 40, delta=1.0)
+
+
+class FontTests(unittest.TestCase):
+    def test_list_fonts(self):
+        lst = fonts.list_fonts()
+        self.assertGreater(len(lst), 0)
+        self.assertIn("label", lst[0])
+
+    def test_outline_text(self):
+        f = fonts.list_fonts()[0]["id"]
+        subs = fonts.outline_text("OPEN", f, 25.4)
+        self.assertGreater(len(subs), 0)
+        bb = subpaths_bbox(subs)
+        self.assertGreater(bb[2] - bb[0], 40)
+        self.assertGreater(bb[3] - bb[1], 10)
+        # baseline origin at 0,0: text sits above baseline (negative y)
+        self.assertLess(bb[1], 0)
+
+    def test_multiline_and_tracking(self):
+        f = fonts.list_fonts()[0]["id"]
+        one = subpaths_bbox(fonts.outline_text("AB", f, 20))
+        tracked = subpaths_bbox(fonts.outline_text("AB", f, 20, tracking=5))
+        self.assertGreater(tracked[2] - tracked[0], one[2] - one[0] + 4)
+        two = subpaths_bbox(fonts.outline_text("A\nB", f, 20))
+        self.assertGreater(two[3] - two[1], (one[3] - one[1]) + 10)
+
+
+class CutterTests(unittest.TestCase):
+    def test_toolpath_and_hpgl(self):
+        doc = new_document(300, 200)
+        doc["shapes"].append(rect_shape(10, 20, 100, 50))
+        tp = cutters.build_toolpath(doc["shapes"], doc["page"], {"profile": "hpgl"})
+        self.assertEqual(tp["stats"]["contours"], 1)
+        self.assertAlmostEqual(tp["stats"]["cut_length_mm"], 300, places=1)
+        text = cutters.generate_output(tp, doc["page"], {"profile": "hpgl", "speed": 20, "force": 3})
+        self.assertIn("IN;", text)
+        self.assertIn("SP1;", text)
+        self.assertIn("VS20;", text)
+        self.assertIn("FS3;", text)
+        self.assertIn("PU;", text)
+        # first point (10,20) -> plotter (10*40, (200-20)*40) = 400,7200
+        self.assertIn("PU400,7200;", text)
+        self.assertTrue(text.rstrip().endswith("SP0;"))
+
+    def test_lynx_s60_profile_uses_verified_serial_defaults_and_hpgl(self):
+        profile = cutters.get_profile("lynx_s60")
+        self.assertEqual(profile["kind"], "hpgl")
+        self.assertEqual(profile["serial_defaults"], {
+            "baud": 9600, "data_bits": 8, "parity": "none",
+            "stop_bits": 1, "flow": "none",
+        })
+        doc = new_document(300, 200)
+        doc["shapes"].append(rect_shape(10, 20, 100, 50))
+        settings = {"profile": "lynx_s60", "speed": 20, "force": 3}
+        tp = cutters.build_toolpath(doc["shapes"], doc["page"], settings)
+        output = cutters.generate_output(tp, doc["page"], settings)
+        self.assertEqual(output.splitlines()[:4], ["IN;", "SP1;", "VS20;", "FS3;"])
+        self.assertIn("PU400,7200;", output)
+        self.assertEqual(output.splitlines()[-2:], ["PU;", "SP0;"])
+
+    def test_y_flip_and_origin(self):
+        tp = {"contours": [{"points": [[0, 0], [10, 0]], "closed": False}], "travels": [], "stats": {}}
+        out = cutters.generate_output(tp, {"w": 100, "h": 50}, {"profile": "hpgl"})
+        # (0,0) -> y = 50*40 = 2000 ; (10,0) -> x = 400
+        self.assertIn("PU0,2000;PD400,2000;", out)
+
+    def test_overcut(self):
+        pts = [[0, 0], [10, 0], [10, 10], [0, 10]]
+        ext = cutters.extend_overcut(pts, True, 1.0)
+        # original 4 + closing point (0,0) + 1mm past start along first edge
+        self.assertEqual(len(ext), 6)
+        self.assertAlmostEqual(ext[-1][0], 1.0)
+        self.assertAlmostEqual(ext[-1][1], 0.0)
+        no = cutters.extend_overcut(pts, False, 5.0)
+        self.assertEqual(len(no), 4)
+
+    def test_unify_direction_hole_opposite(self):
+        outer = rect_subpaths(0, 0, 100, 100)[0]
+        inner = rect_subpaths(25, 25, 50, 50)[0]
+        shapes = [make_shape(subpaths=[outer, inner])]
+        tp = cutters.build_toolpath(shapes, {"w": 200, "h": 200}, {"unify": True, "sort": True})
+        signs = {}
+        for c in tp["contours"]:
+            area = geometry.signed_area(c["points"])
+            signs[round(abs(area))] = area > 0
+        self.assertNotEqual(signs[10000], signs[2500])
+
+    def test_sort_nearest(self):
+        shapes = [rect_shape(300, 300, 10, 10), rect_shape(10, 10, 10, 10)]
+        tp = cutters.build_toolpath(shapes, {"w": 400, "h": 400}, {"sort": True})
+        first = tp["contours"][0]["points"]
+        self.assertLess(max(p[0] for p in first), 50)
+
+    def test_gcode(self):
+        doc = new_document(200, 100)
+        doc["shapes"].append(rect_shape(0, 0, 10, 10))
+        s = {"profile": "gcode", "speed": 1200}
+        tp = cutters.build_toolpath(doc["shapes"], doc["page"], s)
+        out = cutters.generate_output(tp, doc["page"], s)
+        self.assertIn("G21", out)
+        self.assertIn("G0 X0.000 Y100.000", out)
+        self.assertIn("G1 X10.000 Y100.000 F1200", out)
+        self.assertIn("G0 Z3.000", out)
+
+
+class FormatTests(unittest.TestCase):
+    def test_svg_roundtrip(self):
+        doc = new_document(300, 150)
+        doc["shapes"].append(rect_shape(10, 20, 80, 40))
+        doc["shapes"].append(make_shape(subpaths=ellipse_subpaths(200, 75, 30, 20), fill=None, stroke="#ff0000"))
+        svg = formats.export_svg(doc)
+        res = formats.parse_svg(svg)
+        self.assertEqual(len(res["shapes"]), 2)
+        self.assertAlmostEqual(res["page"]["w"], 300, places=1)
+        self.assertAlmostEqual(res["page"]["h"], 150, places=1)
+        bb = subpaths_bbox(res["shapes"][0]["subpaths"])
+        for got, want in zip(bb, (10, 20, 90, 60)):
+            self.assertAlmostEqual(got, want, places=2)
+        self.assertEqual(res["shapes"][1]["fill"], None)
+        self.assertEqual(res["shapes"][1]["stroke"], "#ff0000")
+
+    def test_svg_path_commands(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">'
+               '<path d="M10 10 h 20 v 20 H 10 Z" fill="#00ff00"/></svg>')
+        res = formats.parse_svg(svg)
+        self.assertEqual(len(res["shapes"]), 1)
+        bb = subpaths_bbox(res["shapes"][0]["subpaths"])
+        for got, want in zip(bb, (10, 10, 30, 30)):
+            self.assertAlmostEqual(got, want, places=2)
+
+    def test_svg_viewbox_scaling(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 100 100">'
+               '<rect x="10" y="20" width="40" height="10"/></svg>')
+        res = formats.parse_svg(svg)
+        bb = subpaths_bbox(res["shapes"][0]["subpaths"])
+        for got, want in zip(bb, (5, 10, 25, 15)):
+            self.assertAlmostEqual(got, want, places=2)
+
+    def test_svg_transform_and_arc(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">'
+               '<g transform="translate(10 20)"><path d="M0 0 A 10 10 0 0 1 20 0 L 0 0 Z"/></g></svg>')
+        res = formats.parse_svg(svg)
+        bb = subpaths_bbox(res["shapes"][0]["subpaths"])
+        self.assertAlmostEqual(bb[0], 10, places=1)
+        self.assertAlmostEqual(bb[1], 10, places=1)   # arc bulges up by radius 10
+        self.assertAlmostEqual(bb[2], 30, places=1)
+        self.assertAlmostEqual(bb[3], 20, places=1)
+
+    def test_svg_circle_and_style(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">'
+               '<circle cx="50" cy="50" r="20" style="fill:rgb(255,0,0);stroke:#00f;stroke-width:2"/>'
+               '<g style="display:none"><rect width="10" height="10"/></g></svg>')
+        res = formats.parse_svg(svg)
+        self.assertEqual(len(res["shapes"]), 1)
+        sh = res["shapes"][0]
+        self.assertEqual(sh["fill"], "#ff0000")
+        self.assertEqual(sh["stroke"], "#0000ff")
+        self.assertAlmostEqual(sh["stroke_width"], 2.0, places=3)
+        bb = subpaths_bbox(sh["subpaths"])
+        for got, want in zip(bb, (30, 30, 70, 70)):
+            self.assertAlmostEqual(got, want, places=1)
+
+    def test_dxf(self):
+        doc = new_document(100, 100)
+        doc["shapes"].append(rect_shape(0, 0, 10, 10))
+        dxf = formats.export_dxf(doc)
+        self.assertIn("AC1009", dxf)
+        self.assertEqual(dxf.count("POLYLINE"), 1)
+        self.assertEqual(dxf.count("VERTEX"), 4)
+        self.assertIn("20\n90", dxf)  # y flipped: 100 - 10
+
+    def test_project_roundtrip(self):
+        import tempfile
+        doc = new_document(123, 456)
+        doc["shapes"].append(rect_shape(1, 2, 3, 4))
+        doc["settings"]["force"] = 7
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "job.plexisign")
+            formats.save_project(doc, p)
+            loaded = formats.load_project(p)
+        self.assertEqual(loaded["page"], {"w": 123.0, "h": 456.0})
+        self.assertEqual(len(loaded["shapes"]), 1)
+        self.assertEqual(loaded["settings"]["force"], 7)
+
+
+class ColorPassTests(unittest.TestCase):
+    def _doc(self):
+        doc = new_document(300, 200)
+        doc["shapes"] = [
+            make_shape(subpaths=rect_subpaths(10, 10, 20, 20), name="Red 1", fill="#ef4444", stroke=None),
+            make_shape(subpaths=rect_subpaths(200, 50, 20, 20), name="Blue 1", fill="#2563eb", stroke=None),
+            make_shape(subpaths=rect_subpaths(100, 150, 20, 20), name="Red 2", fill="#ef4444", stroke=None),
+        ]
+        return doc
+
+    def test_by_color_groups_contours_into_passes(self):
+        doc = self._doc()
+        s = {"by_color": True, "sort": True, "unify": True}
+        tp = cutters.build_toolpath(doc["shapes"], doc["page"], s)
+        self.assertEqual(tp["stats"]["contours"], 3)
+        self.assertEqual(tp["stats"]["passes"], 2)
+        self.assertEqual([c["pass"] for c in tp["contours"]], [1, 1, 2])
+        self.assertEqual([c["order"] for c in tp["contours"]], [1, 2, 3])
+        self.assertEqual([c["color"] for c in tp["contours"]], ["#ef4444"] * 2 + ["#2563eb"])
+        self.assertEqual(len(tp["stats"]["colors"]), 2)
+        self.assertEqual(tp["stats"]["colors"][0]["contours"], 2)
+        self.assertEqual(tp["stats"]["colors"][1]["color"], "#2563eb")
+        # the second red rectangle is nearer to the first red one than to blue
+        first_two = [c for c in tp["contours"] if c["pass"] == 1]
+        self.assertLess(max(p[0] for p in first_two[0]["points"]), 100)
+        # travels stay consistent with the ordered contours
+        self.assertEqual(len(tp["travels"]), 3)
+        self.assertEqual(tp["travels"][0]["from"], [0.0, 0.0])
+        last_of_pass1 = first_two[-1]["points"][0]
+        self.assertEqual(tp["travels"][2]["from"], list(last_of_pass1))
+        # HP-GL selects the pen for the second pass
+        hpgl = cutters.generate_output(tp, doc["page"], {**s, "profile": "hpgl"})
+        self.assertEqual(hpgl.count("SP2;"), 1)
+        lines = hpgl.splitlines()
+        idx_sp2 = lines.index("SP2;")
+        # every line after SP2 belongs to the blue pass and nothing before it
+        self.assertEqual(sum(1 for ln in lines[idx_sp2 + 1:] if ln.startswith("PU") and "," in ln), 1)
+        self.assertEqual(sum(1 for ln in lines[:idx_sp2] if ln.startswith("PU") and "," in ln), 2)
+        # G-code pauses between passes
+        gcode = cutters.generate_output(tp, doc["page"], {**s, "profile": "gcode", "speed": 1200})
+        self.assertIn("M0 ; change to colour #2563eb (pass 2/2)", gcode)
+        self.assertIn("; pass 1/2 colour #ef4444", gcode)
+
+    def test_by_color_off_keeps_single_pass(self):
+        doc = self._doc()
+        tp = cutters.build_toolpath(doc["shapes"], doc["page"], {"by_color": False, "sort": True})
+        self.assertEqual(tp["stats"]["passes"], 1)
+        self.assertEqual(tp["stats"]["colors"], [])
+        self.assertTrue(all(c["pass"] == 1 for c in tp["contours"]))
+        hpgl = cutters.generate_output(tp, doc["page"], {"profile": "hpgl"})
+        self.assertNotIn("SP2;", hpgl)
+        gcode = cutters.generate_output(tp, doc["page"], {"profile": "gcode"})
+        self.assertNotIn("M0", gcode)
+
+    def test_shape_cut_color_prefers_fill_then_stroke(self):
+        self.assertEqual(cutters.shape_cut_color({"fill": "#ABCDEF", "stroke": "#000000"}), "#abcdef")
+        self.assertEqual(cutters.shape_cut_color({"fill": None, "stroke": "#112233"}), "#112233")
+        self.assertEqual(cutters.shape_cut_color({"fill": "none", "stroke": None}), "#000000")
+
+
+class TraceTests(unittest.TestCase):
+    @staticmethod
+    def _image(path, w=300, h=200, alpha=False):
+        """White canvas with a black ring-disc, a square and an optional transparent bg."""
+        from PySide6.QtCore import QRectF, Qt
+        from PySide6.QtGui import QColor, QImage, QPainter
+        fmt = QImage.Format_ARGB32 if alpha else QImage.Format_RGB32
+        img = QImage(w, h, fmt)
+        img.fill(QColor(0, 0, 0, 0) if alpha else QColor("#ffffff"))
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#000000"))
+        p.drawEllipse(QRectF(30, 30, 120, 140))
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QRectF(65, 65, 50, 70))
+        p.setBrush(QColor("#000000"))
+        p.drawRect(QRectF(190, 50, 70, 80))
+        p.end()
+        img.save(path)
+        return path
+
+    def test_trace_shapes_holes_and_scale(self):
+        import tempfile
+        from plexisign import trace
+        with tempfile.TemporaryDirectory() as td:
+            path = self._image(os.path.join(td, "art.png"))
+            res = trace.trace_image(path, threshold=128, blur=1, simplify_mm=0.4, target_width_mm=100.0)
+            self.assertEqual(res.contours, 3)
+            self.assertEqual(len(res.subpaths), 3)
+            self.assertAlmostEqual(res.width_mm, 100.0, places=2)
+            # ink spans x 29.5..260.5 (231 px) and y 29.5..170.5 (141 px)
+            self.assertAlmostEqual(res.height_mm, 100.0 * 141.0 / 231.0, delta=0.6)
+            bb = subpaths_bbox(res.subpaths)
+            # simplification can pull extreme nodes inwards by up to its tolerance
+            self.assertAlmostEqual(bb[0], 0.0, delta=0.5)
+            self.assertAlmostEqual(bb[2], res.width_mm, delta=0.5)
+            self.assertAlmostEqual(bb[3], res.height_mm, delta=0.5)
+            # the ring: outer loop and hole loop, areas in mm^2 (mm/px = 100/231)
+            mm_px = 100.0 / 231.0
+            areas = sorted(abs(geometry.signed_area([(n["x"], n["y"]) for n in s["nodes"]])) for s in res.subpaths)
+            hole = math.pi * (25 * mm_px) * (35 * mm_px)
+            square = (70 * mm_px) * (80 * mm_px)
+            outer = math.pi * (60 * mm_px) * (70 * mm_px)
+            for got, want in zip(areas, sorted([hole, square, outer])):
+                self.assertAlmostEqual(got, want, delta=want * 0.04)
+            self.assertTrue(all(s["closed"] for s in res.subpaths))
+            self.assertTrue(all(len(s["nodes"]) >= 3 for s in res.subpaths))
+
+    def test_trace_simplify_reduces_nodes(self):
+        import tempfile
+        from plexisign import trace
+        with tempfile.TemporaryDirectory() as td:
+            path = self._image(os.path.join(td, "art.png"))
+            fine = trace.trace_image(path, simplify_mm=0.0, blur=0, target_width_mm=80)
+            coarse = trace.trace_image(path, simplify_mm=1.2, blur=1, target_width_mm=80)
+            self.assertLess(coarse.nodes, fine.nodes)
+            self.assertEqual(coarse.contours, 3)
+
+    def test_trace_invert_and_transparency(self):
+        import tempfile
+        from PySide6.QtCore import QRectF, Qt
+        from PySide6.QtGui import QColor, QImage, QPainter
+        from plexisign import trace
+        with tempfile.TemporaryDirectory() as td:
+            # transparent background with one opaque black rectangle
+            path = os.path.join(td, "alpha.png")
+            img = QImage(200, 120, QImage.Format_ARGB32)
+            img.fill(QColor(0, 0, 0, 0))
+            p = QPainter(img)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 255))
+            p.drawRect(QRectF(40, 30, 100, 50))
+            p.end()
+            img.save(path)
+            res = trace.trace_image(path, target_width_mm=50.0, blur=0)
+            self.assertEqual(res.contours, 1)
+            self.assertAlmostEqual(res.width_mm, 50.0, delta=0.6)
+            self.assertAlmostEqual(res.height_mm, 25.0, delta=0.6)
+
+            # white background, black frame, white centre: invert traces the centre
+            path2 = os.path.join(td, "inv.png")
+            img2 = QImage(200, 200, QImage.Format_RGB32)
+            img2.fill(QColor("#000000"))
+            p = QPainter(img2)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#ffffff"))
+            p.drawRect(QRectF(50, 50, 100, 100))
+            p.end()
+            img2.save(path2)
+            normal = trace.trace_image(path2, threshold=128, blur=0, target_width_mm=100.0)
+            self.assertEqual(normal.contours, 2)   # whole black canvas minus white square
+            inv = trace.trace_image(path2, threshold=128, invert=True, blur=0, target_width_mm=50.0)
+            self.assertEqual(inv.contours, 1)      # just the white square
+            self.assertAlmostEqual(inv.width_mm, 50.0, delta=0.6)
+            self.assertAlmostEqual(inv.height_mm, 50.0, delta=0.6)
+
+    def test_trace_blank_and_bad_file(self):
+        import tempfile
+        from PySide6.QtGui import QColor, QImage
+        from plexisign import trace
+        with tempfile.TemporaryDirectory() as td:
+            blank = os.path.join(td, "blank.png")
+            img = QImage(64, 64, QImage.Format_RGB32)
+            img.fill(QColor("#ffffff"))
+            img.save(blank)
+            with self.assertRaises(trace.TraceError):
+                trace.trace_image(blank)
+            with self.assertRaises(trace.TraceError):
+                trace.trace_image(os.path.join(td, "missing.png"))
+
+
+class SerialTests(unittest.TestCase):
+    def test_explicit_framing_is_applied_to_pyserial(self):
+        class FakePort:
+            def __init__(self):
+                self.opened = False
+                self.written = bytearray()
+
+            def open(self):
+                self.opened = True
+
+            def write(self, data):
+                self.written.extend(data)
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.opened = False
+
+        from plexisign import serial_send
+        port = FakePort()
+        fake_serial = SimpleNamespace(
+            Serial=lambda: port,
+            PARITY_NONE="N", PARITY_EVEN="E", PARITY_ODD="O",
+            PARITY_MARK="M", PARITY_SPACE="S",
+        )
+        with mock.patch.object(serial_send, "serial", fake_serial):
+            sent = serial_send.send_bytes(
+                "COM-test", b"IN;", baud=19200, flow="rtscts",
+                data_bits=7, parity="even", stop_bits=2,
+                chunk_delay=0,
+            )
+        self.assertEqual(sent, 3)
+        self.assertEqual(port.port, "COM-test")
+        self.assertEqual(port.baudrate, 19200)
+        self.assertEqual(port.bytesize, 7)
+        self.assertEqual(port.parity, "E")
+        self.assertEqual(port.stopbits, 2.0)
+        self.assertTrue(port.rtscts)
+        self.assertFalse(port.xonxoff)
+        self.assertFalse(port.dsrdtr)
+        self.assertEqual(bytes(port.written), b"IN;")
+
+    def test_send_to_pty(self):
+        import pty
+        from plexisign import serial_send
+        master, slave = pty.openpty()
+        name = os.ttyname(slave)
+        payload = b"IN;SP1;PU0,0;PD100,0;" * 40
+        seen = []
+        try:
+            n = serial_send.send_bytes(name, payload, baud=9600, chunk_size=128,
+                                       chunk_delay=0.0, progress=lambda s, t: seen.append((s, t)))
+            got = b""
+            while len(got) < len(payload):
+                import select
+                r, _, _ = select.select([master], [], [], 2.0)
+                if not r:
+                    break
+                got += os.read(master, 4096)
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(n, len(payload))
+        self.assertEqual(got, payload)
+        self.assertEqual(seen[-1], (len(payload), len(payload)))
+        self.assertGreater(len(seen), 1)
+
+    def test_send_bad_port(self):
+        from plexisign import serial_send
+        with self.assertRaises(serial_send.SerialSendError):
+            serial_send.send_bytes("/dev/definitely-not-a-port", b"IN;")
+
+
+if __name__ == "__main__":
+    unittest.main()

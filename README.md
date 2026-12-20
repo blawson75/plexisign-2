@@ -1,0 +1,314 @@
+# PlexiSign
+
+An original, clean-room desktop vector sign-design and vinyl-cutter application.
+Draw and edit vector artwork, set type that is cut as real outlines, inspect the
+cut order, and send plotter output straight to a serial cutter.
+
+![PlexiSign design view](docs/screenshots/design.png)
+
+> **Clean-room note.** PlexiSign is an independent implementation written from
+> scratch. It contains no code, assets, file-format internals or other
+> material from FlexiSign (or any other sign package), and it does not bypass
+> licences, dongles or logins. It is not a clone of, or compatible project
+> file replacement for, any existing product.
+
+## Features
+
+### Drawing and vector editing
+- **Select tool** — click, Shift+click to add, rubber-band marquee; drag to
+  move; eight resize handles (Shift = keep proportions); rotate handle
+  (Shift = 15° steps); double-click a shape to jump to node editing,
+  double-click text to edit it.
+- **Node tool** — drag anchors and Bezier handles (smooth nodes mirror their
+  handles, Alt+drag breaks the pair), Shift+click to add or remove nodes from
+  the selection, double-click a segment to insert a node with the curve
+  preserved, Smooth / Corner / Delete node.
+- **Pen tool** — click for corner points, click-drag for smooth Bezier
+  points, click the first node to close, Enter/double-click to finish an open
+  path, Esc to cancel.
+- **Primitives** — rectangle (R), ellipse (E), line (L) with Shift
+  constraints; drag in any direction.
+- **Text tool** — click to place live text, type in the Shape panel, pick any
+  installed TTF/OTF font, size and tracking. Text is shaped with HarfBuzz
+  (kerning/advances) and outlined with fontTools, so it cuts as glyph outlines
+  immediately. Scaling, rotating or flipping a text object bakes it to curves
+  automatically; **To Curves** does it explicitly; undo restores live text.
+- **Modify** — Weld (union), Subtract (topmost minus those below),
+  Intersect, Outline/Offset (round, miter or bevel joins, positive or
+  negative distance), Simplify (node reduction with tolerance), Break Apart
+  (split compound paths), Close/Open, Reverse cut direction, align 6 ways,
+  Flip H/V, Rotate 90° CW/CCW, Bring to Front / Send to Back, Centre on page.
+- **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
+  Rename, Lock/Unlock, Delete. Hidden and locked layers are excluded from the
+  cut path.
+- **Document** — millimetre media size, toggleable cutting grid, unlimited
+  undo/redo (80 steps), snap-free precision transforms through the X/Y/W/H
+  fields, full keyboard nudging.
+- **Trace Image (bitmap → vectors)** — load PNG, JPEG, BMP, GIF, WebP or TIFF
+  artwork, adjust threshold / invert / smoothing / simplify / target width,
+  and watch the live preview of the traced contours over the source image.
+  The result is placed centred on the page as an editable path shape (outer
+  contours and holes, even-odd filled) that you can scale, weld, offset, cut
+  or recolour like any other shape. Transparency is composited over white.
+
+### Cutter output
+- **Profiles** — Generic HP-GL, Vinyl Express Lynx S-60, Roland CAMM-1
+  (RML-1), Graphtec GP-GL, Summa HP-GL and G-code (CNC / pen plotter), each
+  with its own speed/force ranges and units.
+- **Toolpath planner** — hidden/locked shapes skipped, contours flattened to a
+  chord tolerance, optional nearest-neighbour ordering to minimise pen-up
+  travel, optional direction unification (holes opposite to their outer
+  contour), overcut that runs past the start point of each closed contour,
+  origin offsets, page-height Y flip for HP-GL style languages.
+- **Colour separations** — tick *Separate passes by colour* to group all
+  contours of one cut colour (the shape's fill colour, or its stroke colour
+  when there is no fill) into a single pass, with travel optimised inside each
+  pass and the preview drawn in the real cut colours. HP-GL output selects
+  the matching pen (`SP1`…`SP8`) at each pass; G-code inserts `M0` pauses with
+  a comment naming the next colour so vinyl or pen can be changed.
+- **Preview** — overlay showing cut order (numbered markers), cut direction
+  arrows, pen-up travel (dashed) and live statistics: contours, points, cut
+  length, travel length and estimated time.
+- **Save cutter file** — `.plt` / `.gcode` with a suggested filename.
+- **Direct serial send** — scan ports; choose baud rate, data bits, parity,
+  stop bits and flow control (none / XON-XOFF / RTS-CTS / DSR-DTR); then send
+  on a background thread with a progress bar. Ports may also be typed manually
+  (e.g. `/dev/ttyUSB0`, `COM3`, or a pseudo-terminal for testing).
+
+### Files
+- `.plexisign` project files (JSON: shapes, page, cutter settings) — Save and
+  Open.
+- **Import SVG** — paths (including arcs and cubic/quadratic curves),
+  transforms, style attributes, `rect`, `circle`, `ellipse`, `line`,
+  `polyline`, `polygon`; unsupported elements are reported in the status bar.
+- **Export SVG** for artwork and **Export DXF** (cut polylines on the cut
+  layer) for CAD or other cutter software.
+
+## Screenshots
+
+| Node editing | Toolpath preview |
+| --- | --- |
+| ![Node editing](docs/screenshots/nodes.png) | ![Toolpath preview](docs/screenshots/preview.png) |
+
+| Trace Image dialog | Colour-separated cut passes |
+| --- | --- |
+| ![Trace Image](docs/screenshots/trace.png) | ![Colour passes](docs/screenshots/color_passes.png) |
+
+## Running
+
+Requires Python 3.10+ (developed on 3.12) and a desktop session (X11 or
+Wayland) for the Qt window.
+
+```bash
+# from the project folder
+.venv/bin/python run.py                  # or: ./PlexiSign
+.venv/bin/python run.py examples/demo.plexisign
+.venv/bin/python -m plexisign            # module entry point
+```
+
+To recreate the virtual environment from scratch:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+`requirements.txt` lists the direct dependencies: `PySide6-Essentials`,
+`shapely`, `fonttools`, `uharfbuzz` and `pyserial`.
+
+## Quick tour
+
+1. Choose **Rectangle**, **Ellipse**, **Line**, **Pen** or **Text** on the
+   left rail (or press `R`, `E`, `L`, `P`, `T`) and draw on the page.
+2. Switch to **Select** (`V`) to move/scale/rotate, or **Nodes** (`A`) to
+   edit anchors and Bezier handles. In the Shape panel set fill, stroke,
+   width, position and size.
+3. Select several shapes and use **Weld / Subtract / Intersect / Outline /
+   Simplify** in *Arrange & Modify*.
+4. Add lettering with **Text**: click on the page, type, then choose font,
+   size and tracking. Text cuts as outlines right away; **To Curves** makes it
+   permanently editable as paths.
+5. Have a logo only as a bitmap? Press **Trace Image**, choose the file, tune
+   threshold / smoothing / simplify / width in the live preview and place the
+   traced outlines on the page.
+6. In *Cut / Output* pick the cutter language, speed, force, overcut and
+   origin. Switch on **Toolpath preview** to check order and travel, and tick
+   **Separate passes by colour** for multi-colour jobs.
+7. Save the cutter file, or pick a serial port and press **Send to cutter**.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `V` `A` `P` `R` `E` `L` `T` | Select, Nodes, Pen, Rectangle, Ellipse, Line, Text |
+| `F` | Fit page to window |
+| Wheel | Zoom at cursor (toolbar − / + zoom at centre) |
+| Space + drag, middle-drag | Pan |
+| `Ctrl+A` / `Ctrl+D` | Select all / Duplicate (+5 mm) |
+| `Delete` / `Backspace` | Delete selection (or selected nodes in Node tool) |
+| Arrow keys | Nudge selection 0.5 mm (`Shift` 5 mm, `Ctrl` 10 mm) |
+| `Esc` | Cancel drag / finish pen / clear selection |
+| `Enter` | Finish open pen path |
+| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+N` `Ctrl+O` `Ctrl+S` `Ctrl+Shift+S` | New, Open, Save, Save As |
+
+Single-letter canvas shortcuts are only active while the canvas has focus, so
+typing in the text editor or a numeric field never triggers a tool change.
+
+## Fonts
+
+PlexiSign scans, in order: `$PLEXISIGN_FONT_DIRS`, a `fonts/` folder next to
+`run.py`, `~/.fonts`, `~/.local/share/fonts`, `/usr/local/share/fonts` and
+`/usr/share/fonts` for `.ttf` and `.otf` files. Drop extra font files into a
+project `fonts/` folder and restart the app to make them available.
+
+Outlines preserve the font's real curves: TrueType quadratic splines are
+converted exactly to cubic Bezier segments, and composite glyphs, CFF/OTF
+outlines and kerning (via HarfBuzz shaping) are supported.
+
+## Cutter notes
+
+| Profile | Output | Speed / force range | Typical use |
+| --- | --- | --- | --- |
+| Generic HP-GL plotter | HP-GL `IN;SP1;VS;FS;PU;PD;` (0.025 mm units) | 1–60 cm/s, 1–8 | Most vinyl plotters in HP-GL mode |
+| Vinyl Express Lynx S-60 | Conservative generic HP-GL envelope; serial default 9600/8/N/1/no handshaking | 1–60 cm/s, 1–8 | Lynx S-60 over RS-232C, with cautious hardware validation |
+| Roland CAMM-1 (RML-1) | HP-GL command set with Roland-tuned defaults | 1–60 cm/s, 1–8 | Roland desktop cutters switched to HP-GL mode |
+| Graphtec GP-GL | HP-GL command set with Graphtec force range | 1–60 cm/s, 1–38 | Graphtec cutters in HP-GL compatibility mode |
+| Summa HP-GL | HP-GL command set with Summa-tuned defaults | 1–60 cm/s, 1–8 | Summa cutters in HP-GL mode |
+| G-code (CNC / pen plotter) | RS-274 `G21 G90 G0/G1`, Z-0.5 down / Z3 up | 60–30000 mm/min, 0–10 | GRBL, LinuxCNC, pen plotters |
+
+The Roland, Graphtec and Summa entries currently emit standard HP-GL
+(`PU/PD/VS/FS`) with profile-specific force ranges and notes rather than each
+vendor's native command dialect. Check the generated `.plt` and run a test cut
+on scrap vinyl before relying on a new profile.
+
+The Lynx S-60 profile is deliberately conservative. Exact-model manufacturer
+material verifies HP-GL/HP-GL/2 over RS-232C and the default serial framing
+**9600 baud, 8 data bits, no parity, 1 stop bit, no handshaking**. It does not
+establish Lynx-specific initialization, terminators, coordinate mode,
+units-per-millimetre, pacing, cable pinout, or special commands. PlexiSign
+therefore uses its existing generic HP-GL envelope and keeps every serial
+setting editable. See [Lynx S-60 protocol research](docs/lynx-s60-research.md)
+for sources and evidence limits.
+
+A user-confirmed working setup used 9600/8/N/1 with a generic `Hardware`
+flow-control selection. That label does not establish whether the software used
+RTS/CTS, DSR/DTR, or another modem-line policy, so PlexiSign does not silently
+map it or replace the manufacturer-documented no-handshaking default. Explicit
+RTS/CTS and DSR/DTR compatibility choices remain available in the cut panel.
+
+Before installing a blade or loading valuable vinyl, confirm the cutter's
+front-panel serial settings, use the correct RS-232 cable, inspect the saved
+`.plt`, and try a small pen-up or paper/pen job. Be ready to stop the cutter if
+its origin, scale, direction, or command handling is not as expected. Do not
+enable hardware flow control merely because another setup used it; its line
+mapping has not been verified for this model.
+
+- HP-GL family output uses 40 plotter units per millimetre (0.025 mm) and
+  flips Y against the page height, then adds the origin offsets. Check your
+  cutter's origin convention (lower-left vs. upper-left) before the first cut
+  and adjust Origin X/Y or the profile if needed.
+- **Overcut** extends every closed contour past its start point by the given
+  distance so the cut closes cleanly (0.3–1.0 mm is typical).
+- **Sort contours** picks the nearest uncut contour using pen-up travel;
+  **Unify cut direction** keeps outer contours and holes cutting in opposite
+  directions, which matters for vinyl that is weeded by hand.
+- Serial sending needs access to the device node. On Linux add yourself to the
+  `dialout` group (`sudo usermod -aG dialout $USER`, then log in again). A
+  typical setup is 9600 baud, 8N1, no flow control, or hardware flow control
+  where the cutter requires it.
+- You can exercise a full send without hardware using any pseudo-terminal, for
+  example `socat -d -d pty,raw,echo=0 pty,raw,echo=0` and typing the resulting
+  `/dev/pts/N` path into the port box.
+
+## Examples and helper scripts
+
+The `examples/` folder is generated by `scripts/build_demo.py` and contains a
+demo design exercising live text, welding/subtraction, a hole, overcut and
+toolpath sorting, plus a tracing example:
+
+- `demo.plexisign` — open this in the app
+- `demo.plt` — HP-GL cutter file (30 contours, ~4.1 m of cutting)
+- `demo.gcode` — the same toolpath as RS-274 G-code
+- `demo.svg`, `demo.dxf` — SVG and DXF exports
+- `sample-logo.png` — a bitmap emblem to experiment with **Trace Image**
+- `traced-logo.plexisign` — that bitmap already auto-traced (6 contours,
+  126 nodes) into editable vectors
+
+The demo design uses six different fill/stroke colours, so ticking
+*Separate passes by colour* turns its 30 contours into six colour passes.
+
+```bash
+.venv/bin/python scripts/build_demo.py              # regenerate examples/
+QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/screenshot_demo.py /tmp/out
+```
+
+The screenshot script renders the real window offscreen (used for the images
+in `docs/screenshots/`) and does not need a display.
+
+## Tests
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
+```
+
+- `tests/test_core.py` — geometry, boolean operations, offsets, simplification,
+  text outlining, model transforms, SVG/DXF/project formats, all cutter
+  profiles, toolpath stats, colour-pass grouping and output, bitmap tracing
+  (holes, scaling, invert, transparency, simplification, error cases), and
+  serial send through a real pseudo-terminal.
+- `tests/test_ui.py` — drives the actual Qt window offscreen with synthetic
+  mouse and key events: drawing primitives, pen curves, selection, scaling,
+  rotation, node editing, text placement/editing/fonts/curves, booleans,
+  outline dialog, break apart, close/reverse/flip/align, layers, property
+  panel edits, preview, profiles, colour separation, SVG import, Trace Image
+  dialog and placement, project round-trip, zoom/pan and keyboard shortcuts.
+
+## Project layout
+
+```
+run.py, PlexiSign        launchers (PlexiSign uses .venv when present)
+plexisign/
+  model.py               node/shape/document model, flattening, transforms
+  geometry.py            Shapely-backed booleans, offset, simplify, even-odd
+  trace.py               bitmap loading, marching-squares auto-trace, simplify
+  fonts.py               font discovery, HarfBuzz shaping, glyph outlining
+  cutters.py             cutter profiles, toolpath planner, HP-GL/RML/GP-GL/G-code
+  serial_send.py         port listing, pyserial send loop with flow control
+  formats.py             SVG import/export, DXF export, .plexisign projects
+  app.py, __main__.py    QApplication entry points
+  ui/
+    theme.py             palette, stylesheet, painted vector icons
+    canvas.py            custom canvas: drawing, selection, nodes, text, preview
+    main_window.py       toolbars, panels, file actions, output, undo/redo
+    dialogs.py           offset, simplify & trace dialogs, serial SendWorker
+    widgets.py           colour swatch button
+tests/                   backend and offscreen UI test suites
+examples/                generated demo project and cutter files
+scripts/                 demo builder and offscreen screenshot renderer
+docs/screenshots/        rendered application screenshots
+```
+
+## Known limitations
+
+- Booleans, offset and simplify operate on flattened outlines (0.05 mm chord
+  tolerance), so resulting nodes are polylines rather than analytic curves.
+- SVG import handles the element types listed above; text, gradients, clip
+  paths, masks and filters are ignored.
+- SVG export writes filled and stroked shapes; text is exported as outlines.
+- Vendor-native cutter dialects beyond standard HP-GL (`PU/PD/VS/FS`) and
+  RS-274 G-code — such as RML-1 `^` commands or GP-GL `!` framing — are not
+  implemented; the Roland, Graphtec and Summa profiles are HP-GL variants.
+- Trace Image extracts filled outlines on a pixel grid: it works well for
+  logos, silhouettes, stencils and line art with clear contrast, but it is not
+  a centre-line tracer (single-pixel strokes become thin filled outlines) and
+  photographs trace as noisy blobs. Results are simplified polygons, not
+  fitted Bezier curves.
+- Colour separation orders passes inside one cutter file (pen changes for
+  HP-GL, `M0` pauses for G-code); it does not split the job into one file per
+  colour automatically.
+- There is no on-canvas text typing overlay (text is typed in the Shape panel,
+  which focuses automatically when you place text or double-click a text
+  object).
+- `.plexisign` is this application's own project format and is not intended
+  to be read by other software.

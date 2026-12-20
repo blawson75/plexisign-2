@@ -1,0 +1,2334 @@
+"""Main application window: toolbar, tool rail, panels and document logic."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColorDialog,
+                               QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
+                               QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+                               QStatusBar, QToolButton, QVBoxLayout, QWidget)
+
+from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, serial_send
+from . import theme
+from .canvas import CanvasWidget
+from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog
+from .theme import checked_icon, make_icon
+from .widgets import ColorButton
+
+TOOL_DEFS = [
+    ("select", "Select", "Select and transform (V)"),
+    ("node", "Nodes", "Edit nodes and curves (A)"),
+    ("pen", "Pen", "Draw Bezier paths (P)"),
+    ("rect", "Rectangle", "Draw rectangles (R)"),
+    ("ellipse", "Ellipse", "Draw ellipses (E)"),
+    ("line", "Line", "Draw lines (L)"),
+    ("text", "Text", "Place text (T)"),
+]
+
+TOOL_HINTS = {
+    "select": "Select: click to pick · Shift+click to add · drag to move · handles resize/rotate · double-click edits nodes or text",
+    "node": "Nodes: drag anchors and handles · Shift+click adds nodes · double-click a segment to insert a node · Alt+drag breaks a handle",
+    "pen": "Pen: click for corners, click-drag for curves · click the first node to close · Enter or double-click finishes · Esc cancels",
+    "rect": "Rectangle: drag to draw · hold Shift for a square",
+    "ellipse": "Ellipse: drag to draw · hold Shift for a circle",
+    "line": "Line: drag to draw · hold Shift to snap to 45°",
+    "text": "Text: click on the page to place a text object, then type in the Shape panel",
+}
+
+FLOW_LABELS = [("none", "None"), ("xonxoff", "XON/XOFF"), ("rtscts", "RTS/CTS"), ("dsrdtr", "DSR/DTR")]
+PARITY_LABELS = [("none", "None"), ("even", "Even"), ("odd", "Odd"),
+                 ("mark", "Mark"), ("space", "Space")]
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.setMinimumSize(1120, 700)
+        self.resize(1440, 900)
+        self.updating = True
+        self.doc = model.new_document()
+        self.selection: list[str] = []
+        self.sel_nodes: set = set()
+        self.tool = "select"
+        self.zoom = 1.0
+        self.pan_x = 0.0
+        self.pan_y = 0.0
+        self.undo_stack: list[str] = []
+        self.redo_stack: list[str] = []
+        self.grid_on = True
+        self.preview_on = False
+        self.toolpath = None
+        self.current_path = None
+        self.dirty = False
+        self.worker = None
+        self.fonts = fonts.list_fonts()
+        self._status_override = None
+        self._text_undo_pushed = False
+        self._sending_port = None
+        self._fit_pending = True
+
+        self.text_timer = QTimer(self)
+        self.text_timer.setSingleShot(True)
+        self.text_timer.setInterval(280)
+        self.text_timer.timeout.connect(self._apply_text_edit)
+
+        self._build_ui()
+        self._build_actions()
+        self._connect_signals()
+
+        self.updating = False
+        self.file_label = QLabel("No file open")
+        self._sync_document_panel()
+        self._sync_cut_panel()
+        self._sync_shape_panel()
+        self._sync_layers()
+        self.refresh_ports(initial=True)
+        self.set_tool("select")
+        self._update_title()
+        self._update_undo_buttons()
+        self._update_sel_label()
+        QTimer.singleShot(0, self.fit_view)
+
+    # ==================================================================
+    # UI construction
+    # ==================================================================
+    def _build_ui(self):
+        root = QWidget()
+        root.setObjectName("Root")
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._build_top_bar())
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self._build_tool_rail())
+
+        canvas_frame = QFrame()
+        cf = QVBoxLayout(canvas_frame)
+        cf.setContentsMargins(0, 0, 0, 0)
+        self.canvas = CanvasWidget(self)
+        cf.addWidget(self.canvas)
+        body.addWidget(canvas_frame, 1)
+
+        body.addWidget(self._build_sidebar())
+        outer.addLayout(body, 1)
+
+        sb = QStatusBar()
+        sb.setSizeGripEnabled(True)
+        self.setStatusBar(sb)
+        self.hint_label = QLabel("")
+        self.hint_label.setTextInteractionFlags(Qt.NoTextInteraction)
+        sb.addWidget(self.hint_label, 1)
+        self.cursor_label = QLabel("X —   Y —")
+        self.sel_label = QLabel("No selection")
+        self.zoom_status_label = QLabel("100%")
+        sb.addPermanentWidget(self.cursor_label)
+        sb.addPermanentWidget(self._sb_sep())
+        sb.addPermanentWidget(self.sel_label)
+        sb.addPermanentWidget(self._sb_sep())
+        sb.addPermanentWidget(self.zoom_status_label)
+
+    @staticmethod
+    def _sb_sep():
+        lbl = QLabel("│")
+        lbl.setStyleSheet("color: #cbd5e1;")
+        return lbl
+
+    @staticmethod
+    def _vsep():
+        f = QFrame()
+        f.setFixedWidth(1)
+        f.setStyleSheet("background: #e2e8f0;")
+        return f
+
+    def _no_focus(self, widget):
+        widget.setFocusPolicy(Qt.NoFocus)
+        return widget
+
+    def _toolbar_button(self, text, tip, slot):
+        b = QPushButton(text)
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        self._no_focus(b)
+        b.clicked.connect(slot)
+        return b
+
+    def _build_top_bar(self):
+        bar = QFrame()
+        bar.setObjectName("TopBar")
+        bar.setFixedHeight(54)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(14, 6, 12, 6)
+        lay.setSpacing(5)
+
+        brand_box = QVBoxLayout()
+        brand_box.setSpacing(-2)
+        brand_box.setContentsMargins(0, 0, 6, 0)
+        brand = QLabel("PlexiSign")
+        brand.setObjectName("Brand")
+        sub = QLabel("vector sign studio")
+        sub.setObjectName("BrandSub")
+        brand_box.addWidget(brand)
+        brand_box.addWidget(sub)
+        lay.addLayout(brand_box)
+        lay.addSpacing(4)
+        lay.addWidget(self._vsep())
+        lay.addSpacing(4)
+
+        lay.addWidget(self._toolbar_button("New", "New design (Ctrl+N)", self.new_document))
+        lay.addWidget(self._toolbar_button("Open", "Open project (Ctrl+O)", self.open_project))
+        lay.addWidget(self._toolbar_button("Import SVG", "Import vector artwork from an SVG file", self.import_svg))
+        lay.addWidget(self._toolbar_button("Trace Image", "Convert a bitmap (PNG, JPG…) into cut outlines", self.trace_image_dialog))
+        lay.addWidget(self._toolbar_button("Save", "Save project (Ctrl+S)", self.save_project))
+        lay.addSpacing(4)
+        lay.addWidget(self._vsep())
+        lay.addSpacing(4)
+        lay.addWidget(self._toolbar_button("Export SVG", "Export the design as SVG artwork", self.export_svg))
+        lay.addWidget(self._toolbar_button("Export DXF", "Export cut paths as DXF for CAD", self.export_dxf))
+        lay.addSpacing(4)
+        lay.addWidget(self._vsep())
+        lay.addSpacing(2)
+
+        self.undo_btn = QToolButton()
+        self.undo_btn.setIcon(make_icon("undo"))
+        self.undo_btn.setIconSize(QSize(20, 20))
+        self.undo_btn.setToolTip("Undo (Ctrl+Z)")
+        self.undo_btn.clicked.connect(self.undo)
+        self._no_focus(self.undo_btn)
+        self.redo_btn = QToolButton()
+        self.redo_btn.setIcon(make_icon("redo"))
+        self.redo_btn.setIconSize(QSize(20, 20))
+        self.redo_btn.setToolTip("Redo (Ctrl+Shift+Z)")
+        self.redo_btn.clicked.connect(self.redo)
+        self._no_focus(self.redo_btn)
+        lay.addWidget(self.undo_btn)
+        lay.addWidget(self.redo_btn)
+
+        lay.addStretch(1)
+
+        fit_btn = QToolButton()
+        fit_btn.setIcon(make_icon("fit"))
+        fit_btn.setIconSize(QSize(17, 17))
+        fit_btn.setText(" Fit")
+        fit_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        fit_btn.setToolTip("Fit page to window (F)")
+        fit_btn.clicked.connect(self.fit_view)
+        self._no_focus(fit_btn)
+        lay.addWidget(fit_btn)
+
+        zoom_out = QToolButton()
+        zoom_out.setIcon(make_icon("minus"))
+        zoom_out.setToolTip("Zoom out")
+        zoom_out.clicked.connect(lambda: self.zoom_step(1 / 1.25))
+        self._no_focus(zoom_out)
+        self.zoom_label = QLabel("100%")
+        self.zoom_label.setAlignment(Qt.AlignCenter)
+        self.zoom_label.setMinimumWidth(52)
+        zoom_in = QToolButton()
+        zoom_in.setIcon(make_icon("plus"))
+        zoom_in.setToolTip("Zoom in")
+        zoom_in.clicked.connect(lambda: self.zoom_step(1.25))
+        self._no_focus(zoom_in)
+        lay.addWidget(zoom_out)
+        lay.addWidget(self.zoom_label)
+        lay.addWidget(zoom_in)
+        return bar
+
+    def _build_tool_rail(self):
+        rail = QFrame()
+        rail.setObjectName("ToolRail")
+        rail.setFixedWidth(58)
+        lay = QVBoxLayout(rail)
+        lay.setContentsMargins(8, 12, 8, 12)
+        lay.setSpacing(7)
+        self.tool_group = QButtonGroup(self)
+        self.tool_group.setExclusive(True)
+        self.tool_buttons = {}
+        for key, label, tip in TOOL_DEFS:
+            b = QToolButton()
+            b.setObjectName("Tool")
+            b.setCheckable(True)
+            b.setIcon(checked_icon(key))
+            b.setIconSize(QSize(22, 22))
+            b.setFixedSize(42, 42)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.clicked.connect(lambda checked=False, k=key: self.set_tool(k))
+            self.tool_group.addButton(b)
+            self.tool_buttons[key] = b
+            lay.addWidget(b)
+        lay.addStretch(1)
+        return rail
+
+    # ------------------------------------------------------------------
+    # sidebar cards
+    # ------------------------------------------------------------------
+    def _card(self, title):
+        frame = QFrame()
+        frame.setObjectName("Card")
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(12, 10, 12, 12)
+        lay.setSpacing(8)
+        if title:
+            lbl = QLabel(title.upper())
+            lbl.setObjectName("SectionTitle")
+            lay.addWidget(lbl)
+        return frame, lay
+
+    @staticmethod
+    def _muted(text):
+        lbl = QLabel(text)
+        lbl.setObjectName("Muted")
+        lbl.setWordWrap(True)
+        return lbl
+
+    @staticmethod
+    def _mm_spin(lo, hi, decimals=2, step=1.0, suffix=" mm", value=0.0):
+        sp = QDoubleSpinBox()
+        sp.setRange(lo, hi)
+        sp.setDecimals(decimals)
+        sp.setSingleStep(step)
+        sp.setSuffix(suffix)
+        sp.setValue(value)
+        sp.setKeyboardTracking(False)
+        sp.setMinimumWidth(72)
+        sp.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        sp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        return sp
+
+    def _build_sidebar(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(344)
+        scroll.setStyleSheet("QScrollArea { background: #edf0f5; border-left: 1px solid #d5dde7; }")
+        inner = QWidget()
+        inner.setObjectName("SidebarInner")
+        inner.setStyleSheet("#SidebarInner { background: #edf0f5; }")
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(10, 10, 10, 16)
+        lay.setSpacing(10)
+        lay.addWidget(self._build_document_card())
+        lay.addWidget(self._build_shape_card())
+        lay.addWidget(self._build_arrange_card())
+        lay.addWidget(self._build_layers_card())
+        lay.addWidget(self._build_cut_card())
+        lay.addStretch(1)
+        scroll.setWidget(inner)
+        self.sidebar_scroll = scroll
+        return scroll
+
+    def _build_document_card(self):
+        card, lay = self._card("Document")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        l1 = QLabel("Width"); l1.setObjectName("Muted")
+        l2 = QLabel("Height"); l2.setObjectName("Muted")
+        self.page_w = self._mm_spin(1, 100000, 1, 10, value=600)
+        self.page_h = self._mm_spin(1, 100000, 1, 10, value=600)
+        grid.addWidget(l1, 0, 0)
+        grid.addWidget(self.page_w, 0, 1, 1, 3)
+        grid.addWidget(l2, 1, 0)
+        grid.addWidget(self.page_h, 1, 1, 1, 3)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnMinimumWidth(0, 48)
+        lay.addLayout(grid)
+        self.grid_chk = QCheckBox("Show cutting grid")
+        self.grid_chk.setChecked(True)
+        lay.addWidget(self.grid_chk)
+        return card
+
+    def _build_shape_card(self):
+        card, lay = self._card("Shape")
+        self.shape_empty_lbl = self._muted("Nothing selected.\nPick a shape on the canvas, or choose a drawing tool on the left to create one.")
+        lay.addWidget(self.shape_empty_lbl)
+
+        self.shape_box = QWidget()
+        vb = QVBoxLayout(self.shape_box)
+        vb.setContentsMargins(0, 0, 0, 0)
+        vb.setSpacing(8)
+
+        # geometry
+        geo = QGridLayout()
+        geo.setHorizontalSpacing(6)
+        geo.setVerticalSpacing(6)
+        self.spin_x = self._mm_spin(-100000, 100000, 2, 1.0)
+        self.spin_y = self._mm_spin(-100000, 100000, 2, 1.0)
+        self.spin_w = self._mm_spin(0.01, 100000, 2, 1.0)
+        self.spin_h = self._mm_spin(0.01, 100000, 2, 1.0)
+        for i, (text, sp) in enumerate((("X", self.spin_x), ("Y", self.spin_y), ("W", self.spin_w), ("H", self.spin_h))):
+            lbl = QLabel(text)
+            lbl.setObjectName("Muted")
+            geo.addWidget(lbl, i // 2, (i % 2) * 2)
+            geo.addWidget(sp, i // 2, (i % 2) * 2 + 1)
+        geo.setColumnStretch(1, 1)
+        geo.setColumnStretch(3, 1)
+        vb.addLayout(geo)
+
+        # appearance
+        app = QGridLayout()
+        app.setHorizontalSpacing(6)
+        app.setVerticalSpacing(6)
+        self.fill_chk = QCheckBox("Fill")
+        self.fill_btn = ColorButton(default="#c7d2fe")
+        self.stroke_chk = QCheckBox("Stroke")
+        self.stroke_btn = ColorButton(default="#1e293b")
+        self.stroke_w = self._mm_spin(0.05, 100, 2, 0.05, value=0.3)
+        self.stroke_w.setToolTip("Stroke width in millimetres")
+        app.addWidget(self.fill_chk, 0, 0)
+        app.addWidget(self.fill_btn, 0, 1)
+        app.addWidget(self.stroke_chk, 1, 0)
+        app.addWidget(self.stroke_btn, 1, 1)
+        app.addWidget(self.stroke_w, 1, 2)
+        app.setColumnStretch(2, 1)
+        vb.addLayout(app)
+
+        # text properties
+        self.text_box = QWidget()
+        tb = QVBoxLayout(self.text_box)
+        tb.setContentsMargins(0, 2, 0, 0)
+        tb.setSpacing(6)
+        tlbl = QLabel("TEXT")
+        tlbl.setObjectName("SectionTitle")
+        tb.addWidget(tlbl)
+        self.text_edit = QPlainTextEdit()
+        self.text_edit.setFixedHeight(58)
+        self.text_edit.setTabChangesFocus(True)
+        self.text_edit.setPlaceholderText("Type your text…")
+        self.text_edit.installEventFilter(self)
+        tb.addWidget(self.text_edit)
+        tg = QGridLayout()
+        tg.setHorizontalSpacing(6)
+        tg.setVerticalSpacing(6)
+        flbl = QLabel("Font"); flbl.setObjectName("Muted")
+        self.font_combo = QComboBox()
+        self.font_combo.setMaxVisibleItems(20)
+        self.font_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.font_combo.setMinimumContentsLength(14)
+        for f in self.fonts:
+            self.font_combo.addItem(f["label"], f["id"])
+        if not self.fonts:
+            self.font_combo.addItem("No fonts found", None)
+            self.font_combo.setEnabled(False)
+        tg.addWidget(flbl, 0, 0)
+        tg.addWidget(self.font_combo, 0, 1, 1, 3)
+        slbl = QLabel("Size"); slbl.setObjectName("Muted")
+        klbl = QLabel("Tracking"); klbl.setObjectName("Muted")
+        self.size_spin = self._mm_spin(1, 3000, 1, 1.0, value=25.4)
+        self.tracking_spin = self._mm_spin(-50, 500, 2, 0.1, value=0.0)
+        tg.addWidget(slbl, 1, 0)
+        tg.addWidget(self.size_spin, 1, 1)
+        tg.addWidget(klbl, 1, 2)
+        tg.addWidget(self.tracking_spin, 1, 3)
+        tg.setColumnStretch(1, 1)
+        tg.setColumnStretch(3, 1)
+        tb.addLayout(tg)
+        vb.addWidget(self.text_box)
+
+        # node actions
+        self.node_box = QWidget()
+        nb = QVBoxLayout(self.node_box)
+        nb.setContentsMargins(0, 2, 0, 0)
+        nb.setSpacing(6)
+        nlbl = QLabel("NODES")
+        nlbl.setObjectName("SectionTitle")
+        nb.addWidget(nlbl)
+        nrow = QHBoxLayout()
+        nrow.setSpacing(6)
+        self.btn_smooth = QPushButton("Smooth")
+        self.btn_smooth.setToolTip("Give the selected nodes smooth, mirrored handles")
+        self.btn_corner = QPushButton("Corner")
+        self.btn_corner.setToolTip("Make the selected nodes cusps (handles move independently)")
+        self.btn_del_node = QPushButton("Delete node")
+        self.btn_del_node.setToolTip("Remove the selected nodes (Delete)")
+        for b in (self.btn_smooth, self.btn_corner, self.btn_del_node):
+            b.setObjectName("Tiny")
+            self._no_focus(b)
+            nrow.addWidget(b)
+        nb.addLayout(nrow)
+        self.node_info = self._muted("Drag anchors and handles. Double-click a segment to add a node.")
+        nb.addWidget(self.node_info)
+        vb.addWidget(self.node_box)
+
+        lay.addWidget(self.shape_box)
+        self._sync_shape_panel()
+        return card
+
+    def _build_arrange_card(self):
+        card, lay = self._card("Arrange & Modify")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        ops = [
+            ("Weld", "Weld selected shapes into one outline (union)", lambda: self._apply_boolean("weld")),
+            ("Subtract", "Topmost selected shape minus the shapes below it", lambda: self._apply_boolean("subtract")),
+            ("Intersect", "Keep only the overlapping area of selected shapes", lambda: self._apply_boolean("intersect")),
+            ("Outline…", "Grow or shrink closed shapes by a distance", self.outline_selection),
+            ("Simplify…", "Reduce nodes within a tolerance", self.simplify_selection),
+            ("To Curves", "Convert selected text into editable vector curves", self.convert_selection_to_curves),
+            ("Break Apart", "Split compound paths into separate shapes", self.break_apart),
+            ("Close / Open", "Toggle closed state of selected paths", self.toggle_closed),
+            ("Reverse", "Reverse the cut direction of selected paths", self.reverse_selection),
+        ]
+        for i, (text, tip, slot) in enumerate(ops):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.setObjectName("Tiny")
+            b.setCursor(Qt.PointingHandCursor)
+            self._no_focus(b)
+            b.clicked.connect(slot)
+            grid.addWidget(b, i // 3, i % 3)
+        for c in range(3):
+            grid.setColumnStretch(c, 1)
+        lay.addLayout(grid)
+
+        sep = QFrame(); sep.setObjectName("Separator"); sep.setFixedHeight(1)
+        lay.addWidget(sep)
+
+        align_row = QHBoxLayout()
+        align_row.setSpacing(3)
+        align_icons = [
+            ("align-left", "Align left edges", "left"),
+            ("align-hcenter", "Align horizontal centres", "hcenter"),
+            ("align-right", "Align right edges", "right"),
+            ("align-top", "Align top edges", "top"),
+            ("align-vcenter", "Align vertical centres", "vcenter"),
+            ("align-bottom", "Align bottom edges", "bottom"),
+        ]
+        for icon_name, tip, mode in align_icons:
+            b = QToolButton()
+            b.setIcon(make_icon(icon_name))
+            b.setIconSize(QSize(18, 18))
+            b.setToolTip(tip)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.clicked.connect(lambda checked=False, m=mode: self.align_selection(m))
+            align_row.addWidget(b)
+        align_row.addStretch(1)
+        lay.addLayout(align_row)
+
+        xform_row = QHBoxLayout()
+        xform_row.setSpacing(3)
+        xforms = [
+            ("flip-h", "Flip horizontally", self.flip_h),
+            ("flip-v", "Flip vertically", self.flip_v),
+            ("rot-ccw", "Rotate 90° counter-clockwise", lambda: self.rotate_selection(-90)),
+            ("rot-cw", "Rotate 90° clockwise", lambda: self.rotate_selection(90)),
+            ("front", "Bring to front", lambda: self.reorder_selection("front")),
+            ("back", "Send to back", lambda: self.reorder_selection("back")),
+        ]
+        for icon_name, tip, slot in xforms:
+            b = QToolButton()
+            b.setIcon(make_icon(icon_name))
+            b.setIconSize(QSize(18, 18))
+            b.setToolTip(tip)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.clicked.connect(lambda checked=False, s=slot: s())
+            xform_row.addWidget(b)
+        xform_row.addStretch(1)
+        center_btn = QPushButton("Center on page")
+        center_btn.setObjectName("Tiny")
+        center_btn.setToolTip("Move the selection to the centre of the media")
+        self._no_focus(center_btn)
+        center_btn.clicked.connect(self.center_on_page)
+        xform_row.addWidget(center_btn)
+        lay.addLayout(xform_row)
+        return card
+
+    def _build_layers_card(self):
+        card, lay = self._card("Layers")
+        self.layers = QListWidget()
+        self.layers.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.layers.setMinimumHeight(140)
+        self.layers.setMaximumHeight(190)
+        self.layers.setToolTip("Top of the list = front-most shape")
+        lay.addWidget(self.layers)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        buttons = [
+            ("Up", "Move layer forward (towards the front)", lambda: self._move_layer(1)),
+            ("Down", "Move layer backward", lambda: self._move_layer(-1)),
+            ("Rename", "Rename the selected layer", self.rename_layer),
+            ("Lock", "Lock / unlock selected layers", self.toggle_lock_layers),
+            ("Delete", "Delete selected layers", self.delete_selected),
+        ]
+        for text, tip, slot in buttons:
+            b = QPushButton(text)
+            b.setObjectName("Tiny")
+            b.setToolTip(tip)
+            self._no_focus(b)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        lay.addLayout(row)
+        return card
+
+    def _build_cut_card(self):
+        card, lay = self._card("Cut / Output")
+        plbl = QLabel("Cutter / language"); plbl.setObjectName("Muted")
+        lay.addWidget(plbl)
+        self.profile_combo = QComboBox()
+        for key, prof in cutters.PROFILES.items():
+            self.profile_combo.addItem(prof["name"], key)
+        lay.addWidget(self.profile_combo)
+        self.profile_note = self._muted("")
+        lay.addWidget(self.profile_note)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        self.speed_spin = self._mm_spin(1, 60, 1, 1.0, suffix=" cm/s", value=25)
+        self.force_spin = self._mm_spin(1, 38, 1, 1.0, suffix="", value=4)
+        self.overcut_spin = self._mm_spin(0, 50, 2, 0.1, value=0.0)
+        self.ox_spin = self._mm_spin(-10000, 10000, 2, 1.0, value=0.0)
+        self.oy_spin = self._mm_spin(-10000, 10000, 2, 1.0, value=0.0)
+        items = [
+            ("Speed", self.speed_spin, "Force", self.force_spin),
+            ("Overcut", self.overcut_spin, "Origin X", self.ox_spin),
+            ("Origin Y", self.oy_spin, None, None),
+        ]
+        for r, (l1, w1, l2, w2) in enumerate(items):
+            a = QLabel(l1); a.setObjectName("Muted")
+            grid.addWidget(a, r, 0)
+            grid.addWidget(w1, r, 1)
+            if w2 is not None:
+                b = QLabel(l2); b.setObjectName("Muted")
+                grid.addWidget(b, r, 2)
+                grid.addWidget(w2, r, 3)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        lay.addLayout(grid)
+
+        self.sort_chk = QCheckBox("Sort contours (shortest travel)")
+        self.sort_chk.setChecked(True)
+        self.unify_chk = QCheckBox("Unify cut direction (holes opposite)")
+        self.unify_chk.setChecked(True)
+        self.color_chk = QCheckBox("Separate passes by colour")
+        self.color_chk.setToolTip(
+            "Groups contours into one pass per cut colour (fill colour, or stroke colour when "
+            "there is no fill). HP-GL output selects the matching pen (SP), G-code pauses with M0 "
+            "between passes so the vinyl or pen can be changed.")
+        lay.addWidget(self.sort_chk)
+        lay.addWidget(self.unify_chk)
+        lay.addWidget(self.color_chk)
+
+        self.preview_btn = QPushButton(" Toolpath preview")
+        self.preview_btn.setCheckable(True)
+        self.preview_btn.setIcon(make_icon("preview"))
+        self.preview_btn.setToolTip("Overlay the computed cut order, direction and travel moves on the canvas")
+        self.preview_btn.setCursor(Qt.PointingHandCursor)
+        self._no_focus(self.preview_btn)
+        lay.addWidget(self.preview_btn)
+        self.preview_stats = self._muted("Turn on preview to inspect cut order and travel.")
+        self.preview_stats.setObjectName("Stat")
+        self.preview_stats.setWordWrap(True)
+        lay.addWidget(self.preview_stats)
+
+        self.save_cut_btn = QPushButton("Save cutter file…")
+        self.save_cut_btn.setToolTip("Write the plotter / G-code file to disk")
+        self.save_cut_btn.setCursor(Qt.PointingHandCursor)
+        self._no_focus(self.save_cut_btn)
+        lay.addWidget(self.save_cut_btn)
+
+        sep = QFrame(); sep.setObjectName("Separator"); sep.setFixedHeight(1)
+        lay.addWidget(sep)
+        send_title = QLabel("SEND TO CUTTER (SERIAL)")
+        send_title.setObjectName("SectionTitle")
+        lay.addWidget(send_title)
+
+        port_row = QHBoxLayout()
+        port_row.setSpacing(6)
+        self.port_combo = QComboBox()
+        self.port_combo.setEditable(True)
+        self.port_combo.setMinimumWidth(150)
+        line_edit = self.port_combo.lineEdit()
+        if line_edit is not None:
+            line_edit.setPlaceholderText("/dev/ttyUSB0 or COM3")
+        port_row.addWidget(self.port_combo, 1)
+        self.scan_btn = QPushButton("Scan")
+        self.scan_btn.setObjectName("Tiny")
+        self.scan_btn.setToolTip("Scan for serial ports")
+        self._no_focus(self.scan_btn)
+        port_row.addWidget(self.scan_btn)
+        lay.addLayout(port_row)
+
+        sg = QGridLayout()
+        sg.setHorizontalSpacing(6)
+        sg.setVerticalSpacing(6)
+        blbl = QLabel("Baud"); blbl.setObjectName("Muted")
+        dblbl = QLabel("Data bits"); dblbl.setObjectName("Muted")
+        plbl = QLabel("Parity"); plbl.setObjectName("Muted")
+        slbl = QLabel("Stop bits"); slbl.setObjectName("Muted")
+        glbl = QLabel("Flow"); glbl.setObjectName("Muted")
+        self.baud_combo = QComboBox()
+        for b in serial_send.BAUD_RATES:
+            self.baud_combo.addItem(str(b), b)
+        self.flow_combo = QComboBox()
+        for val, label in FLOW_LABELS:
+            self.flow_combo.addItem(label, val)
+        self.data_bits_combo = QComboBox()
+        for bits in serial_send.DATA_BITS:
+            self.data_bits_combo.addItem(str(bits), bits)
+        self.parity_combo = QComboBox()
+        for val, label in PARITY_LABELS:
+            self.parity_combo.addItem(label, val)
+        self.stop_bits_combo = QComboBox()
+        for bits in serial_send.STOP_BITS:
+            self.stop_bits_combo.addItem(str(bits), bits)
+        sg.addWidget(blbl, 0, 0)
+        sg.addWidget(self.baud_combo, 0, 1)
+        sg.addWidget(dblbl, 0, 2)
+        sg.addWidget(self.data_bits_combo, 0, 3)
+        sg.addWidget(plbl, 1, 0)
+        sg.addWidget(self.parity_combo, 1, 1)
+        sg.addWidget(slbl, 1, 2)
+        sg.addWidget(self.stop_bits_combo, 1, 3)
+        sg.addWidget(glbl, 2, 0)
+        sg.addWidget(self.flow_combo, 2, 1, 1, 3)
+        sg.setColumnStretch(1, 1)
+        sg.setColumnStretch(3, 1)
+        lay.addLayout(sg)
+
+        self.send_btn = QPushButton(" Send to cutter")
+        self.send_btn.setObjectName("Accent")
+        self.send_btn.setIcon(make_icon("send", color="#ffffff"))
+        self.send_btn.setToolTip("Send the cutter file directly to the selected serial port")
+        self.send_btn.setCursor(Qt.PointingHandCursor)
+        self.send_btn.setMinimumHeight(30)
+        self._no_focus(self.send_btn)
+        lay.addWidget(self.send_btn)
+        self.send_progress = QProgressBar()
+        self.send_progress.setVisible(False)
+        lay.addWidget(self.send_progress)
+        return card
+
+    # ==================================================================
+    # actions & signals
+    # ==================================================================
+    def _action(self, name, shortcut, slot):
+        act = QAction(name, self)
+        if shortcut:
+            act.setShortcut(QKeySequence(shortcut))
+        act.triggered.connect(slot)
+        self.addAction(act)
+        return act
+
+    def _build_actions(self):
+        self._action("New", "Ctrl+N", self.new_document)
+        self._action("Open", "Ctrl+O", self.open_project)
+        self._action("Save", "Ctrl+S", self.save_project)
+        self._action("Save As", "Ctrl+Shift+S", lambda: self.save_project(save_as=True))
+        self._action("Undo", "Ctrl+Z", self.undo)
+        self._action("Redo", "Ctrl+Shift+Z", self.redo)
+        self._action("Redo Alt", "Ctrl+Y", self.redo)
+        # Single-letter shortcuts (tools, F to fit) live on the canvas so that
+        # typing in the text editor is never intercepted.
+
+    def _connect_signals(self):
+        self.page_w.valueChanged.connect(lambda v: self._on_page_changed("w", v))
+        self.page_h.valueChanged.connect(lambda v: self._on_page_changed("h", v))
+        self.grid_chk.toggled.connect(self._on_grid_toggled)
+
+        self.spin_x.valueChanged.connect(lambda v: self._on_geom_edited("x"))
+        self.spin_y.valueChanged.connect(lambda v: self._on_geom_edited("y"))
+        self.spin_w.valueChanged.connect(lambda v: self._on_geom_edited("w"))
+        self.spin_h.valueChanged.connect(lambda v: self._on_geom_edited("h"))
+        self.fill_chk.toggled.connect(self._on_fill_toggled)
+        self.fill_btn.clicked.connect(self._on_fill_color)
+        self.stroke_chk.toggled.connect(self._on_stroke_toggled)
+        self.stroke_btn.clicked.connect(self._on_stroke_color)
+        self.stroke_w.valueChanged.connect(self._on_stroke_width)
+
+        self.text_edit.textChanged.connect(self._on_text_edited)
+        self.font_combo.currentIndexChanged.connect(self._on_text_prop_changed)
+        self.size_spin.valueChanged.connect(self._on_text_prop_changed)
+        self.tracking_spin.valueChanged.connect(self._on_text_prop_changed)
+        self.btn_smooth.clicked.connect(self.smooth_nodes)
+        self.btn_corner.clicked.connect(self.corner_nodes)
+        self.btn_del_node.clicked.connect(self.delete_selected_nodes)
+
+        self.layers.itemSelectionChanged.connect(self._on_layers_selection)
+        self.layers.itemChanged.connect(self._on_layer_item_changed)
+        self.layers.itemDoubleClicked.connect(lambda item: self.rename_layer())
+
+        self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
+        self.speed_spin.valueChanged.connect(lambda v: self._on_setting_edited("speed", float(v)))
+        self.force_spin.valueChanged.connect(lambda v: self._on_setting_edited("force", float(v)))
+        self.overcut_spin.valueChanged.connect(lambda v: self._on_setting_edited("overcut", float(v)))
+        self.ox_spin.valueChanged.connect(lambda v: self._on_setting_edited("origin_x", float(v)))
+        self.oy_spin.valueChanged.connect(lambda v: self._on_setting_edited("origin_y", float(v)))
+        self.sort_chk.toggled.connect(lambda c: self._on_setting_edited("sort", bool(c)))
+        self.unify_chk.toggled.connect(lambda c: self._on_setting_edited("unify", bool(c)))
+        self.color_chk.toggled.connect(lambda c: self._on_setting_edited("by_color", bool(c)))
+        self.preview_btn.toggled.connect(self.toggle_preview)
+        self.save_cut_btn.clicked.connect(self.save_cutter_file)
+        self.scan_btn.clicked.connect(lambda: self.refresh_ports())
+        self.port_combo.currentTextChanged.connect(self._on_port_text)
+        self.baud_combo.currentIndexChanged.connect(
+            lambda i: self._on_combo_setting("baud", self.baud_combo, i, int))
+        self.flow_combo.currentIndexChanged.connect(
+            lambda i: self._on_combo_setting("flow", self.flow_combo, i))
+        self.data_bits_combo.currentIndexChanged.connect(
+            lambda i: self._on_combo_setting("data_bits", self.data_bits_combo, i, int))
+        self.parity_combo.currentIndexChanged.connect(
+            lambda i: self._on_combo_setting("parity", self.parity_combo, i))
+        self.stop_bits_combo.currentIndexChanged.connect(
+            lambda i: self._on_combo_setting("stop_bits", self.stop_bits_combo, i, float))
+        self.send_btn.clicked.connect(self.send_to_cutter)
+
+    # ==================================================================
+    # basic state helpers
+    # ==================================================================
+    def shape_by_id(self, sid):
+        for s in self.doc["shapes"]:
+            if s["id"] == sid:
+                return s
+        return None
+
+    def selected_shapes(self):
+        ids = set(self.selection)
+        return [s for s in self.doc["shapes"] if s["id"] in ids]
+
+    def show_status(self, msg):
+        self.hint_label.setText(msg)
+
+    def set_status_override(self, text):
+        self._status_override = text
+        if text:
+            self.hint_label.setText(text)
+        else:
+            self.hint_label.setText(TOOL_HINTS.get(self.tool, ""))
+
+    def on_cursor_moved(self, x, y):
+        self.cursor_label.setText(f"X {x:.1f}   Y {y:.1f} mm")
+
+    def on_cursor_left(self):
+        self.cursor_label.setText("X —   Y —")
+
+    def set_tool(self, tool):
+        if tool == self.tool:
+            for k, b in self.tool_buttons.items():
+                b.setChecked(k == tool)
+            return
+        if self.tool == "pen" and self.canvas.pen is not None:
+            self.canvas.finish_pen()
+        self.tool = tool
+        if tool != "node":
+            self.sel_nodes = set()
+        for k, b in self.tool_buttons.items():
+            b.setChecked(k == tool)
+        self._status_override = None
+        self.hint_label.setText(TOOL_HINTS.get(tool, ""))
+        self._sync_shape_panel()
+        self.canvas.update()
+        self.canvas.setFocus(Qt.OtherFocusReason)
+
+    def set_selection(self, ids):
+        wanted = set(ids)
+        self.selection = [s["id"] for s in self.doc["shapes"] if s["id"] in wanted]
+        allowed = set(self.selection)
+        self.sel_nodes = {n for n in self.sel_nodes if n[0] in allowed}
+        self._text_undo_pushed = False
+        if self.text_timer.isActive():
+            self.text_timer.stop()
+        self._sync_shape_panel()
+        self._sync_layers()
+        self._update_sel_label()
+        self.canvas.update()
+
+    def _prune_selection(self):
+        ids = {s["id"] for s in self.doc["shapes"]}
+        self.selection = [i for i in self.selection if i in ids]
+        self.sel_nodes = {n for n in self.sel_nodes if n[0] in ids}
+
+    def _update_sel_label(self):
+        shapes = self.selected_shapes()
+        if not shapes:
+            txt = "No selection"
+            if self.preview_on and self.toolpath:
+                txt = f"{self.toolpath['stats']['contours']} cut contours"
+            self.sel_label.setText(txt)
+            return
+        if len(shapes) == 1:
+            sh = shapes[0]
+            bb = model.subpaths_bbox(sh.get("subpaths", []))
+            if bb:
+                self.sel_label.setText(f"{sh.get('name', 'Shape')[:24]} · {bb[2] - bb[0]:.1f} × {bb[3] - bb[1]:.1f} mm")
+            else:
+                self.sel_label.setText(sh.get("name", "Shape"))
+        else:
+            self.sel_label.setText(f"{len(shapes)} shapes selected")
+
+    def _update_title(self):
+        name = os.path.basename(self.current_path) if self.current_path else "Untitled"
+        self.setWindowTitle(f"{APP_NAME} — {name}{' •' if self.dirty else ''}")
+
+    def _update_undo_buttons(self):
+        self.undo_btn.setEnabled(bool(self.undo_stack))
+        self.redo_btn.setEnabled(bool(self.redo_stack))
+
+    def doc_changed(self):
+        """Called after any committed document change."""
+        self.dirty = True
+        self._prune_selection()
+        if self.preview_on:
+            self._refresh_preview()
+        self._sync_shape_panel()
+        self._sync_layers()
+        self._update_title()
+        self._update_sel_label()
+        self._update_undo_buttons()
+        self.canvas.update()
+
+    def on_live_change(self):
+        """Called continuously during drags / typing; lighter than doc_changed."""
+        self.dirty = True
+        if self.preview_on:
+            self._refresh_preview()
+        self._sync_shape_panel()
+        self._update_title()
+        self._update_sel_label()
+        self.canvas.update()
+
+    # ==================================================================
+    # undo / redo
+    # ==================================================================
+    @staticmethod
+    def _snap(doc):
+        return json.dumps(doc, separators=(",", ":"))
+
+    def push_undo(self, clear_redo=True):
+        snap = self._snap(self.doc)
+        if not self.undo_stack or self.undo_stack[-1] != snap:
+            self.undo_stack.append(snap)
+            if len(self.undo_stack) > 80:
+                self.undo_stack.pop(0)
+        if clear_redo:
+            self.redo_stack.clear()
+        self._update_undo_buttons()
+
+    def undo(self):
+        if not self.undo_stack:
+            return
+        self.redo_stack.append(self._snap(self.doc))
+        self._restore(self.undo_stack.pop())
+        self.show_status("Undo.")
+
+    def redo(self):
+        if not self.redo_stack:
+            return
+        self.undo_stack.append(self._snap(self.doc))
+        self._restore(self.redo_stack.pop())
+        self.show_status("Redo.")
+
+    def _restore(self, snap):
+        self.doc = json.loads(snap)
+        self.canvas.drag = None
+        self.canvas.pen = None
+        self._prune_selection()
+        self._sync_document_panel()
+        self._sync_cut_panel()
+        self._sync_shape_panel()
+        self._sync_layers()
+        if self.preview_on:
+            self._refresh_preview()
+        self._update_title()
+        self._update_sel_label()
+        self._update_undo_buttons()
+        self.canvas.update()
+
+    # ==================================================================
+    # panels sync
+    # ==================================================================
+    def _sync_shape_panel(self):
+        prev = self.updating
+        self.updating = True
+        try:
+            shapes = self.selected_shapes()
+            n = len(shapes)
+            self.shape_empty_lbl.setVisible(n == 0)
+            self.shape_box.setVisible(n > 0)
+            self.node_box.setVisible(n > 0 and self.tool == "node")
+            if n == 0:
+                return
+            boxes = [model.subpaths_bbox(s.get("subpaths", [])) for s in shapes]
+            boxes = [b for b in boxes if b]
+            single = shapes[0] if n == 1 else None
+            if boxes:
+                bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                      max(b[2] for b in boxes), max(b[3] for b in boxes))
+                self.spin_x.setValue(bb[0])
+                self.spin_y.setValue(bb[1])
+                self.spin_w.setValue(max(0.01, bb[2] - bb[0]))
+                self.spin_h.setValue(max(0.01, bb[3] - bb[1]))
+            self.spin_x.setEnabled(True)
+            self.spin_y.setEnabled(True)
+            self.spin_w.setEnabled(n == 1)
+            self.spin_h.setEnabled(n == 1)
+            rep = shapes[0]
+            fill_on = rep.get("fill") not in (None, "none", "")
+            self.fill_chk.setChecked(fill_on)
+            self.fill_btn.set_color(rep.get("fill") if fill_on else None)
+            stroke = rep.get("stroke")
+            sw = float(rep.get("stroke_width") or 0.0)
+            stroke_on = stroke not in (None, "none", "") and sw > 0
+            self.stroke_chk.setChecked(stroke_on)
+            self.stroke_btn.set_color(stroke if stroke_on else None)
+            self.stroke_w.setValue(max(0.05, sw if sw > 0 else 0.3))
+
+            is_text = single is not None and single.get("type") == "text"
+            self.text_box.setVisible(is_text)
+            if is_text:
+                if self.text_edit.toPlainText() != single.get("text", "") and not self.text_edit.hasFocus():
+                    self.text_edit.setPlainText(single.get("text", ""))
+                idx = self.font_combo.findData(single.get("font"))
+                if idx >= 0 and self.font_combo.currentIndex() != idx:
+                    self.font_combo.setCurrentIndex(idx)
+                self.size_spin.setValue(float(single.get("size", 25.4)))
+                self.tracking_spin.setValue(float(single.get("tracking", 0.0)))
+            has_nodes = bool(self.sel_nodes)
+            self.btn_smooth.setEnabled(has_nodes)
+            self.btn_corner.setEnabled(has_nodes)
+            self.btn_del_node.setEnabled(has_nodes)
+            self.node_info.setText(
+                f"{len(self.sel_nodes)} node(s) selected." if has_nodes
+                else "Drag anchors and handles. Double-click a segment to add a node.")
+        finally:
+            self.updating = prev
+
+    def _sync_layers(self):
+        prev_guard = getattr(self, "_layers_guard", False)
+        self._layers_guard = True
+        try:
+            self.layers.blockSignals(True)
+            self.layers.clear()
+            for sh in reversed(self.doc["shapes"]):
+                text = sh.get("name") or "Shape"
+                if sh.get("locked"):
+                    text += "   · locked"
+                if not sh.get("visible", True):
+                    text += "   · hidden"
+                item = QListWidgetItem(text)
+                item.setData(Qt.UserRole, sh["id"])
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if sh.get("visible", True) else Qt.Unchecked)
+                self.layers.addItem(item)
+                if sh["id"] in self.selection:
+                    item.setSelected(True)
+        finally:
+            self.layers.blockSignals(False)
+            self._layers_guard = prev_guard
+
+    def _sync_document_panel(self):
+        prev = self.updating
+        self.updating = True
+        try:
+            page = self.doc["page"]
+            self.page_w.setValue(float(page["w"]))
+            self.page_h.setValue(float(page["h"]))
+            self.grid_chk.setChecked(bool(self.grid_on))
+        finally:
+            self.updating = prev
+
+    def _sync_cut_panel(self):
+        prev = self.updating
+        self.updating = True
+        try:
+            s = self.doc["settings"]
+            key = s.get("profile", "hpgl")
+            prof = cutters.get_profile(key)
+            idx = self.profile_combo.findData(key)
+            if idx >= 0:
+                self.profile_combo.setCurrentIndex(idx)
+            self.profile_note.setText(prof["note"])
+            sr, fr = prof["speed_range"], prof["force_range"]
+            self.speed_spin.setRange(float(sr[0]), float(sr[1]))
+            self.force_spin.setRange(float(fr[0]), float(fr[1]))
+            self.speed_spin.setSuffix(" " + prof["speed_hint"])
+            self.speed_spin.setValue(float(s.get("speed", 25)))
+            self.force_spin.setValue(float(s.get("force", 4)))
+            self.overcut_spin.setValue(float(s.get("overcut", 0.0)))
+            self.ox_spin.setValue(float(s.get("origin_x", 0.0)))
+            self.oy_spin.setValue(float(s.get("origin_y", 0.0)))
+            self.sort_chk.setChecked(bool(s.get("sort", True)))
+            self.unify_chk.setChecked(bool(s.get("unify", True)))
+            self.color_chk.setChecked(bool(s.get("by_color", False)))
+            bidx = self.baud_combo.findData(int(s.get("baud", 9600)))
+            self.baud_combo.setCurrentIndex(bidx if bidx >= 0 else 0)
+            fidx = self.flow_combo.findData(s.get("flow", "none"))
+            self.flow_combo.setCurrentIndex(fidx if fidx >= 0 else 0)
+            didx = self.data_bits_combo.findData(int(s.get("data_bits", 8)))
+            default_didx = self.data_bits_combo.findData(8)
+            self.data_bits_combo.setCurrentIndex(didx if didx >= 0 else default_didx)
+            pidx = self.parity_combo.findData(s.get("parity", "none"))
+            self.parity_combo.setCurrentIndex(pidx if pidx >= 0 else 0)
+            sbidx = self.stop_bits_combo.findData(float(s.get("stop_bits", 1)))
+            self.stop_bits_combo.setCurrentIndex(sbidx if sbidx >= 0 else 0)
+            if s.get("port") and self.port_combo.currentText() != s["port"]:
+                self.port_combo.setEditText(s["port"])
+            self.save_cut_btn.setText(f"Save cutter file (.{prof['ext']})…")
+        finally:
+            self.updating = prev
+
+    # ==================================================================
+    # document settings handlers
+    # ==================================================================
+    def _on_page_changed(self, which, value):
+        if self.updating:
+            return
+        page = self.doc["page"]
+        if abs(page[which] - float(value)) < 1e-9:
+            return
+        self.push_undo()
+        page[which] = float(value)
+        self.dirty = True
+        if self.preview_on:
+            self._refresh_preview()
+        self._update_title()
+        self._update_sel_label()
+        self.canvas.update()
+
+    def _on_grid_toggled(self, checked):
+        if self.updating:
+            return
+        self.grid_on = bool(checked)
+        self.canvas.update()
+
+    def _on_setting_edited(self, key, value):
+        if self.updating:
+            return
+        s = self.doc["settings"]
+        cur = s.get(key)
+        if isinstance(value, float) and isinstance(cur, (int, float)) and abs(float(cur) - value) < 1e-9:
+            return
+        if cur == value:
+            return
+        self.push_undo()
+        s[key] = value
+        self._settings_changed()
+
+    def _on_combo_setting(self, key, combo, idx, convert=None):
+        """Store combo data without trying to convert an invalid Qt index."""
+        if self.updating or idx < 0:
+            return
+        value = combo.itemData(idx)
+        if value is None:
+            return
+        self._on_setting_edited(key, convert(value) if convert else value)
+
+    def _settings_changed(self):
+        self.dirty = True
+        if self.preview_on:
+            self._refresh_preview()
+        self._update_title()
+        self.canvas.update()
+
+    def _on_profile_changed(self, idx):
+        if self.updating:
+            return
+        key = self.profile_combo.itemData(idx)
+        if not key or self.doc["settings"].get("profile") == key:
+            return
+        prof = cutters.get_profile(key)
+        s = self.doc["settings"]
+        self.push_undo()
+        s["profile"] = key
+        defaults = {"hpgl": (25.0, 4.0), "roland": (25.0, 4.0), "graphtec": (20.0, 10.0),
+                    "summa": (25.0, 4.0), "gcode": (1200.0, 0.0)}
+        ds, df = defaults.get(key, (25.0, 4.0))
+        sr, fr = prof["speed_range"], prof["force_range"]
+        s["speed"] = float(min(max(ds, sr[0]), sr[1]))
+        s["force"] = float(min(max(df, fr[0]), fr[1]))
+        s.update(prof.get("serial_defaults", {}))
+        self._sync_cut_panel()
+        self._settings_changed()
+        self.show_status(f"Cutter profile set to {prof['name']}.")
+
+    # ==================================================================
+    # shape panel handlers
+    # ==================================================================
+    def _on_geom_edited(self, which):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if not shapes:
+            return
+        boxes = [model.subpaths_bbox(s.get("subpaths", [])) for s in shapes]
+        boxes = [b for b in boxes if b]
+        if not boxes:
+            return
+        bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+              max(b[2] for b in boxes), max(b[3] for b in boxes))
+        if which in ("x", "y"):
+            target = self.spin_x.value() if which == "x" else self.spin_y.value()
+            cur = bb[0] if which == "x" else bb[1]
+            delta = target - cur
+            if abs(delta) < 1e-7:
+                return
+            self.push_undo()
+            dx, dy = (delta, 0.0) if which == "x" else (0.0, delta)
+            for sh in shapes:
+                model.translate_shape(sh, dx, dy)
+            self.doc_changed()
+        elif which in ("w", "h") and len(shapes) == 1:
+            sh = shapes[0]
+            old_w, old_h = bb[2] - bb[0], bb[3] - bb[1]
+            if old_w < 1e-9 or old_h < 1e-9:
+                return
+            target = self.spin_w.value() if which == "w" else self.spin_h.value()
+            sx = target / old_w if which == "w" else 1.0
+            sy = target / old_h if which == "h" else 1.0
+            if abs(sx - 1.0) < 1e-9 and abs(sy - 1.0) < 1e-9:
+                return
+            self.push_undo()
+            self.bake_text_in_selection()
+            sh = self.shape_by_id(sh["id"])
+            if sh is None:
+                return
+            sh["subpaths"] = model.scale_subpaths(sh["subpaths"], sx, sy, bb[0], bb[1])
+            self.doc_changed()
+            if which == "w" or which == "h":
+                self.show_status("Text was converted to curves so it can be scaled freely.") \
+                    if any(s.get("name", "").endswith("(curves)") for s in shapes) else None
+
+    def _pick_color(self, current, fallback, title):
+        start = QColor(current or fallback)
+        if not start.isValid():
+            start = QColor(fallback)
+        c = QColorDialog.getColor(start, self, title)
+        if not c.isValid():
+            return None
+        return c.name()
+
+    def _on_fill_toggled(self, checked):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if not shapes:
+            return
+        self.push_undo()
+        for sh in shapes:
+            if checked:
+                sh["fill"] = self.fill_btn.last_color or model.DEFAULT_FILL
+            else:
+                sh["fill"] = None
+        self.doc_changed()
+
+    def _on_fill_color(self):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if not shapes:
+            return
+        color = self._pick_color(self.fill_btn.color(), self.fill_btn.last_color or model.DEFAULT_FILL, "Fill colour")
+        if color is None:
+            return
+        self.push_undo()
+        for sh in shapes:
+            sh["fill"] = color
+            if not sh.get("stroke") or sh.get("stroke") == "none":
+                pass
+        self.doc_changed()
+
+    def _on_stroke_toggled(self, checked):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if not shapes:
+            return
+        self.push_undo()
+        for sh in shapes:
+            if checked:
+                sh["stroke"] = self.stroke_btn.last_color or model.DEFAULT_STROKE
+                if float(sh.get("stroke_width") or 0.0) <= 0:
+                    sh["stroke_width"] = 0.3
+            else:
+                sh["stroke"] = None
+        self.doc_changed()
+
+    def _on_stroke_color(self):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if not shapes:
+            return
+        color = self._pick_color(self.stroke_btn.color(), self.stroke_btn.last_color or model.DEFAULT_STROKE, "Stroke colour")
+        if color is None:
+            return
+        self.push_undo()
+        for sh in shapes:
+            sh["stroke"] = color
+            if float(sh.get("stroke_width") or 0.0) <= 0:
+                sh["stroke_width"] = 0.3
+        self.doc_changed()
+
+    def _on_stroke_width(self, value):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if not shapes:
+            return
+        if all(abs(float(s.get("stroke_width") or 0.0) - float(value)) < 1e-9 for s in shapes):
+            return
+        self.push_undo()
+        for sh in shapes:
+            sh["stroke_width"] = float(value)
+        self.doc_changed()
+
+    # ------------------------------------------------------------------
+    # text
+    # ------------------------------------------------------------------
+    def current_font_id(self):
+        idx = self.font_combo.currentIndex()
+        data = self.font_combo.itemData(idx) if idx >= 0 else None
+        if data:
+            return data
+        return self.fonts[0]["id"] if self.fonts else None
+
+    def _reoutline_text(self, sh):
+        try:
+            local = fonts.outline_text(sh["text"], sh["font"], float(sh["size"]),
+                                       float(sh.get("tracking", 0.0)), float(sh.get("line_spacing", 1.2)))
+        except Exception as exc:  # noqa: BLE001
+            self.show_status(f"Text error: {exc}")
+            return False
+        from ..model import translate_subpaths
+        sh["subpaths"] = translate_subpaths(local, sh["x"], sh["y"])
+        lines = sh["text"].splitlines()
+        first = lines[0][:24] if lines else ""
+        sh["name"] = ("Text: " + first) if first.strip() else "Text"
+        return True
+
+    def _on_text_edited(self):
+        if self.updating:
+            return
+        self.text_timer.start()
+
+    def _apply_text_edit(self):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if len(shapes) != 1 or shapes[0].get("type") != "text":
+            return
+        sh = shapes[0]
+        txt = self.text_edit.toPlainText()
+        if txt == sh.get("text", ""):
+            return
+        old = sh.get("text", "")
+        if not self._text_undo_pushed:
+            self.push_undo()
+            self._text_undo_pushed = True
+        sh["text"] = txt
+        if not self._reoutline_text(sh):
+            sh["text"] = old
+            self._reoutline_text(sh)
+            return
+        self.on_live_change()
+
+    def _on_text_prop_changed(self, *_):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if len(shapes) != 1 or shapes[0].get("type") != "text":
+            return
+        sh = shapes[0]
+        font_id = self.current_font_id()
+        size = float(self.size_spin.value())
+        tracking = float(self.tracking_spin.value())
+        if (sh.get("font") == font_id and abs(float(sh.get("size", 0)) - size) < 1e-9
+                and abs(float(sh.get("tracking", 0)) - tracking) < 1e-9):
+            return
+        self.push_undo()
+        sh["font"] = font_id
+        sh["size"] = size
+        sh["tracking"] = tracking
+        if self._reoutline_text(sh):
+            self.doc_changed()
+        else:
+            self._sync_shape_panel()
+
+    def focus_text_edit(self, select_all=False):
+        shapes = self.selected_shapes()
+        if len(shapes) != 1 or shapes[0].get("type") != "text":
+            return
+        self._sync_shape_panel()
+        self.text_edit.setFocus(Qt.OtherFocusReason)
+        if select_all:
+            QTimer.singleShot(0, self.text_edit.selectAll)
+
+    def eventFilter(self, obj, event):
+        if obj is self.text_edit and event.type() == QEvent.FocusOut:
+            if self.text_timer.isActive():
+                self.text_timer.stop()
+                self._apply_text_edit()
+            self._text_undo_pushed = False
+        return super().eventFilter(obj, event)
+
+    def bake_text_in_selection(self):
+        """Convert selected text shapes to paths in place (no undo push)."""
+        changed = False
+        for sh in self.selected_shapes():
+            if sh.get("type") == "text":
+                sh["type"] = "path"
+                for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y"):
+                    sh.pop(k, None)
+                base = sh.get("name") or "Text"
+                if not base.endswith("(curves)"):
+                    sh["name"] = base + " (curves)"
+                changed = True
+        return changed
+
+    # ==================================================================
+    # node operations
+    # ==================================================================
+    def refresh_node_buttons(self):
+        has_nodes = bool(self.sel_nodes)
+        self.btn_smooth.setEnabled(has_nodes)
+        self.btn_corner.setEnabled(has_nodes)
+        self.btn_del_node.setEnabled(has_nodes)
+        self.node_info.setText(
+            f"{len(self.sel_nodes)} node(s) selected." if has_nodes
+            else "Drag anchors and handles. Double-click a segment to add a node.")
+
+    def _node_targets(self):
+        out = []
+        for (sid, si, ni) in sorted(self.sel_nodes):
+            sh = self.shape_by_id(sid)
+            if sh is None or si >= len(sh["subpaths"]):
+                continue
+            if ni < len(sh["subpaths"][si]["nodes"]):
+                out.append((sh, si, ni))
+        return out
+
+    def smooth_nodes(self):
+        targets = self._node_targets()
+        if not targets:
+            return
+        self.push_undo()
+        for sh, si, ni in targets:
+            self.canvas._auto_smooth_node(sh["subpaths"][si], ni)
+        self.doc_changed()
+        self.show_status(f"Smoothed {len(targets)} node(s).")
+
+    def corner_nodes(self):
+        targets = self._node_targets()
+        if not targets:
+            return
+        self.push_undo()
+        for sh, si, ni in targets:
+            sh["subpaths"][si]["nodes"][ni]["s"] = False
+        self.doc_changed()
+        self.show_status("Selected nodes set to corner (cusp). Alt+drag handles to adjust them independently.")
+
+    def delete_selected_nodes(self):
+        targets = self._node_targets()
+        if not targets:
+            return
+        self.push_undo()
+        by_shape: dict[str, dict[int, list[int]]] = {}
+        for sh, si, ni in targets:
+            by_shape.setdefault(sh["id"], {}).setdefault(si, []).append(ni)
+        for sid, subs in by_shape.items():
+            sh = self.shape_by_id(sid)
+            if sh is None:
+                continue
+            for si in sorted(subs.keys(), reverse=True):
+                if si >= len(sh["subpaths"]):
+                    continue
+                sub = sh["subpaths"][si]
+                for ni in sorted(set(subs[si]), reverse=True):
+                    if ni < len(sub["nodes"]):
+                        sub["nodes"].pop(ni)
+                if len(sub["nodes"]) < 2:
+                    sh["subpaths"].pop(si)
+                elif sub.get("closed") and len(sub["nodes"]) < 3:
+                    sub["closed"] = False
+            if not sh["subpaths"]:
+                self.doc["shapes"] = [s for s in self.doc["shapes"] if s["id"] != sid]
+        self.sel_nodes = set()
+        self._prune_selection()
+        self.doc_changed()
+        self.show_status(f"Deleted {len(targets)} node(s).")
+
+    # ==================================================================
+    # modify / arrange operations
+    # ==================================================================
+    def _apply_boolean(self, op):
+        shapes = self.selected_shapes()
+        if len(shapes) < 2:
+            self.show_status("Select at least two shapes for this operation (Shift+click or drag a box around them).")
+            return
+        idx_map = {s["id"]: i for i, s in enumerate(self.doc["shapes"])}
+        ordered = sorted(shapes, key=lambda s: idx_map[s["id"]], reverse=True)  # topmost first
+        top = ordered[0]
+        insert_orig_idx = idx_map[top["id"]]
+        self.push_undo()
+        subs = geometry.boolean_op(op, [s["subpaths"] for s in ordered])
+        removed = {s["id"] for s in shapes}
+        before = sum(1 for s in self.doc["shapes"][:insert_orig_idx] if s["id"] in removed)
+        remaining = [s for s in self.doc["shapes"] if s["id"] not in removed]
+        names = {"weld": "Weld", "subtract": "Subtract", "intersect": "Intersect"}
+        if subs:
+            fill = top.get("fill")
+            stroke = top.get("stroke")
+            if fill in (None, "none", "") and stroke in (None, "none", ""):
+                fill = model.DEFAULT_FILL
+            new_shape = model.make_shape(subpaths=subs, name=names[op], fill=fill, stroke=stroke,
+                                         stroke_width=float(top.get("stroke_width") or 0.0))
+            remaining.insert(min(insert_orig_idx - before, len(remaining)), new_shape)
+            self.doc["shapes"] = remaining
+            self.selection = [new_shape["id"]]
+            self.show_status(f"{names[op]}: {len(subs)} contour(s) created.")
+        else:
+            self.doc["shapes"] = remaining
+            self.selection = []
+            self.show_status(f"{names[op]} produced an empty result — the shapes were completely cut away.")
+        self.sel_nodes = set()
+        self._text_undo_pushed = False
+        self.doc_changed()
+
+    def outline_selection(self):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select one or more closed shapes to outline.")
+            return
+        dlg = OffsetDialog(self, initial=2.0)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        dist, join = dlg.values()
+        self.push_undo()
+        removed = set()
+        for sh in shapes:
+            subs = geometry.offset_subpaths(sh["subpaths"], dist, join=join)
+            if subs:
+                self._make_path_in_place(sh)
+                sh["subpaths"] = subs
+            else:
+                removed.add(sh["id"])
+        if removed:
+            self.doc["shapes"] = [s for s in self.doc["shapes"] if s["id"] not in removed]
+            self.selection = [i for i in self.selection if i not in removed]
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Outlined {len(shapes) - len(removed)} shape(s) by {dist:+.2f} mm.")
+
+    def simplify_selection(self):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select one or more shapes to simplify.")
+            return
+        dlg = SimplifyDialog(self, initial=0.2)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        tol = dlg.value()
+        self.push_undo()
+        for sh in shapes:
+            subs = geometry.simplify_subpaths(sh["subpaths"], tol)
+            if subs:
+                self._make_path_in_place(sh)
+                sh["subpaths"] = subs
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Simplified {len(shapes)} shape(s) with tolerance {tol:.2f} mm.")
+
+    @staticmethod
+    def _make_path_in_place(sh):
+        if sh.get("type") == "text":
+            sh["type"] = "path"
+            for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y"):
+                sh.pop(k, None)
+            base = sh.get("name") or "Text"
+            if not base.endswith("(curves)"):
+                sh["name"] = base + " (curves)"
+
+    def convert_selection_to_curves(self):
+        shapes = self.selected_shapes()
+        if not any(s.get("type") == "text" for s in shapes):
+            self.show_status("Select a text object to convert it to curves.")
+            return
+        self.push_undo()
+        n = sum(1 for s in shapes if s.get("type") == "text")
+        self.bake_text_in_selection()
+        self.doc_changed()
+        self.show_status(f"Converted {n} text object(s) to editable curves.")
+
+    def break_apart(self):
+        if not self.selected_shapes():
+            self.show_status("Select a shape to break apart.")
+            return
+        self.push_undo()
+        self.bake_text_in_selection()
+        sel_ids = set(self.selection)
+        new_shapes = []
+        new_sel = []
+        changed = False
+        for sh in self.doc["shapes"]:
+            if sh["id"] in sel_ids and len(sh.get("subpaths", [])) > 1:
+                changed = True
+                base_name = sh.get("name") or "Path"
+                for k, sub in enumerate(sh["subpaths"]):
+                    part = copy.deepcopy(sh)
+                    part["id"] = model.new_id()
+                    part["subpaths"] = [sub]
+                    part["name"] = f"{base_name} {k + 1}"
+                    new_shapes.append(part)
+                    new_sel.append(part["id"])
+            else:
+                new_shapes.append(sh)
+        self.doc["shapes"] = new_shapes
+        if changed:
+            self.selection = new_sel
+            self.sel_nodes = set()
+            self._text_undo_pushed = False
+            self.show_status(f"Broke apart into {len(new_sel)} shapes.")
+        else:
+            self.show_status("Nothing to break apart — selected shapes each have a single contour.")
+        self.doc_changed()
+
+    def toggle_closed(self):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select a path to close or open.")
+            return
+        target_subs = []
+        if self.sel_nodes:
+            seen = set()
+            for (sid, si, _ni) in self.sel_nodes:
+                sh = self.shape_by_id(sid)
+                if sh and 0 <= si < len(sh["subpaths"]) and (sid, si) not in seen:
+                    seen.add((sid, si))
+                    target_subs.append(sh["subpaths"][si])
+        else:
+            for sh in shapes:
+                target_subs.extend([sub for sub in sh["subpaths"] if len(sub["nodes"]) >= 2])
+        if not target_subs:
+            self.show_status("No paths with enough nodes to close or open.")
+            return
+        self.push_undo()
+        for sub in target_subs:
+            sub["closed"] = not bool(sub.get("closed"))
+        self.doc_changed()
+        self.show_status(f"Toggled {len(target_subs)} path(s).")
+
+    def reverse_selection(self):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select a path to reverse.")
+            return
+        self.push_undo()
+        for sh in shapes:
+            sh["subpaths"] = [model.reverse_subpath(sub) for sub in sh["subpaths"]]
+        self.doc_changed()
+        self.show_status("Reversed cut direction of selected path(s).")
+
+    def align_selection(self, mode):
+        shapes = self.selected_shapes()
+        if len(shapes) < 2:
+            self.show_status("Select two or more shapes to align them.")
+            return
+        items = []
+        for sh in shapes:
+            bb = model.subpaths_bbox(sh.get("subpaths", []))
+            if bb:
+                items.append((sh, bb))
+        if len(items) < 2:
+            return
+        ux0 = min(b[0] for _, b in items)
+        uy0 = min(b[1] for _, b in items)
+        ux1 = max(b[2] for _, b in items)
+        uy1 = max(b[3] for _, b in items)
+        self.push_undo()
+        for sh, bb in items:
+            dx = dy = 0.0
+            if mode == "left":
+                dx = ux0 - bb[0]
+            elif mode == "right":
+                dx = ux1 - bb[2]
+            elif mode == "hcenter":
+                dx = (ux0 + ux1) / 2.0 - (bb[0] + bb[2]) / 2.0
+            elif mode == "top":
+                dy = uy0 - bb[1]
+            elif mode == "bottom":
+                dy = uy1 - bb[3]
+            elif mode == "vcenter":
+                dy = (uy0 + uy1) / 2.0 - (bb[1] + bb[3]) / 2.0
+            if dx or dy:
+                model.translate_shape(sh, dx, dy)
+        self.doc_changed()
+
+    def center_on_page(self):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select one or more shapes to centre on the page.")
+            return
+        boxes = [model.subpaths_bbox(s.get("subpaths", [])) for s in shapes]
+        boxes = [b for b in boxes if b]
+        if not boxes:
+            return
+        bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+              max(b[2] for b in boxes), max(b[3] for b in boxes))
+        page = self.doc["page"]
+        dx = page["w"] / 2.0 - (bb[0] + bb[2]) / 2.0
+        dy = page["h"] / 2.0 - (bb[1] + bb[3]) / 2.0
+        self.push_undo()
+        for sh in shapes:
+            model.translate_shape(sh, dx, dy)
+        self.doc_changed()
+        self.show_status("Centred selection on the page.")
+
+    def _selection_bbox(self):
+        boxes = [model.subpaths_bbox(s.get("subpaths", [])) for s in self.selected_shapes()]
+        boxes = [b for b in boxes if b]
+        if not boxes:
+            return None
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+    def flip_h(self):
+        if not self.selected_shapes():
+            return
+        bb = self._selection_bbox()
+        if not bb:
+            return
+        self.push_undo()
+        self.bake_text_in_selection()
+        cx = (bb[0] + bb[2]) / 2.0
+        for sh in self.selected_shapes():
+            sh["subpaths"] = model.map_subpaths(sh["subpaths"], lambda x, y: (2 * cx - x, y))
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status("Flipped horizontally.")
+
+    def flip_v(self):
+        if not self.selected_shapes():
+            return
+        bb = self._selection_bbox()
+        if not bb:
+            return
+        self.push_undo()
+        self.bake_text_in_selection()
+        cy = (bb[1] + bb[3]) / 2.0
+        for sh in self.selected_shapes():
+            sh["subpaths"] = model.map_subpaths(sh["subpaths"], lambda x, y: (x, 2 * cy - y))
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status("Flipped vertically.")
+
+    def rotate_selection(self, angle):
+        if not self.selected_shapes():
+            return
+        bb = self._selection_bbox()
+        if not bb:
+            return
+        self.push_undo()
+        self.bake_text_in_selection()
+        cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+        for sh in self.selected_shapes():
+            sh["subpaths"] = model.rotate_subpaths(sh["subpaths"], angle, cx, cy)
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Rotated {angle:+d}°.")
+
+    def reorder_selection(self, where):
+        shapes = self.selected_shapes()
+        if not shapes:
+            return
+        if len(shapes) == len(self.doc["shapes"]):
+            return
+        self.push_undo()
+        sel_ids = set(self.selection)
+        picked = [s for s in self.doc["shapes"] if s["id"] in sel_ids]
+        rest = [s for s in self.doc["shapes"] if s["id"] not in sel_ids]
+        self.doc["shapes"] = rest + picked if where == "front" else picked + rest
+        self.doc_changed()
+        self.show_status("Brought to front." if where == "front" else "Sent to back.")
+
+    # ==================================================================
+    # selection-level commands (keyboard / layers)
+    # ==================================================================
+    def delete_selected(self):
+        shapes = self.selected_shapes()
+        deletable = [s for s in shapes if not s.get("locked")]
+        if not deletable:
+            if shapes:
+                self.show_status("Selected layers are locked. Unlock them before deleting.")
+            return
+        self.push_undo()
+        ids = {s["id"] for s in deletable}
+        self.doc["shapes"] = [s for s in self.doc["shapes"] if s["id"] not in ids]
+        self.selection = [i for i in self.selection if i not in ids]
+        self.sel_nodes = {n for n in self.sel_nodes if n[0] not in ids}
+        self.doc_changed()
+        self.show_status(f"Deleted {len(deletable)} shape(s).")
+
+    def duplicate_selection(self):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select something to duplicate.")
+            return
+        self.push_undo()
+        new_ids = []
+        for sh in shapes:
+            dup = model.clone_shape(sh, new_ids=True)
+            dup["locked"] = False
+            model.translate_shape(dup, 5.0, 5.0)
+            self.doc["shapes"].append(dup)
+            new_ids.append(dup["id"])
+        self.selection = new_ids
+        self.sel_nodes = set()
+        self._text_undo_pushed = False
+        self.doc_changed()
+        self.show_status(f"Duplicated {len(new_ids)} shape(s) (+5 mm offset).")
+
+    def select_all(self):
+        ids = [s["id"] for s in self.doc["shapes"] if s.get("visible", True) and not s.get("locked")]
+        self.set_selection(ids)
+        self.show_status(f"Selected {len(ids)} shape(s).")
+
+    def nudge_selection(self, dx, dy):
+        shapes = [s for s in self.selected_shapes() if not s.get("locked")]
+        if not shapes:
+            return
+        self.push_undo()
+        for sh in shapes:
+            model.translate_shape(sh, dx, dy)
+        self.doc_changed()
+
+    # ------------------------------------------------------------------
+    # layers panel
+    # ------------------------------------------------------------------
+    def _on_layers_selection(self):
+        if getattr(self, "_layers_guard", False) or self.updating:
+            return
+        ids = [it.data(Qt.UserRole) for it in self.layers.selectedItems()]
+        if set(ids) != set(self.selection):
+            self.set_selection(ids)
+
+    def _on_layer_item_changed(self, item):
+        if getattr(self, "_layers_guard", False) or self.updating:
+            return
+        sid = item.data(Qt.UserRole)
+        sh = self.shape_by_id(sid)
+        if sh is None:
+            return
+        visible = item.checkState() == Qt.Checked
+        if bool(sh.get("visible", True)) == visible:
+            return
+        self.push_undo()
+        sh["visible"] = visible
+        self.doc_changed()
+
+    def _selected_layer_ids(self):
+        ids = [it.data(Qt.UserRole) for it in self.layers.selectedItems() if it.isSelected()]
+        return ids or list(self.selection)
+
+    def _move_layer(self, direction):
+        ids = self._selected_layer_ids()
+        if len(ids) != 1:
+            self.show_status("Select one layer to reorder.")
+            return
+        sid = ids[0]
+        shapes = self.doc["shapes"]
+        idx = next((i for i, s in enumerate(shapes) if s["id"] == sid), None)
+        if idx is None:
+            return
+        new_idx = idx + direction
+        if new_idx < 0 or new_idx >= len(shapes):
+            return
+        self.push_undo()
+        sh = shapes.pop(idx)
+        shapes.insert(new_idx, sh)
+        self.doc_changed()
+        self.show_status("Moved layer forward." if direction > 0 else "Moved layer backward.")
+
+    def rename_layer(self):
+        ids = self._selected_layer_ids()
+        if len(ids) != 1:
+            return
+        sh = self.shape_by_id(ids[0])
+        if sh is None:
+            return
+        name, ok = QInputDialog.getText(self, "Rename layer", "Layer name:", text=sh.get("name", "Shape"))
+        if not ok or not name.strip():
+            return
+        self.push_undo()
+        sh["name"] = name.strip()
+        self.doc_changed()
+
+    def toggle_lock_layers(self):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select a layer to lock or unlock.")
+            return
+        self.push_undo()
+        target = not all(s.get("locked") for s in shapes)
+        for sh in shapes:
+            sh["locked"] = target
+        self.doc_changed()
+        self.show_status("Locked selected layer(s)." if target else "Unlocked selected layer(s).")
+
+    # ==================================================================
+    # cut / output
+    # ==================================================================
+    def _refresh_preview(self, verbose=False):
+        settings = self.doc["settings"]
+        self.toolpath = cutters.build_toolpath(self.doc["shapes"], self.doc["page"], settings)
+        st = self.toolpath["stats"]
+        if st["contours"] == 0:
+            self.preview_stats.setText("Nothing to cut yet — draw or import a shape, or check layer visibility.")
+        else:
+            m, s = divmod(int(round(st["estimated_seconds"])), 60)
+            passes = int(st.get("passes", 1) or 1)
+            head = f"{st['contours']} contours · {st['points']} points"
+            if settings.get("by_color") and passes > 1:
+                head = f"{st['contours']} contours · {passes} colour passes · {st['points']} points"
+            text = (f"{head}\n"
+                    f"Cut {st['cut_length_mm']:,.1f} mm · Travel {st['travel_length_mm']:,.1f} mm\n"
+                    f"Estimated time {m}:{s:02d}")
+            colors = st.get("colors") or []
+            if settings.get("by_color") and len(colors) > 1:
+                parts = []
+                for c in colors[:5]:
+                    parts.append(f"P{c['pass']} {c['color']} ×{c['contours']}")
+                if len(colors) > 5:
+                    parts.append(f"+{len(colors) - 5} more")
+                text += "\n" + " · ".join(parts)
+            self.preview_stats.setText(text)
+            if verbose:
+                extra = f" in {passes} colour passes" if settings.get("by_color") and passes > 1 else ""
+                self.show_status(
+                    f"Toolpath ready: {st['contours']} contours{extra}, {st['cut_length_mm']:,.1f} mm to cut. "
+                    "Coloured numbers show the cut order; dashed lines are pen-up travel.")
+        self.canvas.update()
+        self._update_sel_label()
+
+    def toggle_preview(self, checked=None):
+        on = self.preview_btn.isChecked() if checked is None else bool(checked)
+        if self.preview_on == on:
+            return
+        self.preview_on = on
+        if self.preview_btn.isChecked() != on:
+            self.preview_btn.blockSignals(True)
+            self.preview_btn.setChecked(on)
+            self.preview_btn.blockSignals(False)
+        if on:
+            self._refresh_preview(verbose=True)
+        else:
+            self.toolpath = None
+            self.preview_stats.setText("Turn on preview to inspect cut order and travel.")
+            self.show_status("Toolpath preview off.")
+            self.canvas.update()
+            self._update_sel_label()
+
+    def refresh_ports(self, initial=False):
+        current = self.port_combo.currentText().strip()
+        ports = serial_send.list_serial_ports()
+        prev = self.updating
+        self.updating = True
+        try:
+            self.port_combo.clear()
+            for p in ports:
+                self.port_combo.addItem(p["device"], p["device"])
+                desc = p.get("description") or ""
+                if desc:
+                    self.port_combo.setItemData(self.port_combo.count() - 1, desc, Qt.ToolTipRole)
+            if current:
+                self.port_combo.setEditText(current)
+            elif ports:
+                self.port_combo.setCurrentIndex(0)
+            elif self.doc["settings"].get("port"):
+                self.port_combo.setEditText(self.doc["settings"]["port"])
+        finally:
+            self.updating = prev
+        if not initial:
+            if ports:
+                self.show_status(f"Found {len(ports)} serial port(s): " + ", ".join(p["device"] for p in ports))
+            else:
+                self.show_status("No serial ports detected. Connect the cutter and press Scan, or type its device path.")
+
+    def _on_port_text(self, text):
+        if self.updating:
+            return
+        self._pending_port = text.strip()
+
+    def _build_cutter_output(self):
+        settings = self.doc["settings"]
+        tp = cutters.build_toolpath(self.doc["shapes"], self.doc["page"], settings)
+        if tp["stats"]["contours"] == 0:
+            return None, None
+        out = cutters.generate_output(tp, self.doc["page"], settings)
+        return tp, out
+
+    def save_cutter_file(self):
+        settings = self.doc["settings"]
+        tp, out = self._build_cutter_output()
+        if tp is None:
+            self.show_status("Nothing to cut — add a visible shape first.")
+            return
+        prof = cutters.get_profile(settings.get("profile", "hpgl"))
+        ext = prof["ext"]
+        base_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
+        default = os.path.join(base_dir, cutters.suggested_filename(settings))
+        path, _ = QFileDialog.getSaveFileName(self, "Save cutter file", default,
+                                             f"Cutter output (*.{ext});;All files (*)")
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += "." + ext
+        try:
+            with open(path, "w", encoding="ascii", errors="replace", newline="") as fh:
+                fh.write(out)
+        except OSError as exc:
+            QMessageBox.critical(self, "Save failed", f"Could not write {path}:\n{exc}")
+            return
+        self.show_status(f"Saved {path} — {len(out):,} bytes, {tp['stats']['contours']} contours.")
+
+    def send_to_cutter(self):
+        if self.worker is not None and self.worker.isRunning():
+            return
+        port = self.port_combo.currentText().strip()
+        if not port:
+            QMessageBox.warning(self, "Send to cutter",
+                                "Choose or type a serial port first (use Scan to look for connected cutters).")
+            return
+        tp, out = self._build_cutter_output()
+        if tp is None:
+            QMessageBox.information(self, "Send to cutter", "There is nothing to cut yet.")
+            return
+        baud = int(self.baud_combo.currentData())
+        flow = self.flow_combo.currentData()
+        data_bits = int(self.data_bits_combo.currentData())
+        parity = self.parity_combo.currentData()
+        stop_bits = float(self.stop_bits_combo.currentData())
+        data = out.encode("ascii", errors="replace")
+        if self.doc["settings"].get("port") != port:
+            self.doc["settings"]["port"] = port
+            self.dirty = True
+            self._update_title()
+        self._sending_port = port
+        self._sending_bytes = len(data)
+        self.send_btn.setEnabled(False)
+        self.send_btn.setText(" Sending…")
+        self.send_progress.setRange(0, max(1, len(data)))
+        self.send_progress.setValue(0)
+        self.send_progress.setFormat("%p%")
+        self.send_progress.setVisible(True)
+        self.worker = SendWorker(port, data, baud, flow, data_bits, parity,
+                                 stop_bits, self)
+        self.worker.progress.connect(self._on_send_progress)
+        self.worker.succeeded.connect(self._on_send_done)
+        self.worker.failed.connect(self._on_send_failed)
+        self.worker.finished.connect(self._on_send_finished)
+        self.worker.start()
+        parity_short = {"none": "N", "even": "E", "odd": "O",
+                        "mark": "M", "space": "S"}.get(parity, parity)
+        framing = f"{data_bits}{parity_short}{stop_bits:g}"
+        self.show_status(f"Sending {len(data):,} bytes ({tp['stats']['contours']} contours) to {port} at {baud} baud, {framing}…")
+
+    def _on_send_progress(self, sent, total):
+        self.send_progress.setValue(min(sent, self.send_progress.maximum()))
+
+    def _on_send_done(self, sent):
+        self.show_status(f"Sent {sent:,} bytes to {self._sending_port}.")
+        QMessageBox.information(self, "Send to cutter",
+                                f"Sent {sent:,} bytes to {self._sending_port}.")
+
+    def _on_send_failed(self, message):
+        self.show_status(f"Send failed: {message}")
+        QMessageBox.warning(self, "Send to cutter", f"Sending to {self._sending_port} failed:\n\n{message}")
+
+    def _on_send_finished(self):
+        self.send_btn.setEnabled(True)
+        self.send_btn.setText(" Send to cutter")
+        self.send_progress.setVisible(False)
+        if self.worker is not None:
+            self.worker.deleteLater()
+            self.worker = None
+
+    # ==================================================================
+    # view
+    # ==================================================================
+    def canvas_view_changed(self):
+        pct = f"{self.zoom * 100:.0f}%" if self.zoom >= 0.1 else f"{self.zoom * 100:.1f}%"
+        self.zoom_label.setText(pct)
+        self.zoom_status_label.setText(pct)
+        self.canvas.update()
+
+    def fit_view(self):
+        cw = max(120, self.canvas.width())
+        ch = max(120, self.canvas.height())
+        pw = float(self.doc["page"]["w"])
+        ph = float(self.doc["page"]["h"])
+        margin = 56.0
+        self.zoom = max(0.005, min((cw - margin * 2) / max(pw, 1e-6), (ch - margin * 2) / max(ph, 1e-6)))
+        self.pan_x = (cw - pw * self.zoom) / 2.0
+        self.pan_y = (ch - ph * self.zoom) / 2.0
+        self.canvas_view_changed()
+
+    def zoom_step(self, factor):
+        from PySide6.QtCore import QPointF
+        center = QPointF(self.canvas.width() / 2.0, self.canvas.height() / 2.0)
+        self.zoom_at(center, factor)
+
+    def zoom_at(self, pos, factor):
+        if pos is None:
+            return
+        world_x = (pos.x() - self.pan_x) / self.zoom
+        world_y = (pos.y() - self.pan_y) / self.zoom
+        new_zoom = max(0.005, min(500.0, self.zoom * factor))
+        if abs(new_zoom - self.zoom) < 1e-12:
+            return
+        self.zoom = new_zoom
+        self.pan_x = pos.x() - world_x * self.zoom
+        self.pan_y = pos.y() - world_y * self.zoom
+        self.canvas_view_changed()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._fit_pending:
+            return
+        # keep the page in view proportionally on resize
+        self.canvas.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._fit_pending:
+            self._fit_pending = False
+            QTimer.singleShot(0, self.fit_view)
+
+    # ==================================================================
+    # file actions
+    # ==================================================================
+    def _maybe_save(self):
+        if not self.dirty:
+            return True
+        ret = QMessageBox.question(
+            self, APP_NAME, "Save changes to the current design?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if ret == QMessageBox.Save:
+            return self.save_project()
+        return ret == QMessageBox.Discard
+
+    def _reset_editor_state(self):
+        self.selection = []
+        self.sel_nodes = set()
+        self.undo_stack = []
+        self.redo_stack = []
+        self._text_undo_pushed = False
+        self.text_timer.stop()
+        self.canvas.drag = None
+        self.canvas.pen = None
+        self._prune_selection()
+        self._sync_document_panel()
+        self._sync_cut_panel()
+        self._sync_shape_panel()
+        self._sync_layers()
+        if self.preview_on:
+            self._refresh_preview()
+        else:
+            self.preview_stats.setText("Turn on preview to inspect cut order and travel.")
+        self._update_title()
+        self._update_undo_buttons()
+        self._update_sel_label()
+        self.canvas.update()
+        self.fit_view()
+
+    def new_document(self):
+        if not self._maybe_save():
+            return
+        self.doc = model.new_document()
+        self.current_path = None
+        self.dirty = False
+        self._reset_editor_state()
+        self.set_tool("select")
+        self.show_status("New design started.")
+
+    def open_project(self, path=None):
+        if not self._maybe_save():
+            return
+        if not path:
+            start_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
+            path, _ = QFileDialog.getOpenFileName(self, "Open project", start_dir,
+                                                  f"{APP_NAME} projects (*.plexisign);;All files (*)")
+            if not path:
+                return
+        self.open_path(path)
+
+    def open_path(self, path):
+        try:
+            doc = formats.load_project(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Open failed", f"Could not open {path}:\n{exc}")
+            return False
+        self.doc = doc
+        self.current_path = path
+        self.dirty = False
+        self._reset_editor_state()
+        self.set_tool("select")
+        self.show_status(f"Opened {path} — {len(doc['shapes'])} shape(s).")
+        return True
+
+    def save_project(self, save_as=False):
+        path = self.current_path
+        if save_as or not path:
+            base_dir = os.path.dirname(path) if path else os.path.expanduser("~")
+            default = path if path else os.path.join(base_dir, "untitled.plexisign")
+            path, _ = QFileDialog.getSaveFileName(self, "Save project", default,
+                                                  f"{APP_NAME} projects (*.plexisign);;All files (*)")
+            if not path:
+                return False
+            if not os.path.splitext(path)[1]:
+                path += ".plexisign"
+        try:
+            formats.save_project(self.doc, path)
+        except OSError as exc:
+            QMessageBox.critical(self, "Save failed", f"Could not save {path}:\n{exc}")
+            return False
+        self.current_path = path
+        self.dirty = False
+        if self.doc["settings"].get("port"):
+            pass
+        self._update_title()
+        self.show_status(f"Saved {path}.")
+        return True
+
+    def import_svg(self):
+        start_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
+        path, _ = QFileDialog.getOpenFileName(self, "Import SVG", start_dir, "SVG files (*.svg);;All files (*)")
+        if not path:
+            return
+        self.import_svg_path(path)
+
+    def import_svg_path(self, path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                data = fh.read()
+            res = formats.parse_svg(data)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Import failed", f"Could not import {path}:\n{exc}")
+            return False
+        shapes = res["shapes"]
+        if not shapes:
+            msg = "No drawable shapes were found in this SVG."
+            if res.get("notes"):
+                msg += "\n\n" + "\n".join(res["notes"][:3])
+            QMessageBox.information(self, "Import SVG", msg)
+            return False
+        self.push_undo()
+        self.doc["shapes"].extend(shapes)
+        self.selection = [s["id"] for s in shapes]
+        self.sel_nodes = set()
+        self._text_undo_pushed = False
+        self.doc_changed()
+        self.fit_view()
+        msg = f"Imported {len(shapes)} shape(s) from {os.path.basename(path)}."
+        if res.get("notes"):
+            msg += " Note: " + res["notes"][0]
+        self.show_status(msg)
+        return True
+
+    # ------------------------------------------------------------------
+    # bitmap tracing
+    # ------------------------------------------------------------------
+    def trace_image_dialog(self):
+        start_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Trace Image", start_dir,
+            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff);;All files (*)")
+        if not path:
+            return
+        self.trace_image_path(path)
+
+    def trace_image_path(self, path, width_mm=None):
+        """Open the trace dialog for ``path`` and add the result on accept."""
+        if QPixmap(path).isNull():
+            QMessageBox.warning(self, "Trace Image", f"Could not read {path} as an image.")
+            return False
+        page = self.doc["page"]
+        initial = float(width_mm) if width_mm else max(10.0, min(100.0, float(page["w"]) * 0.5))
+        dlg = TraceDialog(self, path, initial_width=initial)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        res = dlg.values()
+        if res is None:
+            return False
+        self.add_traced_shape(res, path)
+        return True
+
+    def add_traced_shape(self, result, source_path):
+        base = os.path.basename(source_path)
+        sh = model.make_shape(subpaths=copy.deepcopy(result.subpaths), name=f"Trace: {base}",
+                              fill="#334155", stroke=None, stroke_width=0.0)
+        bb = model.subpaths_bbox(sh["subpaths"])
+        if bb:
+            page = self.doc["page"]
+            dx = (float(page["w"]) - (bb[2] - bb[0])) / 2.0 - bb[0]
+            dy = (float(page["h"]) - (bb[3] - bb[1])) / 2.0 - bb[1]
+            model.translate_shape(sh, dx, dy)
+        self.push_undo()
+        self.doc["shapes"].append(sh)
+        self.selection = [sh["id"]]
+        self.sel_nodes = set()
+        self._text_undo_pushed = False
+        self.doc_changed()
+        noun = "contour" if result.contours == 1 else "contours"
+        self.show_status(
+            f"Traced {result.contours} {noun} ({result.nodes} nodes) from {base} — "
+            f"{result.width_mm:.1f} × {result.height_mm:.1f} mm, centred on the page. "
+            "Change the fill colour, simplify or weld as needed.")
+        return True
+
+    def export_svg(self):
+        base_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
+        default = os.path.join(base_dir, "plexisign-artwork.svg")
+        path, _ = QFileDialog.getSaveFileName(self, "Export SVG", default, "SVG files (*.svg);;All files (*)")
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += ".svg"
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(formats.export_svg(self.doc))
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
+            return
+        self.show_status(f"Exported SVG artwork to {path}.")
+
+    def export_dxf(self):
+        base_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
+        default = os.path.join(base_dir, "plexisign-cut.dxf")
+        path, _ = QFileDialog.getSaveFileName(self, "Export DXF", default, "DXF files (*.dxf);;All files (*)")
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += ".dxf"
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(formats.export_dxf(self.doc))
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
+            return
+        self.show_status(f"Exported DXF cut paths to {path}.")
+
+    def closeEvent(self, event):
+        if self.worker is not None and self.worker.isRunning():
+            ret = QMessageBox.question(self, APP_NAME, "A cutter transfer is still in progress. Close anyway?",
+                                       QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ret != QMessageBox.Yes:
+                event.ignore()
+                return
+        if not self._maybe_save():
+            event.ignore()
+            return
+        event.accept()

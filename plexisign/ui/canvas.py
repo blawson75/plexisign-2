@@ -1,0 +1,1364 @@
+"""Interactive design canvas: painting, hit testing and all direct tools."""
+
+from __future__ import annotations
+
+import copy
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QPainter, QPainterPath,
+                           QPainterPathStroker, QPen, QPolygonF, QTransform)
+from PySide6.QtWidgets import QWidget
+
+from .. import cutters, fonts, geometry, model
+from ..model import (ellipse_subpaths, flatten_cubic, iter_segments, line_subpaths, node,
+                     rect_subpaths, subpaths_bbox, translate_subpaths)
+from . import theme
+
+
+def subpaths_to_qpath(subpaths):
+    path = QPainterPath()
+    path.setFillRule(Qt.OddEvenFill)
+    for sub in subpaths:
+        nodes = sub.get("nodes") or []
+        if not nodes:
+            continue
+        path.moveTo(nodes[0]["x"], nodes[0]["y"])
+        for p0, p1, p2, p3, is_line in iter_segments(sub):
+            if is_line:
+                path.lineTo(*p3)
+            else:
+                path.cubicTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1])
+        if sub.get("closed"):
+            path.closeSubpath()
+    return path
+
+
+def _split_cubic_at(p0, p1, p2, p3, t):
+    def lerp(a, b):
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+    a = lerp(p0, p1)
+    b = lerp(p1, p2)
+    c = lerp(p2, p3)
+    d = lerp(a, b)
+    e = lerp(b, c)
+    f = lerp(d, e)
+    return (p0, a, d, f), (f, e, c, p3)
+
+
+HANDLE_NAMES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")
+
+
+class CanvasWidget(QWidget):
+    def __init__(self, mw):
+        super().__init__(mw)
+        self.mw = mw
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMinimumSize(400, 320)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.drag = None
+        self.pen = None
+        self.space_down = False
+        self._cursor_shape = Qt.ArrowCursor
+
+    # ------------------------------------------------------------------
+    # coordinate helpers
+    # ------------------------------------------------------------------
+    @property
+    def z(self):
+        return self.mw.zoom
+
+    def screen_to_world(self, pos):
+        return QPointF((pos.x() - self.mw.pan_x) / self.z, (pos.y() - self.mw.pan_y) / self.z)
+
+    def world_to_screen(self, x, y):
+        return QPointF(x * self.z + self.mw.pan_x, y * self.z + self.mw.pan_y)
+
+    def _n(self, px):
+        """Convert a pixel length to world (mm) units."""
+        return px / self.z
+
+    # ------------------------------------------------------------------
+    # painting
+    # ------------------------------------------------------------------
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        p.fillRect(self.rect(), QColor(theme.WORKSPACE))
+        mw = self.mw
+        doc = mw.doc
+        z, px, py = self.z, mw.pan_x, mw.pan_y
+        page_w = float(doc["page"]["w"])
+        page_h = float(doc["page"]["h"])
+        page_screen = QRectF(px, py, page_w * z, page_h * z)
+
+        # page shadow + sheet
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(15, 23, 42, 28))
+        p.drawRoundedRect(page_screen.translated(2, 4), 2, 2)
+        p.setBrush(QColor(theme.PAGE))
+        p.setPen(QPen(QColor("#c3cddb"), 1))
+        p.drawRect(page_screen)
+
+        p.save()
+        p.setTransform(QTransform(z, 0, 0, z, px, py))
+
+        self._paint_grid(p, page_w, page_h)
+
+        # shapes
+        for shape in doc["shapes"]:
+            if shape.get("visible", True):
+                self._paint_shape(p, shape)
+
+        # transient creation / rubber band overlays (world coordinates)
+        self._paint_transient(p)
+
+        # cutter preview lines
+        if mw.preview_on and mw.toolpath:
+            self._paint_toolpath_lines(p, mw.toolpath)
+
+        # selection visuals
+        self._paint_selection(p)
+
+        p.restore()
+
+        # screen-space overlays: toolpath markers, page label
+        if mw.preview_on and mw.toolpath:
+            self._paint_toolpath_markers(p, mw.toolpath)
+        self._paint_page_tag(p, page_screen)
+        p.end()
+
+    def _paint_grid(self, p, page_w, page_h):
+        if not self.mw.grid_on or self.z < 0.25:
+            return
+        minor = 10.0
+        major = 50.0
+        pen_minor = QPen(QColor("#eef2f7"))
+        pen_minor.setCosmetic(True)
+        pen_minor.setWidthF(1.0)
+        pen_major = QPen(QColor("#dfe6ef"))
+        pen_major.setCosmetic(True)
+        pen_major.setWidthF(1.0)
+        p.save()
+        p.setClipRect(QRectF(0, 0, page_w, page_h))
+        p.setBrush(Qt.NoBrush)
+        if minor * self.z >= 6:
+            p.setPen(pen_minor)
+            x = minor
+            while x < page_w - 1e-6:
+                p.drawLine(QPointF(x, 0), QPointF(x, page_h))
+                x += minor
+            y = minor
+            while y < page_h - 1e-6:
+                p.drawLine(QPointF(0, y), QPointF(page_w, y))
+                y += minor
+        p.setPen(pen_major)
+        x = major
+        while x < page_w - 1e-6:
+            p.drawLine(QPointF(x, 0), QPointF(x, page_h))
+            x += major
+        y = major
+        while y < page_h - 1e-6:
+            p.drawLine(QPointF(0, y), QPointF(page_w, y))
+            y += major
+        p.restore()
+
+    def _paint_shape(self, p, shape):
+        path = subpaths_to_qpath(shape.get("subpaths", []))
+        if path.isEmpty():
+            return
+        fill = shape.get("fill")
+        stroke = shape.get("stroke")
+        sw = float(shape.get("stroke_width") or 0.0)
+        has_fill = bool(fill) and fill != "none"
+        has_stroke = bool(stroke) and stroke != "none" and sw > 0
+        if has_fill:
+            c = QColor(fill)
+            if not c.isValid():
+                c = QColor("#64748b")
+            p.setBrush(c)
+            p.setPen(Qt.NoPen)
+            p.drawPath(path)
+        if has_stroke:
+            c = QColor(stroke)
+            if not c.isValid():
+                c = QColor("#0f172a")
+            pen = QPen(c, sw, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen)
+            p.drawPath(path)
+        if not has_fill and not has_stroke:
+            pen = QPen(QColor("#94a3b8"))
+            pen.setCosmetic(True)
+            pen.setWidthF(1.0)
+            pen.setStyle(Qt.DashLine)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen)
+            p.drawPath(path)
+
+    def _paint_transient(self, p):
+        d = self.drag
+        if not d:
+            return
+        kind = d.get("kind")
+        if kind == "rubber":
+            x0, y0 = d["start"]
+            x1, y1 = d["cur"]
+            rect = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+            pen = QPen(QColor(theme.SELECT))
+            pen.setCosmetic(True)
+            pen.setWidthF(1.2)
+            pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(QColor(37, 99, 235, 26))
+            p.drawRect(rect)
+        elif kind == "create":
+            x0, y0 = d["start"]
+            x1, y1 = d["cur"]
+            pen = QPen(QColor(theme.SELECT))
+            pen.setCosmetic(True)
+            pen.setWidthF(1.5)
+            p.setPen(pen)
+            p.setBrush(QColor(37, 99, 235, 22))
+            tool = d["tool"]
+            if tool == "rect":
+                p.drawRect(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+            elif tool == "ellipse":
+                p.drawEllipse(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+            else:
+                p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+
+    # ------------------------------------------------------------------
+    # toolpath preview
+    # ------------------------------------------------------------------
+    def _preview_color(self, c, colors):
+        """Colour for one cut contour: its cut colour when separating passes."""
+        if c.get("color") and self.mw.doc.get("settings", {}).get("by_color"):
+            col = QColor(c["color"])
+            if col.isValid():
+                return col
+        return QColor(colors[(c["order"] - 1) % len(colors)])
+
+    def _paint_toolpath_lines(self, p, tp):
+        colors = theme.TOOL_COLORS
+        pen_travel = QPen(QColor("#94a3b8"))
+        pen_travel.setCosmetic(True)
+        pen_travel.setWidthF(1.0)
+        pen_travel.setStyle(Qt.DashLine)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen_travel)
+        for t in tp.get("travels", []):
+            if t["length"] > 0.05:
+                p.drawLine(QPointF(*t["from"]), QPointF(*t["to"]))
+        for c in tp.get("contours", []):
+            color = self._preview_color(c, colors)
+            pen = QPen(color)
+            pen.setCosmetic(True)
+            pen.setWidthF(2.0)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            path = QPainterPath()
+            pts = c["points"]
+            path.moveTo(pts[0][0], pts[0][1])
+            for x, y in pts[1:]:
+                path.lineTo(x, y)
+            if c["closed"]:
+                path.closeSubpath()
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+
+    def _paint_toolpath_markers(self, p, tp):
+        colors = theme.TOOL_COLORS
+        contours = tp.get("contours", [])
+        show_numbers = len(contours) <= 40
+        for c in contours:
+            color = self._preview_color(c, colors)
+            # keep marker numbers legible even on very light pass colours
+            lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
+            ink = QColor("#0f172a") if lum > 190 else QColor("#ffffff")
+            pts = c["points"]
+            s0 = self.world_to_screen(*pts[0])
+            r = 8.0
+            # direction arrow wedge
+            nxt = pts[1] if len(pts) > 1 else None
+            if nxt is not None:
+                s1 = self.world_to_screen(*nxt)
+                dx, dy = s1.x() - s0.x(), s1.y() - s0.y()
+                d = math.hypot(dx, dy)
+                if d > 1e-6:
+                    ux, uy = dx / d, dy / d
+                    tip = QPointF(s0.x() + ux * (r + 8), s0.y() + uy * (r + 8))
+                    b1 = QPointF(s0.x() + ux * (r + 1) - uy * 4.5, s0.y() + uy * (r + 1) + ux * 4.5)
+                    b2 = QPointF(s0.x() + ux * (r + 1) + uy * 4.5, s0.y() + uy * (r + 1) - ux * 4.5)
+                    tri = QPolygonF([tip, b1, b2])
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(color)
+                    p.drawPolygon(tri)
+            p.setPen(QPen(QColor("#ffffff"), 1.5))
+            p.setBrush(color)
+            p.drawEllipse(s0, r, r)
+            if show_numbers:
+                f = QFont("DejaVu Sans")
+                f.setPixelSize(9)
+                f.setBold(True)
+                p.setFont(f)
+                p.setPen(ink)
+                p.drawText(QRectF(s0.x() - r, s0.y() - r, 2 * r, 2 * r), Qt.AlignCenter, str(c["order"]))
+
+    def _paint_page_tag(self, p, page_screen):
+        doc = self.mw.doc
+        text = f"{doc['page']['w']:.0f} × {doc['page']['h']:.0f} mm"
+        f = QFont("DejaVu Sans")
+        f.setPixelSize(11)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        w = fm.horizontalAdvance(text) + 14
+        r = QRectF(page_screen.left(), page_screen.top() - 24, w, 19)
+        if r.top() < 2:
+            r.moveTop(page_screen.top() + 6)
+            r.moveLeft(page_screen.left() + 6)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 220))
+        p.drawRoundedRect(r, 4, 4)
+        p.setPen(QColor(theme.MUTED))
+        p.drawText(r, Qt.AlignCenter, text)
+
+    # ------------------------------------------------------------------
+    # selection visuals
+    # ------------------------------------------------------------------
+    def selection_bbox(self):
+        shapes = self.mw.selected_shapes()
+        if not shapes:
+            return None
+        boxes = [subpaths_bbox(s.get("subpaths", [])) for s in shapes]
+        boxes = [b for b in boxes if b]
+        if not boxes:
+            return None
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+    def handle_points(self, bb):
+        x0, y0, x1, y1 = bb
+        mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        return {
+            "nw": (x0, y0), "n": (mx, y0), "ne": (x1, y0), "e": (x1, my),
+            "se": (x1, y1), "s": (mx, y1), "sw": (x0, y1), "w": (x0, my),
+        }
+
+    def rotate_handle_point(self, bb):
+        x0, y0, x1, y1 = bb
+        return ((x0 + x1) / 2.0, y0 - self._n(28))
+
+    def _paint_selection(self, p):
+        mw = self.mw
+        tool = mw.tool
+        shapes = mw.selected_shapes()
+        if not shapes:
+            return
+        accent = QColor(theme.SELECT)
+        pen = QPen(accent)
+        pen.setCosmetic(True)
+        pen.setWidthF(1.3)
+
+        if tool == "node":
+            # faint outline + all anchors, handles for selected nodes
+            hint = QPen(QColor(37, 99, 235, 110))
+            hint.setCosmetic(True)
+            hint.setWidthF(1.0)
+            hint.setStyle(Qt.DashLine)
+            for sh in shapes:
+                p.setPen(hint)
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(subpaths_to_qpath(sh["subpaths"]))
+            hs = self._n(3.2)
+            for sh in shapes:
+                sid = sh["id"]
+                for si, sub in enumerate(sh["subpaths"]):
+                    for ni, nd in enumerate(sub["nodes"]):
+                        selected = (sid, si, ni) in mw.sel_nodes
+                        if selected:
+                            # handles
+                            hp = QPen(QColor("#64748b"))
+                            hp.setCosmetic(True)
+                            hp.setWidthF(1.1)
+                            p.setPen(hp)
+                            for hx, hy in ((nd["ix"], nd["iy"]), (nd["ox"], nd["oy"])):
+                                if abs(hx - nd["x"]) > 1e-9 or abs(hy - nd["y"]) > 1e-9:
+                                    p.drawLine(QPointF(nd["x"], nd["y"]), QPointF(hx, hy))
+                            p.setBrush(QColor("#ffffff"))
+                            p.setPen(pen)
+                            for hx, hy in ((nd["ix"], nd["iy"]), (nd["ox"], nd["oy"])):
+                                if abs(hx - nd["x"]) > 1e-9 or abs(hy - nd["y"]) > 1e-9:
+                                    p.drawEllipse(QPointF(hx, hy), hs, hs)
+                        p.setBrush(accent if selected else QColor("#ffffff"))
+                        p.setPen(pen)
+                        p.drawRect(QRectF(nd["x"] - hs, nd["y"] - hs, 2 * hs, 2 * hs))
+            return
+
+        for sh in shapes:
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(subpaths_to_qpath(sh["subpaths"]))
+
+        if tool != "select":
+            return
+        bb = self.selection_bbox()
+        if bb is None:
+            return
+        # dashed bounding box
+        bp = QPen(accent)
+        bp.setCosmetic(True)
+        bp.setWidthF(1.0)
+        bp.setStyle(Qt.DashLine)
+        p.setPen(bp)
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]))
+        # rotate handle
+        rc = self.rotate_handle_point(bb)
+        p.setPen(pen)
+        p.drawLine(QPointF((bb[0] + bb[2]) / 2.0, bb[1]), QPointF(*rc))
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QPointF(*rc), self._n(5.5), self._n(5.5))
+        # resize handles
+        hs = self._n(4.2)
+        p.setBrush(QColor("#ffffff"))
+        p.setPen(pen)
+        for hx, hy in self.handle_points(bb).values():
+            p.drawRect(QRectF(hx - hs, hy - hs, 2 * hs, 2 * hs))
+
+    # ------------------------------------------------------------------
+    # hit testing
+    # ------------------------------------------------------------------
+    def hit_shape(self, w, pos=None, include_locked=False):
+        tol = self._n(6) if pos is None else max(self._n(6), 0.01)
+        shapes = self.mw.doc["shapes"]
+        for shape in reversed(shapes):
+            if not shape.get("visible", True):
+                continue
+            if shape.get("locked") and not include_locked:
+                continue
+            bb = subpaths_bbox(shape.get("subpaths", []))
+            if bb is None:
+                continue
+            if not (bb[0] - tol <= w.x() <= bb[2] + tol and bb[1] - tol <= w.y() <= bb[3] + tol):
+                continue
+            path = subpaths_to_qpath(shape.get("subpaths", []))
+            fill = shape.get("fill")
+            if fill and fill != "none" and path.contains(w):
+                return shape["id"]
+            sw = float(shape.get("stroke_width") or 0.0)
+            stroke = shape.get("stroke")
+            has_stroke = bool(stroke) and stroke != "none" and sw > 0
+            stroker = QPainterPathStroker()
+            stroker.setWidth(max(sw if has_stroke else 0.0, tol * 2))
+            stroker.setCapStyle(Qt.RoundCap)
+            stroker.setJoinStyle(Qt.RoundJoin)
+            if stroker.createStroke(path).contains(w):
+                return shape["id"]
+        return None
+
+    def hit_handle(self, w, bb):
+        tol = self._n(8)
+        rc = self.rotate_handle_point(bb)
+        if math.hypot(w.x() - rc[0], w.y() - rc[1]) <= tol:
+            return "rotate"
+        for name, (hx, hy) in self.handle_points(bb).items():
+            if abs(w.x() - hx) <= tol and abs(w.y() - hy) <= tol:
+                return name
+        return None
+
+    def _snapshot_selected(self):
+        return {sh["id"]: copy.deepcopy(sh) for sh in self.mw.selected_shapes()}
+
+    # ------------------------------------------------------------------
+    # mouse events
+    # ------------------------------------------------------------------
+    def mousePressEvent(self, event):
+        self.setFocus(Qt.MouseFocusReason)
+        pos = event.position()
+        if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and self.space_down):
+            self.drag = {"kind": "pan", "start": QPointF(pos), "pan": (self.mw.pan_x, self.mw.pan_y)}
+            self._set_cursor(Qt.ClosedHandCursor)
+            return
+        if event.button() == Qt.RightButton:
+            if self.mw.tool == "pen":
+                self.finish_pen()
+            return
+        if event.button() != Qt.LeftButton:
+            return
+        w = self.screen_to_world(pos)
+        tool = self.mw.tool
+        if tool == "select":
+            self._press_select(w, event.modifiers())
+        elif tool == "node":
+            self._press_node(w, event.modifiers())
+        elif tool == "pen":
+            self._press_pen(w, event.modifiers())
+        elif tool in ("rect", "ellipse", "line"):
+            self.drag = {"kind": "create", "start": (w.x(), w.y()), "cur": (w.x(), w.y()), "tool": tool}
+            self.update()
+        elif tool == "text":
+            self._place_text(w)
+
+    def _place_text(self, w):
+        mw = self.mw
+        font_id = mw.current_font_id()
+        if not font_id:
+            mw.show_status("No fonts available. Add .ttf or .otf files to the fonts folder.")
+            return
+        text = "Text"
+        size = 25.4
+        baseline_x = w.x()
+        baseline_y = w.y() + size * 0.78
+        try:
+            local = fonts.outline_text(text, font_id, size, 0.0)
+        except Exception as exc:  # noqa: BLE001
+            mw.show_status(f"Could not outline text: {exc}")
+            return
+        subpaths = translate_subpaths(local, baseline_x, baseline_y)
+        sh = model.make_text_shape(text, font_id, size, baseline_x, baseline_y, subpaths)
+        mw.push_undo()
+        mw.doc["shapes"].append(sh)
+        mw.set_selection([sh["id"]])
+        mw.set_tool("select")
+        mw.doc_changed()
+        mw.focus_text_edit(select_all=True)
+        mw.show_status("Text placed — type to replace it, then pick a font, size and tracking in the Shape panel.")
+
+    def _press_select(self, w, mods):
+        shift = bool(mods & Qt.ShiftModifier)
+        mw = self.mw
+        bb = self.selection_bbox()
+        if bb is not None:
+            handle = self.hit_handle(w, bb)
+            if handle is not None:
+                self.drag = {"kind": "scale" if handle != "rotate" else "rotate", "handle": handle,
+                             "bbox": bb, "orig": self._snapshot_selected(), "undo": False,
+                             "moved": False, "baked": False, "start": (w.x(), w.y()),
+                             "start_angle": math.degrees(math.atan2(
+                                 w.y() - (bb[1] + bb[3]) / 2.0, w.x() - (bb[0] + bb[2]) / 2.0))}
+                return
+        hit = self.hit_shape(w)
+        if hit is not None:
+            if shift:
+                if hit in mw.selection:
+                    mw.set_selection([i for i in mw.selection if i != hit])
+                else:
+                    mw.set_selection(mw.selection + [hit])
+            else:
+                if hit not in mw.selection:
+                    mw.set_selection([hit])
+            mw.sel_nodes = set()
+            if hit in mw.selection:
+                self.drag = {"kind": "move", "orig": self._snapshot_selected(),
+                             "start": (w.x(), w.y()), "undo": False, "moved": False,
+                             "collapse": None if shift else hit, "shift": shift}
+        else:
+            if not shift:
+                mw.set_selection([])
+            mw.sel_nodes = set()
+            self.drag = {"kind": "rubber", "start": (w.x(), w.y()), "cur": (w.x(), w.y()),
+                         "additive": shift}
+        self.update()
+
+    def _press_node(self, w, mods):
+        shift = bool(mods & Qt.ShiftModifier)
+        mw = self.mw
+        z = self.z
+        shapes = list(reversed(mw.selected_shapes()))
+        # 1. handles of selected nodes
+        for (sid, si, ni) in list(mw.sel_nodes):
+            sh = mw.shape_by_id(sid)
+            if sh is None:
+                continue
+            try:
+                nd = sh["subpaths"][si]["nodes"][ni]
+            except (IndexError, KeyError):
+                continue
+            for which in ("out", "in"):
+                hx, hy = (nd["ox"], nd["oy"]) if which == "out" else (nd["ix"], nd["iy"])
+                if abs(hx - nd["x"]) < 1e-9 and abs(hy - nd["y"]) < 1e-9:
+                    continue
+                if abs(w.x() - hx) <= 6.0 / z and abs(w.y() - hy) <= 6.0 / z:
+                    self.drag = {"kind": "node-handle", "sid": sid, "si": si, "ni": ni,
+                                 "which": which, "undo": False, "moved": False,
+                                 "orig": copy.deepcopy(sh["subpaths"])}
+                    return
+        # 2. anchors
+        hit_node = None
+        for sh in shapes:
+            for si, sub in enumerate(sh["subpaths"]):
+                for ni, nd in enumerate(sub["nodes"]):
+                    if abs(w.x() - nd["x"]) <= 5.5 / z and abs(w.y() - nd["y"]) <= 5.5 / z:
+                        hit_node = (sh["id"], si, ni)
+                        break
+                if hit_node:
+                    break
+            if hit_node:
+                break
+        if hit_node:
+            if shift:
+                if hit_node in mw.sel_nodes:
+                    mw.sel_nodes.discard(hit_node)
+                    self.update()
+                    return
+                mw.sel_nodes.add(hit_node)
+            else:
+                if hit_node not in mw.sel_nodes:
+                    mw.sel_nodes = {hit_node}
+            self.drag = {"kind": "node-move", "start": (w.x(), w.y()), "undo": False,
+                         "moved": False,
+                         "orig": {sh["id"]: copy.deepcopy(sh) for sh in mw.selected_shapes()}}
+            mw.refresh_node_buttons()
+            self.update()
+            return
+        # 3. other shapes
+        hit = self.hit_shape(w)
+        if hit is not None:
+            if hit not in mw.selection:
+                mw.set_selection([hit])
+            else:
+                mw.sel_nodes = set()
+                mw.refresh_node_buttons()
+                self.update()
+            return
+        if not shift:
+            mw.set_selection([])
+        mw.sel_nodes = set()
+        self.drag = {"kind": "rubber", "start": (w.x(), w.y()), "cur": (w.x(), w.y()),
+                     "additive": shift}
+        self.update()
+
+    def _press_pen(self, w, mods):
+        mw = self.mw
+        z = self.z
+        if self.pen is None:
+            sh = model.make_shape(subpaths=[{"nodes": [node(w.x(), w.y())], "closed": False}],
+                                  name="Curve", fill=None, stroke="#0f172a", stroke_width=0.3)
+            mw.push_undo()
+            mw.doc["shapes"].append(sh)
+            mw.set_selection([sh["id"]])
+            self.pen = {"sid": sh["id"], "si": 0}
+            self.drag = {"kind": "pen-handle", "index": 0, "start": (w.x(), w.y()),
+                         "moved": False}
+            mw.on_live_change()
+            mw.show_status("Pen: click to add corner nodes, click-drag for smooth nodes, click the first node to close, Enter to finish.")
+            return
+        sh = mw.shape_by_id(self.pen["sid"])
+        if sh is None:
+            self.pen = None
+            return
+        sub = sh["subpaths"][self.pen["si"]]
+        nodes = sub["nodes"]
+        first = nodes[0]
+        if len(nodes) >= 2 and abs(w.x() - first["x"]) <= 8.0 / z and abs(w.y() - first["y"]) <= 8.0 / z:
+            mw.push_undo()
+            sub["closed"] = True
+            self.pen = None
+            self.drag = None
+            mw.doc_changed()
+            mw.show_status("Path closed.")
+            return
+        mw.push_undo()
+        nodes.append(node(w.x(), w.y()))
+        self.drag = {"kind": "pen-handle", "index": len(nodes) - 1, "start": (w.x(), w.y()),
+                     "moved": False}
+        mw.on_live_change()
+
+    def finish_pen(self, cancel=False):
+        if self.pen is None:
+            self.drag = None
+            return
+        mw = self.mw
+        sh = mw.shape_by_id(self.pen["sid"])
+        self.pen = None
+        self.drag = None
+        if sh is not None:
+            ok = any(len(sub["nodes"]) >= 2 for sub in sh["subpaths"])
+            if not ok:
+                mw.doc["shapes"] = [s for s in mw.doc["shapes"] if s["id"] != sh["id"]]
+                mw.selection = [i for i in mw.selection if i != sh["id"]]
+                if mw.undo_stack:
+                    mw.undo_stack.pop()
+            else:
+                mw.set_selection([sh["id"]])
+        mw.sel_nodes = set()
+        mw.doc_changed()
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        pos = event.position()
+        w = self.screen_to_world(pos)
+        self.mw.on_cursor_moved(w.x(), w.y())
+        d = self.drag
+        if d is None:
+            self._update_hover_cursor(w)
+            return
+        kind = d["kind"]
+        mods = event.modifiers()
+        if kind == "pan":
+            dx = pos.x() - d["start"].x()
+            dy = pos.y() - d["start"].y()
+            self.mw.pan_x = d["pan"][0] + dx
+            self.mw.pan_y = d["pan"][1] + dy
+            self.mw.canvas_view_changed()
+        elif kind == "rubber":
+            d["cur"] = (w.x(), w.y())
+            self.update()
+        elif kind == "create":
+            d["cur"] = (w.x(), w.y())
+            self.update()
+        elif kind == "move":
+            self._move_selected(w)
+        elif kind == "scale":
+            self._scale_selected(w, bool(mods & Qt.ShiftModifier))
+        elif kind == "rotate":
+            self._rotate_selected(w, bool(mods & Qt.ShiftModifier))
+        elif kind == "node-move":
+            self._move_nodes(w)
+        elif kind == "node-handle":
+            self._drag_handle(w, bool(mods & Qt.AltModifier))
+        elif kind == "pen-handle":
+            self._drag_pen_handle(w)
+
+    def _ensure_undo(self, d):
+        if not d.get("undo"):
+            self.mw.push_undo()
+            d["undo"] = True
+
+    def _move_selected(self, w):
+        d = self.drag
+        mw = self.mw
+        dx = w.x() - d["start"][0]
+        dy = w.y() - d["start"][1]
+        if abs(dx) < 1e-9 and abs(dy) < 1e-9 and not d["moved"]:
+            return
+        self._ensure_undo(d)
+        d["moved"] = True
+        for sid, orig in d["orig"].items():
+            sh = mw.shape_by_id(sid)
+            if sh is None:
+                continue
+            new = copy.deepcopy(orig)
+            model.translate_shape(new, dx, dy)
+            sh["subpaths"] = new["subpaths"]
+            if sh.get("type") == "text":
+                sh["x"] = new["x"]
+                sh["y"] = new["y"]
+        mw.on_live_change()
+
+    def _scale_selected(self, w, shift):
+        d = self.drag
+        mw = self.mw
+        x0, y0, x1, y1 = d["bbox"]
+        old_w, old_h = x1 - x0, y1 - y0
+        if old_w < 1e-9 or old_h < 1e-9:
+            return
+        h = d["handle"]
+        wx, wy = w.x(), w.y()
+        left, right, top, bottom = x0, x1, y0, y1
+        if "w" in h:
+            left = min(wx, x1 - 0.2)
+        if "e" in h:
+            right = max(wx, x0 + 0.2)
+        if "n" in h:
+            top = min(wy, y1 - 0.2)
+        if "s" in h:
+            bottom = max(wy, y0 + 0.2)
+        sx = (right - left) / old_w
+        sy = (bottom - top) / old_h
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        ax = x0 if "e" in h else (x1 if "w" in h else cx)
+        ay = y0 if "s" in h else (y1 if "n" in h else cy)
+        if shift:
+            corner = len(h) == 2
+            if corner:
+                s = max(sx, sy)
+                sx = sy = s
+                if "e" in h:
+                    ax = x0
+                if "w" in h:
+                    ax = x1
+                if "s" in h:
+                    ay = y0
+                if "n" in h:
+                    ay = y1
+            elif h in ("e", "w"):
+                s = sx
+                sy = s
+                ax = x0 if h == "e" else x1
+                ay = cy
+            else:
+                s = sy
+                sx = s
+                ax = cx
+                ay = y0 if h == "s" else y1
+        if abs(sx - d.get("last_sx", 1.0)) < 1e-12 and abs(sy - d.get("last_sy", 1.0)) < 1e-12 and abs(ax - d.get("last_ax", ax)) < 1e-12 and abs(ay - d.get("last_ay", ay)) < 1e-12 and d.get("baked"):
+            return
+        if not d["moved"]:
+            self.mw.push_undo()
+            d["undo"] = True
+            d["moved"] = True
+        if not d["baked"]:
+            mw.bake_text_in_selection()
+            d["orig"] = self._snapshot_selected()
+            d["baked"] = True
+        d["last_sx"], d["last_sy"], d["last_ax"], d["last_ay"] = sx, sy, ax, ay
+        for sid, orig in d["orig"].items():
+            sh = mw.shape_by_id(sid)
+            if sh is None:
+                continue
+            sh["subpaths"] = model.scale_subpaths(orig["subpaths"], sx, sy, ax, ay)
+        mw.on_live_change()
+        mw.set_status_override(f"Size  {old_w * sx:.1f} × {old_h * sy:.1f} mm")
+
+    def _rotate_selected(self, w, shift):
+        d = self.drag
+        mw = self.mw
+        cx, cy = (d["bbox"][0] + d["bbox"][2]) / 2.0, (d["bbox"][1] + d["bbox"][3]) / 2.0
+        ang = math.degrees(math.atan2(w.y() - cy, w.x() - cx))
+        delta = ang - d["start_angle"]
+        while delta > 180:
+            delta -= 360
+        while delta < -180:
+            delta += 360
+        if shift:
+            delta = round(delta / 15.0) * 15.0
+        if abs(delta) < 0.01 and not d["moved"]:
+            return
+        if not d["moved"]:
+            self.mw.push_undo()
+            d["undo"] = True
+            d["moved"] = True
+        if not d["baked"]:
+            mw.bake_text_in_selection()
+            d["orig"] = self._snapshot_selected()
+            d["baked"] = True
+        d["angle"] = delta
+        for sid, orig in d["orig"].items():
+            sh = mw.shape_by_id(sid)
+            if sh is None:
+                continue
+            sh["subpaths"] = model.rotate_subpaths(orig["subpaths"], delta, cx, cy)
+        mw.on_live_change()
+        mw.set_status_override(f"Rotate  {delta:.1f}°")
+
+    def _move_nodes(self, w):
+        d = self.drag
+        mw = self.mw
+        dx = w.x() - d["start"][0]
+        dy = w.y() - d["start"][1]
+        if abs(dx) < 1e-9 and abs(dy) < 1e-9 and not d["moved"]:
+            return
+        self._ensure_undo(d)
+        d["moved"] = True
+        for sid, orig_shape in d["orig"].items():
+            sh = mw.shape_by_id(sid)
+            if sh is None:
+                continue
+            for si, sub in enumerate(orig_shape["subpaths"]):
+                if si >= len(sh["subpaths"]):
+                    continue
+                cur_nodes = sh["subpaths"][si]["nodes"]
+                for ni, nd in enumerate(sub["nodes"]):
+                    if ni >= len(cur_nodes):
+                        continue
+                    cur = cur_nodes[ni]
+                    cur.update(nd)
+                    if (sid, si, ni) in mw.sel_nodes:
+                        cur["x"] += dx
+                        cur["y"] += dy
+                        cur["ix"] += dx
+                        cur["iy"] += dy
+                        cur["ox"] += dx
+                        cur["oy"] += dy
+        mw.on_live_change()
+
+    def _drag_handle(self, w, alt):
+        d = self.drag
+        mw = self.mw
+        sh = mw.shape_by_id(d["sid"])
+        if sh is None:
+            return
+        nd = sh["subpaths"][d["si"]]["nodes"][d["ni"]]
+        hx, hy = (nd["ox"], nd["oy"]) if d["which"] == "out" else (nd["ix"], nd["iy"])
+        if abs(w.x() - hx) < 1e-9 and abs(w.y() - hy) < 1e-9 and not d["moved"]:
+            return
+        self._ensure_undo(d)
+        d["moved"] = True
+        if d["which"] == "out":
+            nd["ox"], nd["oy"] = w.x(), w.y()
+            if nd.get("s") and not alt:
+                nd["ix"], nd["iy"] = 2 * nd["x"] - w.x(), 2 * nd["y"] - w.y()
+            else:
+                nd["s"] = False if alt else nd.get("s", False)
+        else:
+            nd["ix"], nd["iy"] = w.x(), w.y()
+            if nd.get("s") and not alt:
+                nd["ox"], nd["oy"] = 2 * nd["x"] - w.x(), 2 * nd["y"] - w.y()
+            else:
+                nd["s"] = False if alt else nd.get("s", False)
+        mw.on_live_change()
+
+    def _drag_pen_handle(self, w):
+        d = self.drag
+        mw = self.mw
+        if self.pen is None:
+            return
+        sh = mw.shape_by_id(self.pen["sid"])
+        if sh is None:
+            return
+        sub = sh["subpaths"][self.pen["si"]]
+        if d["index"] >= len(sub["nodes"]):
+            return
+        dx = w.x() - d["start"][0]
+        dy = w.y() - d["start"][1]
+        nd = sub["nodes"][d["index"]]
+        if math.hypot(dx, dy) < self._n(1.5):
+            return
+        d["moved"] = True
+        nd["ox"], nd["oy"] = w.x(), w.y()
+        nd["ix"], nd["iy"] = nd["x"] - dx, nd["y"] - dy
+        nd["s"] = True
+        mw.on_live_change()
+
+    def mouseReleaseEvent(self, event):
+        d = self.drag
+        if d is None:
+            return
+        kind = d["kind"]
+        mw = self.mw
+        if kind == "pan":
+            self.drag = None
+            self._update_hover_cursor(self.screen_to_world(event.position()))
+            return
+        if kind == "rubber":
+            self.drag = None
+            x0, y0 = d["start"]
+            x1, y1 = d["cur"]
+            if abs(x1 - x0) * self.z >= 3 and abs(y1 - y0) * self.z >= 3:
+                rect = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+                picked = []
+                for sh in mw.doc["shapes"]:
+                    if not sh.get("visible", True) or sh.get("locked"):
+                        continue
+                    bb = subpaths_bbox(sh.get("subpaths", []))
+                    if bb and not (bb[2] < rect[0] or bb[0] > rect[2] or bb[3] < rect[1] or bb[1] > rect[3]):
+                        picked.append(sh["id"])
+                if d.get("additive"):
+                    merged = list(mw.selection)
+                    for sid in picked:
+                        if sid not in merged:
+                            merged.append(sid)
+                    mw.set_selection(merged)
+                else:
+                    mw.set_selection(picked)
+            self.update()
+            return
+        if kind == "create":
+            self.drag = None
+            self._finish_create(d, bool(event.modifiers() & Qt.ShiftModifier))
+            return
+        if kind == "move":
+            self.drag = None
+            if d["moved"]:
+                mw.doc_changed()
+            elif d.get("collapse") is not None:
+                mw.set_selection([d["collapse"]])
+            self.update()
+            return
+        if kind in ("scale", "rotate"):
+            self.drag = None
+            mw.set_status_override(None)
+            if d["moved"]:
+                mw.doc_changed()
+            else:
+                self.update()
+            return
+        if kind in ("node-move", "node-handle"):
+            self.drag = None
+            if d.get("moved"):
+                mw.doc_changed()
+            self.update()
+            return
+        if kind == "pen-handle":
+            self.drag = None
+            mw.on_live_change()
+            return
+        self.drag = None
+        self.update()
+
+    def _finish_create(self, d, shift):
+        mw = self.mw
+        tool = d["tool"]
+        x0, y0 = d["start"]
+        x1, y1 = d["cur"]
+        dx, dy = x1 - x0, y1 - y0
+        shape = None
+        if tool == "line":
+            if shift:
+                ang = math.atan2(dy, dx)
+                step = math.pi / 4.0
+                ang = round(ang / step) * step
+                length = math.hypot(dx, dy)
+                x1 = x0 + math.cos(ang) * length
+                y1 = y0 + math.sin(ang) * length
+            if math.hypot(x1 - x0, y1 - y0) >= 0.5:
+                shape = model.make_shape(subpaths=line_subpaths(x0, y0, x1, y1), name="Line",
+                                         fill=None, stroke="#0f172a", stroke_width=0.3)
+        elif tool == "rect":
+            if shift:
+                side = max(abs(dx), abs(dy))
+                x1 = x0 + math.copysign(side, dx if dx != 0 else 1)
+                y1 = y0 + math.copysign(side, dy if dy != 0 else 1)
+            w, h = abs(x1 - x0), abs(y1 - y0)
+            if w >= 0.5 and h >= 0.5:
+                shape = model.make_shape(subpaths=rect_subpaths(min(x0, x1), min(y0, y1), w, h),
+                                         name="Rectangle", fill=model.DEFAULT_FILL,
+                                         stroke=model.DEFAULT_STROKE, stroke_width=model.DEFAULT_STROKE_WIDTH)
+        elif tool == "ellipse":
+            rx, ry = abs(dx) / 2.0, abs(dy) / 2.0
+            if shift:
+                r = max(rx, ry)
+                rx = ry = r
+            if rx >= 0.3 and ry >= 0.3:
+                cx = x0 + dx / 2.0
+                cy = y0 + dy / 2.0
+                shape = model.make_shape(subpaths=ellipse_subpaths(cx, cy, rx, ry), name="Ellipse",
+                                         fill=model.DEFAULT_FILL, stroke=model.DEFAULT_STROKE,
+                                         stroke_width=model.DEFAULT_STROKE_WIDTH)
+        if shape is not None:
+            mw.push_undo()
+            mw.doc["shapes"].append(shape)
+            mw.set_selection([shape["id"]])
+            mw.set_tool("select")
+            mw.doc_changed()
+            mw.show_status(f"Created {shape['name']}.")
+        self.update()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            return
+        pos = event.position()
+        w = self.screen_to_world(pos)
+        tool = self.mw.tool
+        if tool == "select":
+            hit = self.hit_shape(w)
+            if hit is not None:
+                self.mw.set_selection([hit])
+                sh = self.mw.shape_by_id(hit)
+                if sh and sh.get("type") == "text":
+                    self.mw.focus_text_edit()
+                else:
+                    self.mw.set_tool("node")
+        elif tool == "node":
+            self._node_double_click(w)
+        elif tool == "pen":
+            self.finish_pen()
+
+    def _node_double_click(self, w):
+        mw = self.mw
+        z = self.z
+        shapes = list(reversed(mw.selected_shapes()))
+        # node hit -> toggle smooth / corner
+        for sh in shapes:
+            for si, sub in enumerate(sh["subpaths"]):
+                for ni, nd in enumerate(sub["nodes"]):
+                    if abs(w.x() - nd["x"]) <= 5.5 / z and abs(w.y() - nd["y"]) <= 5.5 / z:
+                        mw.push_undo()
+                        if nd.get("s"):
+                            nd["s"] = False
+                        else:
+                            self._auto_smooth_node(sub, ni)
+                        mw.doc_changed()
+                        return
+        # segment hit -> insert node
+        best = None
+        for sh in shapes:
+            for si, sub in enumerate(sh["subpaths"]):
+                nodes = sub["nodes"]
+                n = len(nodes)
+                last = n if sub.get("closed") else n - 1
+                for seg in range(last):
+                    a = nodes[seg]
+                    b = nodes[(seg + 1) % n]
+                    p0 = (a["x"], a["y"])
+                    p1 = (a["ox"], a["oy"])
+                    p2 = (b["ix"], b["iy"])
+                    p3 = (b["x"], b["y"])
+                    steps = 20
+                    samples = [p0]
+                    tmp = []
+                    if abs(p1[0] - p0[0]) < 1e-9 and abs(p1[1] - p0[1]) < 1e-9 and \
+                       abs(p2[0] - p3[0]) < 1e-9 and abs(p2[1] - p3[1]) < 1e-9:
+                        for k in range(1, steps + 1):
+                            t = k / steps
+                            samples.append((p0[0] + (p3[0] - p0[0]) * t, p0[1] + (p3[1] - p0[1]) * t))
+                    else:
+                        for k in range(1, steps + 1):
+                            t = k / steps
+                            mt = 1 - t
+                            x = mt ** 3 * p0[0] + 3 * mt * mt * t * p1[0] + 3 * mt * t * t * p2[0] + t ** 3 * p3[0]
+                            y = mt ** 3 * p0[1] + 3 * mt * mt * t * p1[1] + 3 * mt * t * t * p2[1] + t ** 3 * p3[1]
+                            samples.append((x, y))
+                    for k in range(steps):
+                        ax, ay = samples[k]
+                        bx, by = samples[k + 1]
+                        vx, vy = bx - ax, by - ay
+                        L2 = vx * vx + vy * vy
+                        if L2 < 1e-12:
+                            continue
+                        t = max(0.0, min(1.0, ((w.x() - ax) * vx + (w.y() - ay) * vy) / L2))
+                        px, py = ax + vx * t, ay + vy * t
+                        dist = math.hypot(w.x() - px, w.y() - py)
+                        if best is None or dist < best[0]:
+                            best = (dist, sh["id"], si, seg, (k + t) / steps)
+        if best is not None and best[0] <= 8.0 / z:
+            _, sid, si, seg, t = best
+            sh = mw.shape_by_id(sid)
+            sub = sh["subpaths"][si]
+            mw.push_undo()
+            new_ni = self._split_segment(sub, seg, t)
+            mw.sel_nodes = {(sid, si, new_ni)}
+            mw.refresh_node_buttons()
+            mw.doc_changed()
+            mw.show_status("Node added.")
+
+    @staticmethod
+    def _auto_smooth_node(sub, ni):
+        nodes = sub["nodes"]
+        n = len(nodes)
+        nd = nodes[ni]
+        closed = sub.get("closed")
+        prev_i = ni - 1 if (ni > 0 or closed) else None
+        next_i = ni + 1 if (ni < n - 1 or closed) else None
+        if prev_i is None or next_i is None:
+            nd["s"] = False
+            nd["ix"], nd["iy"] = nd["x"], nd["y"]
+            nd["ox"], nd["oy"] = nd["x"], nd["y"]
+            return
+        if prev_i < 0:
+            prev_i += n
+        if next_i >= n:
+            next_i -= n
+        p = nodes[prev_i]
+        q = nodes[next_i]
+        tx, ty = q["x"] - p["x"], q["y"] - p["y"]
+        tl = math.hypot(tx, ty)
+        if tl < 1e-9:
+            nd["s"] = False
+            return
+        tx, ty = tx / tl, ty / tl
+        d_prev = math.hypot(nd["x"] - p["x"], nd["y"] - p["y"])
+        d_next = math.hypot(q["x"] - nd["x"], q["y"] - nd["y"])
+        li = d_prev / 3.0
+        lo = d_next / 3.0
+        nd["ix"], nd["iy"] = nd["x"] - tx * li, nd["y"] - ty * li
+        nd["ox"], nd["oy"] = nd["x"] + tx * lo, nd["y"] + ty * lo
+        nd["s"] = True
+
+    @staticmethod
+    def _split_segment(sub, seg, t):
+        nodes = sub["nodes"]
+        n = len(nodes)
+        a = nodes[seg]
+        b = nodes[(seg + 1) % n]
+        p0 = (a["x"], a["y"])
+        p1 = (a["ox"], a["oy"])
+        p2 = (b["ix"], b["iy"])
+        p3 = (b["x"], b["y"])
+        if abs(p1[0] - p0[0]) < 1e-9 and abs(p1[1] - p0[1]) < 1e-9 and \
+           abs(p2[0] - p3[0]) < 1e-9 and abs(p2[1] - p3[1]) < 1e-9:
+            p1 = (p0[0] + (p3[0] - p0[0]) / 3.0, p0[1] + (p3[1] - p0[1]) / 3.0)
+            p2 = (p0[0] + 2 * (p3[0] - p0[0]) / 3.0, p0[1] + 2 * (p3[1] - p0[1]) / 3.0)
+        (q0, q1, q2, q3), (r0, r1, r2, r3) = _split_cubic_at(p0, p1, p2, p3, t)
+        a["ox"], a["oy"] = q1
+        b["ix"], b["iy"] = r2
+        new_node = node(q3[0], q3[1], ix=q2[0], iy=q2[1], ox=r1[0], oy=r1[1], smooth=True)
+        if seg == n - 1:
+            nodes.append(new_node)
+            return n
+        nodes.insert(seg + 1, new_node)
+        return seg + 1
+
+    # ------------------------------------------------------------------
+    # wheel, keys, cursor
+    # ------------------------------------------------------------------
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if delta == 0:
+            return
+        factor = 1.15 ** (delta / 120.0)
+        self.mw.zoom_at(event.position(), factor)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        mods = event.modifiers()
+        mw = self.mw
+        if event.isAutoRepeat() and key == Qt.Key_Space:
+            return
+        if key == Qt.Key_Space:
+            self.space_down = True
+            self._set_cursor(Qt.OpenHandCursor)
+            return
+        if key == Qt.Key_Escape:
+            if self.drag is not None:
+                self._cancel_drag()
+            elif self.pen is not None:
+                self.finish_pen()
+            elif mw.selection or mw.sel_nodes:
+                mw.set_selection([])
+                mw.sel_nodes = set()
+                mw.refresh_node_buttons()
+                self.update()
+            return
+        if mw.tool == "pen" and key in (Qt.Key_Return, Qt.Key_Enter):
+            self.finish_pen()
+            return
+        if key in (Qt.Key_Delete, Qt.Key_Backspace):
+            if mw.tool == "node" and mw.sel_nodes:
+                mw.delete_selected_nodes()
+            elif mw.selection and self.pen is None:
+                mw.delete_selected()
+            return
+        if key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) and mw.selection and self.pen is None:
+            step = 0.5
+            if mods & Qt.ShiftModifier:
+                step = 5.0
+            if mods & Qt.ControlModifier:
+                step = 10.0
+            dx = -step if key == Qt.Key_Left else (step if key == Qt.Key_Right else 0.0)
+            dy = -step if key == Qt.Key_Up else (step if key == Qt.Key_Down else 0.0)
+            mw.nudge_selection(dx, dy)
+            return
+        if mods & Qt.ControlModifier:
+            if key == Qt.Key_A:
+                mw.select_all()
+                return
+            if key == Qt.Key_D:
+                mw.duplicate_selection()
+                return
+            super().keyPressEvent(event)
+            return
+        if mods & (Qt.AltModifier | Qt.MetaModifier):
+            super().keyPressEvent(event)
+            return
+        if key == Qt.Key_F:
+            mw.fit_view()
+            return
+        keymap = {
+            Qt.Key_V: "select", Qt.Key_A: "node", Qt.Key_P: "pen", Qt.Key_R: "rect",
+            Qt.Key_E: "ellipse", Qt.Key_L: "line", Qt.Key_T: "text",
+        }
+        if key in keymap:
+            mw.set_tool(keymap[key])
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key_Space and not event.isAutoRepeat():
+            self.space_down = False
+            self._update_hover_cursor(self._last_world())
+        else:
+            super().keyReleaseEvent(event)
+
+    def _last_world(self):
+        pos = self.mapFromGlobal(QCursor.pos())
+        return self.screen_to_world(QPointF(pos))
+
+    def _cancel_drag(self):
+        d = self.drag
+        if d is None:
+            return
+        kind = d.get("kind")
+        mw = self.mw
+        if kind == "node-handle":
+            sh = mw.shape_by_id(d["sid"])
+            if sh is not None:
+                sh["subpaths"] = copy.deepcopy(d["orig"])
+            if d.get("undo") and mw.undo_stack:
+                mw.undo_stack.pop()
+        elif kind in ("move", "scale", "rotate", "node-move"):
+            orig = d.get("orig") or {}
+            for sid, orig_shape in orig.items():
+                sh = mw.shape_by_id(sid)
+                if sh is None:
+                    continue
+                # restore full shape snapshot (subpaths and text anchors)
+                idx = mw.doc["shapes"].index(sh)
+                mw.doc["shapes"][idx] = copy.deepcopy(orig_shape)
+            if d.get("undo") and mw.undo_stack:
+                mw.undo_stack.pop()
+        elif kind == "pen-handle":
+            # remove the node added by this click
+            if self.pen is not None:
+                sh = mw.shape_by_id(self.pen["sid"])
+                if sh is not None:
+                    sub = sh["subpaths"][self.pen["si"]]
+                    if len(sub["nodes"]) > 1 and d["index"] < len(sub["nodes"]):
+                        sub["nodes"].pop(d["index"])
+                    if mw.undo_stack:
+                        mw.undo_stack.pop()
+        self.drag = None
+        mw.set_status_override(None)
+        mw.doc_changed()
+        self.update()
+
+    def leaveEvent(self, event):
+        self.mw.on_cursor_left()
+        super().leaveEvent(event)
+
+    def _update_hover_cursor(self, w):
+        tool = self.mw.tool
+        if self.space_down:
+            self._set_cursor(Qt.OpenHandCursor)
+            return
+        if tool in ("rect", "ellipse", "line", "text"):
+            self._set_cursor(Qt.CrossCursor)
+            return
+        if tool == "pen":
+            self._set_cursor(Qt.CrossCursor)
+            return
+        if tool == "select":
+            bb = self.selection_bbox()
+            if bb is not None:
+                h = self.hit_handle(w, bb)
+                if h == "rotate":
+                    self._set_cursor(Qt.PointingHandCursor)
+                    return
+                if h in ("nw", "se"):
+                    self._set_cursor(Qt.SizeFDiagCursor)
+                    return
+                if h in ("ne", "sw"):
+                    self._set_cursor(Qt.SizeBDiagCursor)
+                    return
+                if h in ("n", "s"):
+                    self._set_cursor(Qt.SizeVerCursor)
+                    return
+                if h in ("e", "w"):
+                    self._set_cursor(Qt.SizeHorCursor)
+                    return
+            if self.hit_shape(w) is not None:
+                self._set_cursor(Qt.SizeAllCursor)
+            else:
+                self._set_cursor(Qt.ArrowCursor)
+            return
+        if tool == "node":
+            z = self.z
+            for sh in self.mw.selected_shapes():
+                for si, sub in enumerate(sh["subpaths"]):
+                    for ni, nd in enumerate(sub["nodes"]):
+                        if abs(w.x() - nd["x"]) <= 5.5 / z and abs(w.y() - nd["y"]) <= 5.5 / z:
+                            self._set_cursor(Qt.PointingHandCursor)
+                            return
+            self._set_cursor(Qt.ArrowCursor)
+            return
+        self._set_cursor(Qt.ArrowCursor)
+
+    def _set_cursor(self, shape):
+        if shape != self._cursor_shape:
+            self._cursor_shape = shape
+            self.setCursor(QCursor(shape))
