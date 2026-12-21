@@ -16,9 +16,13 @@ import uharfbuzz as hb
 from fontTools.pens.basePen import BasePen
 from fontTools.ttLib import TTFont
 
-from .model import node
+from . import geometry
+from .model import node, rect_subpaths
 
 FONT_EXTENSIONS = (".ttf", ".otf")
+
+# Synthetic italic shear (horizontal offset per millimetre of height).
+ITALIC_SHEAR = 0.21
 
 _APP_FONT_DIR = Path(__file__).resolve().parent.parent / "fonts"
 _USER_FONT_DIRS = [
@@ -216,21 +220,35 @@ def _handle(path):
     return h
 
 
-def outline_text(text, font_id, size, tracking=0.0, line_spacing=1.2):
+def outline_text(text, font_id, size, tracking=0.0, line_spacing=1.2,
+                 width=1.0, bold=False, italic=False, underline=False):
     """Return subpaths (mm, y down) for ``text`` with baseline origin at 0,0.
 
     Multiple lines are laid out downwards using ``line_spacing`` (a multiple
-    of the font size).
+    of the font size).  ``tracking`` adds space between characters in
+    millimetres, ``width`` scales character widths horizontally (1.0 is
+    normal), and ``bold``, ``italic`` and ``underline`` apply synthetic
+    styling to the generated outlines so every style remains cuttable.
     """
     path = font_path(font_id)
-    key = (path, text, round(float(size), 5), round(float(tracking), 5), round(float(line_spacing), 5))
+    size = float(size)
+    tracking = float(tracking)
+    line_spacing = float(line_spacing)
+    width = float(width)
+    bold = bool(bold)
+    italic = bool(italic)
+    underline = bool(underline)
+    key = (path, text, round(size, 5), round(tracking, 5), round(line_spacing, 5),
+           round(width, 5), bold, italic, underline)
     cached = _outline_cache.get(key)
     if cached is not None:
         return copy.deepcopy(cached)
 
     h = _handle(path)
     upem = h.upem
-    scale = float(size) / upem
+    scale = size / upem
+    bold_mm = max(size * 0.03, 0.12) if bold else 0.0
+    underline_mm = max(size * 0.06, 0.2) if underline else 0.0
     subpaths = []
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     for line_no, line in enumerate(lines):
@@ -243,16 +261,20 @@ def outline_text(text, font_id, size, tracking=0.0, line_spacing=1.2):
             "kern": True, "liga": False, "clig": False, "dlig": False, "calt": False,
         })
         cursor_x = 0.0
-        base_y = line_no * float(size) * float(line_spacing)
+        base_y = line_no * size * line_spacing
         for info, pos in zip(buf.glyph_infos, buf.glyph_positions):
             gid = info.codepoint
             if 0 <= gid < len(h.glyph_order):
                 glyph_name = h.glyph_order[gid]
-                ox = cursor_x + pos.x_offset * scale
+                ox = cursor_x + pos.x_offset * scale * width
                 oy = base_y - pos.y_offset * scale
 
                 def transform(x, y, ox=ox, oy=oy):
-                    return (ox + x * scale, oy - y * scale)
+                    gx = x * scale * width
+                    gy = -y * scale
+                    if italic:
+                        gx -= ITALIC_SHEAR * gy
+                    return (ox + gx, oy + gy)
 
                 pen = _OutlinePen(h.glyph_set, transform)
                 try:
@@ -260,8 +282,17 @@ def outline_text(text, font_id, size, tracking=0.0, line_spacing=1.2):
                 except Exception:
                     pass
                 pen._finish(False)
-                subpaths.extend(pen.subpaths)
-            cursor_x += pos.x_advance * scale + float(tracking)
+                if bold_mm:
+                    glyph_subs = geometry.offset_subpaths(pen.subpaths, bold_mm, join="round")
+                else:
+                    glyph_subs = pen.subpaths
+                subpaths.extend(glyph_subs)
+            cursor_x += pos.x_advance * scale * width + tracking
+        if underline_mm:
+            line_width = max(cursor_x - tracking, 0.0)
+            if line_width > 1e-6:
+                y0 = base_y + size * 0.12
+                subpaths.extend(rect_subpaths(0.0, y0, line_width, underline_mm))
     if len(_outline_cache) > 256:
         _outline_cache.clear()
     _outline_cache[key] = copy.deepcopy(subpaths)

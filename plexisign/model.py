@@ -84,7 +84,8 @@ def make_shape(kind="path", subpaths=None, name="Path", fill=DEFAULT_FILL,
 
 
 def make_text_shape(text, font, size, x, y, subpaths, tracking=0.0,
-                    line_spacing=1.2, name=None):
+                    line_spacing=1.2, name=None, width=1.0, bold=False,
+                    italic=False, underline=False):
     return make_shape(
         kind="text",
         subpaths=subpaths,
@@ -97,6 +98,10 @@ def make_text_shape(text, font, size, x, y, subpaths, tracking=0.0,
         size=float(size),
         tracking=float(tracking),
         line_spacing=float(line_spacing),
+        width=float(width),
+        bold=bool(bold),
+        italic=bool(italic),
+        underline=bool(underline),
         x=float(x),
         y=float(y),
     )

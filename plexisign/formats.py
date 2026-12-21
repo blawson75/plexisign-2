@@ -128,6 +128,14 @@ def load_project(path):
     doc["page"] = {"w": float(data.get("page", {}).get("w", 600)),
                    "h": float(data.get("page", {}).get("h", 600))}
     doc["shapes"] = data.get("shapes", [])
+    for shape in doc["shapes"]:
+        if isinstance(shape, dict) and shape.get("type") == "text":
+            shape.setdefault("width", 1.0)
+            shape.setdefault("bold", False)
+            shape.setdefault("italic", False)
+            shape.setdefault("underline", False)
+            shape.setdefault("tracking", 0.0)
+            shape.setdefault("line_spacing", 1.2)
     settings = dict(DEFAULT_SETTINGS)
     settings.update(data.get("settings", {}))
     doc["settings"] = settings

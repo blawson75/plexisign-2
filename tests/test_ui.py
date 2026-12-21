@@ -195,6 +195,176 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.win.doc["shapes"][0]["type"], "text")
         self.assertEqual(self.win.doc["shapes"][0]["text"], "CUT")
 
+    def test_text_formatting_controls_geometry_and_persist(self):
+        self.win.set_tool("text")
+        self.click(100, 100)
+        sh = self.win.doc["shapes"][0]
+        self.win.text_edit.setPlainText("AB")
+        self.win.text_timer.stop()
+        self.win._apply_text_edit()
+        app.processEvents()
+        sh = self.win.doc["shapes"][0]
+        base_bb = self.bbox(sh)
+        base_count = len(sh["subpaths"])
+
+        self.win.width_spin.setValue(150.0)
+        app.processEvents()
+        sh = self.win.doc["shapes"][0]
+        self.assertAlmostEqual(sh["width"], 1.5)
+        wide_bb = self.bbox(sh)
+        self.assertAlmostEqual((wide_bb[2] - wide_bb[0]) / (base_bb[2] - base_bb[0]),
+                               1.5, delta=0.05)
+
+        self.win.tracking_spin.setValue(4.0)
+        app.processEvents()
+        sh = self.win.doc["shapes"][0]
+        self.assertAlmostEqual(sh["tracking"], 4.0)
+        self.assertGreater(self.bbox(sh)[2] - self.bbox(sh)[0],
+                           wide_bb[2] - wide_bb[0])
+
+        for chk, key in ((self.win.bold_chk, "bold"),
+                         (self.win.italic_chk, "italic"),
+                         (self.win.underline_chk, "underline")):
+            chk.setChecked(True)
+            app.processEvents()
+            self.assertTrue(self.win.doc["shapes"][0][key])
+        sh = self.win.doc["shapes"][0]
+        self.assertGreater(len(sh["subpaths"]), base_count)
+        styled_bb = self.bbox(sh)
+        self.assertGreater(styled_bb[3], 0.0)
+
+        tp = cutters.build_toolpath(self.win.doc["shapes"], self.win.doc["page"],
+                                    self.win.doc["settings"])
+        self.assertGreaterEqual(tp["stats"]["contours"], 4)
+        self.assertGreater(tp["stats"]["cut_length_mm"], 50)
+        out = cutters.generate_output(
+            tp, self.win.doc["page"], {**self.win.doc["settings"], "profile": "lynx_s60"})
+        self.assertIn("IN;", out)
+        self.assertIn("PD", out)
+
+        self.win.duplicate_selection()
+        app.processEvents()
+        dup = self.win.doc["shapes"][-1]
+        for key in ("width", "bold", "italic", "underline", "tracking"):
+            self.assertEqual(dup[key], sh[key])
+        self.win.set_selection([sh["id"]])
+        app.processEvents()
+        self.assertAlmostEqual(self.win.width_spin.value(), 150.0)
+        self.assertTrue(self.win.bold_chk.isChecked())
+        self.assertTrue(self.win.italic_chk.isChecked())
+        self.assertTrue(self.win.underline_chk.isChecked())
+
+        self.win.convert_selection_to_curves()
+        curves = self.win.shape_by_id(sh["id"])
+        self.assertEqual(curves["type"], "path")
+        for key in ("width", "bold", "italic", "underline"):
+            self.assertNotIn(key, curves)
+        self.win.undo()
+        restored = self.win.shape_by_id(sh["id"])
+        self.assertEqual(restored["type"], "text")
+        self.assertTrue(restored["bold"])
+        self.assertTrue(restored["italic"])
+        self.assertTrue(restored["underline"])
+
+    def test_units_switch_converts_length_controls_only(self):
+        rect = self.make_rect(50, 50, 150, 100)
+        self.win.set_tool("text")
+        self.click(300, 200)
+        text_id = self.win.doc["shapes"][-1]["id"]
+        self.win.size_spin.setValue(25.4)
+        self.win.tracking_spin.setValue(1.0)
+        app.processEvents()
+
+        self.win.set_selection([rect["id"]])
+        app.processEvents()
+        undo_len = len(self.win.undo_stack)
+        idx = self.win.unit_combo.findData("imperial")
+        self.assertGreaterEqual(idx, 0)
+        rect_bb = self.bbox(rect)
+        self.win.unit_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.assertTrue(self.win.units.imperial)
+        self.assertEqual(self.win.page_w.suffix(), " in")
+        self.assertAlmostEqual(self.win.page_w.value(), 600.0 / 25.4, places=2)
+        self.assertAlmostEqual(self.win.spin_x.value(), rect_bb[0] / 25.4, places=3)
+        self.assertAlmostEqual(self.win.spin_w.value(),
+                               (rect_bb[2] - rect_bb[0]) / 25.4, places=3)
+        self.assertAlmostEqual(self.win.stroke_w.value(), 0.3 / 25.4, places=3)
+        self.assertEqual(len(self.win.undo_stack), undo_len)
+        self.assertEqual(self.win.doc["page"]["w"], 600.0)
+        # Non-length cutter settings keep their own units.
+        self.assertIn("cm/s", self.win.speed_spin.suffix())
+        self.assertNotIn("in", self.win.speed_spin.suffix())
+        self.assertNotIn("in", self.win.force_spin.suffix())
+
+        self.win.spin_x.setValue(2.0)
+        app.processEvents()
+        self.assertAlmostEqual(self.bbox(self.win.doc["shapes"][0])[0], 50.8, delta=0.05)
+        self.win.spin_w.setValue(4.0)
+        app.processEvents()
+        self.assertAlmostEqual(self.bbox(self.win.doc["shapes"][0])[2]
+                               - self.bbox(self.win.doc["shapes"][0])[0], 101.6, delta=0.1)
+        self.assertAlmostEqual(self.win.doc["shapes"][0]["stroke_width"], 0.3, delta=0.01)
+        self.win.stroke_w.setValue(0.05)
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["shapes"][0]["stroke_width"], 1.27, places=3)
+        self.win.overcut_spin.setValue(0.1)
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["settings"]["overcut"], 2.54, places=3)
+        self.win.ox_spin.setValue(1.0)
+        self.win.oy_spin.setValue(-0.5)
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["settings"]["origin_x"], 25.4, places=3)
+        self.assertAlmostEqual(self.win.doc["settings"]["origin_y"], -12.7, places=3)
+        self.win.page_w.setValue(10.0)
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["page"]["w"], 254.0, places=3)
+        self.win.speed_spin.setValue(30.0)
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["settings"]["speed"], 30.0)
+
+        from plexisign.ui.dialogs import OffsetDialog, SimplifyDialog
+        offset_dlg = OffsetDialog(self.win, initial=25.4)
+        self.assertEqual(offset_dlg.distance.suffix(), " in")
+        self.assertAlmostEqual(offset_dlg.distance.value(), 1.0, places=3)
+        offset_dlg.distance.setValue(0.5)
+        self.assertAlmostEqual(offset_dlg.values()[0], 12.7, places=3)
+        simplify_dlg = SimplifyDialog(self.win, initial=2.54)
+        self.assertEqual(simplify_dlg.tolerance.suffix(), " in")
+        self.assertAlmostEqual(simplify_dlg.tolerance.value(), 0.1, places=3)
+        simplify_dlg.tolerance.setValue(0.2)
+        self.assertAlmostEqual(simplify_dlg.value(), 5.08, places=3)
+
+        self.win.set_selection([text_id])
+        app.processEvents()
+        self.assertEqual(self.win.size_spin.suffix(), " in")
+        self.assertAlmostEqual(self.win.size_spin.value(), 1.0, places=3)
+        self.win.size_spin.setValue(2.0)
+        self.win.tracking_spin.setValue(0.1)
+        app.processEvents()
+        text = self.win.shape_by_id(text_id)
+        self.assertAlmostEqual(text["size"], 50.8, places=3)
+        self.assertAlmostEqual(text["tracking"], 2.54, places=3)
+
+        # Switching back and forth is lossless.
+        midx = self.win.unit_combo.findData("metric")
+        for _ in range(4):
+            self.win.unit_combo.setCurrentIndex(idx)
+            app.processEvents()
+            self.win.unit_combo.setCurrentIndex(midx)
+            app.processEvents()
+        self.assertEqual(self.win.page_w.suffix(), " mm")
+        self.assertAlmostEqual(self.win.page_w.value(), 254.0, places=3)
+        self.assertAlmostEqual(self.win.doc["page"]["w"], 254.0, places=3)
+        text = self.win.shape_by_id(text_id)
+        self.assertAlmostEqual(text["size"], 50.8, places=3)
+        self.assertAlmostEqual(text["tracking"], 2.54, places=3)
+        self.win.set_selection([rect["id"]])
+        app.processEvents()
+        self.assertAlmostEqual(self.win.stroke_w.value(), 1.27, places=3)
+        self.assertAlmostEqual(self.win.overcut_spin.value(), 2.54, places=3)
+        self.assertAlmostEqual(self.win.ox_spin.value(), 25.4, places=3)
+
     def test_double_click_text_focuses_editor(self):
         self.win.set_tool("text")
         self.click(100, 100)

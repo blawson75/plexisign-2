@@ -20,6 +20,7 @@ from . import theme
 from .canvas import CanvasWidget
 from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog
 from .theme import checked_icon, make_icon
+from .units import SYSTEMS, UnitManager
 from .widgets import ColorButton
 
 TOOL_DEFS = [
@@ -54,6 +55,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1120, 700)
         self.resize(1440, 900)
         self.updating = True
+        self.units = UnitManager()
         self.doc = model.new_document()
         self.selection: list[str] = []
         self.sel_nodes: set = set()
@@ -337,15 +339,23 @@ class MainWindow(QMainWindow):
         grid.setVerticalSpacing(6)
         l1 = QLabel("Width"); l1.setObjectName("Muted")
         l2 = QLabel("Height"); l2.setObjectName("Muted")
+        l3 = QLabel("Units"); l3.setObjectName("Muted")
         self.page_w = self._mm_spin(1, 100000, 1, 10, value=600)
         self.page_h = self._mm_spin(1, 100000, 1, 10, value=600)
+        self.unit_combo = QComboBox()
+        for key, label in SYSTEMS:
+            self.unit_combo.addItem(label, key)
         grid.addWidget(l1, 0, 0)
         grid.addWidget(self.page_w, 0, 1, 1, 3)
         grid.addWidget(l2, 1, 0)
         grid.addWidget(self.page_h, 1, 1, 1, 3)
+        grid.addWidget(l3, 2, 0)
+        grid.addWidget(self.unit_combo, 2, 1, 1, 3)
         grid.setColumnStretch(1, 1)
         grid.setColumnMinimumWidth(0, 48)
         lay.addLayout(grid)
+        self.units.register(self.page_w, 1, 100000, 1, 10, 600)
+        self.units.register(self.page_h, 1, 100000, 1, 10, 600)
         self.grid_chk = QCheckBox("Show cutting grid")
         self.grid_chk.setChecked(True)
         lay.addWidget(self.grid_chk)
@@ -369,6 +379,10 @@ class MainWindow(QMainWindow):
         self.spin_y = self._mm_spin(-100000, 100000, 2, 1.0)
         self.spin_w = self._mm_spin(0.01, 100000, 2, 1.0)
         self.spin_h = self._mm_spin(0.01, 100000, 2, 1.0)
+        self.units.register(self.spin_x, -100000, 100000, 2, 1.0)
+        self.units.register(self.spin_y, -100000, 100000, 2, 1.0)
+        self.units.register(self.spin_w, 0.01, 100000, 2, 1.0)
+        self.units.register(self.spin_h, 0.01, 100000, 2, 1.0)
         for i, (text, sp) in enumerate((("X", self.spin_x), ("Y", self.spin_y), ("W", self.spin_w), ("H", self.spin_h))):
             lbl = QLabel(text)
             lbl.setObjectName("Muted")
@@ -387,7 +401,8 @@ class MainWindow(QMainWindow):
         self.stroke_chk = QCheckBox("Stroke")
         self.stroke_btn = ColorButton(default="#1e293b")
         self.stroke_w = self._mm_spin(0.05, 100, 2, 0.05, value=0.3)
-        self.stroke_w.setToolTip("Stroke width in millimetres")
+        self.units.register(self.stroke_w, 0.05, 100, 2, 0.05, 0.3)
+        self.stroke_w.setToolTip("Stroke width")
         app.addWidget(self.fill_chk, 0, 0)
         app.addWidget(self.fill_btn, 0, 1)
         app.addWidget(self.stroke_chk, 1, 0)
@@ -426,16 +441,42 @@ class MainWindow(QMainWindow):
         tg.addWidget(flbl, 0, 0)
         tg.addWidget(self.font_combo, 0, 1, 1, 3)
         slbl = QLabel("Size"); slbl.setObjectName("Muted")
-        klbl = QLabel("Tracking"); klbl.setObjectName("Muted")
+        klbl = QLabel("Spacing"); klbl.setObjectName("Muted")
+        wlbl = QLabel("Width"); wlbl.setObjectName("Muted")
         self.size_spin = self._mm_spin(1, 3000, 1, 1.0, value=25.4)
         self.tracking_spin = self._mm_spin(-50, 500, 2, 0.1, value=0.0)
+        self.tracking_spin.setToolTip("Extra space between characters (tracking)")
+        self.width_spin = QDoubleSpinBox()
+        self.width_spin.setRange(10, 500)
+        self.width_spin.setDecimals(0)
+        self.width_spin.setSingleStep(5)
+        self.width_spin.setSuffix(" %")
+        self.width_spin.setValue(100)
+        self.width_spin.setKeyboardTracking(False)
+        self.width_spin.setMinimumWidth(72)
+        self.width_spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.width_spin.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.width_spin.setToolTip("Character width as a percentage of normal")
+        self.units.register(self.size_spin, 1, 3000, 1, 1.0, 25.4)
+        self.units.register(self.tracking_spin, -50, 500, 2, 0.1, 0.0)
         tg.addWidget(slbl, 1, 0)
         tg.addWidget(self.size_spin, 1, 1)
         tg.addWidget(klbl, 1, 2)
         tg.addWidget(self.tracking_spin, 1, 3)
+        tg.addWidget(wlbl, 2, 0)
+        tg.addWidget(self.width_spin, 2, 1)
         tg.setColumnStretch(1, 1)
         tg.setColumnStretch(3, 1)
         tb.addLayout(tg)
+        style_row = QHBoxLayout()
+        style_row.setSpacing(10)
+        self.bold_chk = QCheckBox("Bold")
+        self.italic_chk = QCheckBox("Italic")
+        self.underline_chk = QCheckBox("Underline")
+        for chk in (self.bold_chk, self.italic_chk, self.underline_chk):
+            style_row.addWidget(chk)
+        style_row.addStretch(1)
+        tb.addLayout(style_row)
         vb.addWidget(self.text_box)
 
         # node actions
@@ -593,6 +634,9 @@ class MainWindow(QMainWindow):
         self.overcut_spin = self._mm_spin(0, 50, 2, 0.1, value=0.0)
         self.ox_spin = self._mm_spin(-10000, 10000, 2, 1.0, value=0.0)
         self.oy_spin = self._mm_spin(-10000, 10000, 2, 1.0, value=0.0)
+        self.units.register(self.overcut_spin, 0, 50, 2, 0.1, 0.0)
+        self.units.register(self.ox_spin, -10000, 10000, 2, 1.0, 0.0)
+        self.units.register(self.oy_spin, -10000, 10000, 2, 1.0, 0.0)
         items = [
             ("Speed", self.speed_spin, "Force", self.force_spin),
             ("Overcut", self.overcut_spin, "Origin X", self.ox_spin),
@@ -736,8 +780,9 @@ class MainWindow(QMainWindow):
         # typing in the text editor is never intercepted.
 
     def _connect_signals(self):
-        self.page_w.valueChanged.connect(lambda v: self._on_page_changed("w", v))
-        self.page_h.valueChanged.connect(lambda v: self._on_page_changed("h", v))
+        self.page_w.valueChanged.connect(lambda v: self._on_page_changed("w", self.units.mm(self.page_w)))
+        self.page_h.valueChanged.connect(lambda v: self._on_page_changed("h", self.units.mm(self.page_h)))
+        self.unit_combo.currentIndexChanged.connect(self._on_units_changed)
         self.grid_chk.toggled.connect(self._on_grid_toggled)
 
         self.spin_x.valueChanged.connect(lambda v: self._on_geom_edited("x"))
@@ -748,12 +793,17 @@ class MainWindow(QMainWindow):
         self.fill_btn.clicked.connect(self._on_fill_color)
         self.stroke_chk.toggled.connect(self._on_stroke_toggled)
         self.stroke_btn.clicked.connect(self._on_stroke_color)
-        self.stroke_w.valueChanged.connect(self._on_stroke_width)
+        self.stroke_w.valueChanged.connect(
+            lambda v: self._on_stroke_width(self.units.mm(self.stroke_w)))
 
         self.text_edit.textChanged.connect(self._on_text_edited)
         self.font_combo.currentIndexChanged.connect(self._on_text_prop_changed)
         self.size_spin.valueChanged.connect(self._on_text_prop_changed)
         self.tracking_spin.valueChanged.connect(self._on_text_prop_changed)
+        self.width_spin.valueChanged.connect(self._on_text_prop_changed)
+        self.bold_chk.toggled.connect(self._on_text_prop_changed)
+        self.italic_chk.toggled.connect(self._on_text_prop_changed)
+        self.underline_chk.toggled.connect(self._on_text_prop_changed)
         self.btn_smooth.clicked.connect(self.smooth_nodes)
         self.btn_corner.clicked.connect(self.corner_nodes)
         self.btn_del_node.clicked.connect(self.delete_selected_nodes)
@@ -765,9 +815,12 @@ class MainWindow(QMainWindow):
         self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
         self.speed_spin.valueChanged.connect(lambda v: self._on_setting_edited("speed", float(v)))
         self.force_spin.valueChanged.connect(lambda v: self._on_setting_edited("force", float(v)))
-        self.overcut_spin.valueChanged.connect(lambda v: self._on_setting_edited("overcut", float(v)))
-        self.ox_spin.valueChanged.connect(lambda v: self._on_setting_edited("origin_x", float(v)))
-        self.oy_spin.valueChanged.connect(lambda v: self._on_setting_edited("origin_y", float(v)))
+        self.overcut_spin.valueChanged.connect(
+            lambda v: self._on_setting_edited("overcut", self.units.mm(self.overcut_spin)))
+        self.ox_spin.valueChanged.connect(
+            lambda v: self._on_setting_edited("origin_x", self.units.mm(self.ox_spin)))
+        self.oy_spin.valueChanged.connect(
+            lambda v: self._on_setting_edited("origin_y", self.units.mm(self.oy_spin)))
         self.sort_chk.toggled.connect(lambda c: self._on_setting_edited("sort", bool(c)))
         self.unify_chk.toggled.connect(lambda c: self._on_setting_edited("unify", bool(c)))
         self.color_chk.toggled.connect(lambda c: self._on_setting_edited("by_color", bool(c)))
@@ -811,7 +864,9 @@ class MainWindow(QMainWindow):
             self.hint_label.setText(TOOL_HINTS.get(self.tool, ""))
 
     def on_cursor_moved(self, x, y):
-        self.cursor_label.setText(f"X {x:.1f}   Y {y:.1f} mm")
+        u = self.units
+        self.cursor_label.setText(
+            f"X {u.display(x):.1f}   Y {u.display(y):.1f} {u.suffix().strip()}")
 
     def on_cursor_left(self):
         self.cursor_label.setText("X —   Y —")
@@ -864,7 +919,9 @@ class MainWindow(QMainWindow):
             sh = shapes[0]
             bb = model.subpaths_bbox(sh.get("subpaths", []))
             if bb:
-                self.sel_label.setText(f"{sh.get('name', 'Shape')[:24]} · {bb[2] - bb[0]:.1f} × {bb[3] - bb[1]:.1f} mm")
+                self.sel_label.setText(
+                    f"{sh.get('name', 'Shape')[:24]} · "
+                    f"{self.units.label(bb[2] - bb[0], 1)} × {self.units.label(bb[3] - bb[1], 1)}")
             else:
                 self.sel_label.setText(sh.get("name", "Shape"))
         else:
@@ -968,10 +1025,10 @@ class MainWindow(QMainWindow):
             if boxes:
                 bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
                       max(b[2] for b in boxes), max(b[3] for b in boxes))
-                self.spin_x.setValue(bb[0])
-                self.spin_y.setValue(bb[1])
-                self.spin_w.setValue(max(0.01, bb[2] - bb[0]))
-                self.spin_h.setValue(max(0.01, bb[3] - bb[1]))
+                self.units.set_mm(self.spin_x, bb[0])
+                self.units.set_mm(self.spin_y, bb[1])
+                self.units.set_mm(self.spin_w, max(0.01, bb[2] - bb[0]))
+                self.units.set_mm(self.spin_h, max(0.01, bb[3] - bb[1]))
             self.spin_x.setEnabled(True)
             self.spin_y.setEnabled(True)
             self.spin_w.setEnabled(n == 1)
@@ -985,7 +1042,7 @@ class MainWindow(QMainWindow):
             stroke_on = stroke not in (None, "none", "") and sw > 0
             self.stroke_chk.setChecked(stroke_on)
             self.stroke_btn.set_color(stroke if stroke_on else None)
-            self.stroke_w.setValue(max(0.05, sw if sw > 0 else 0.3))
+            self.units.set_mm(self.stroke_w, max(0.05, sw if sw > 0 else 0.3))
 
             is_text = single is not None and single.get("type") == "text"
             self.text_box.setVisible(is_text)
@@ -995,8 +1052,12 @@ class MainWindow(QMainWindow):
                 idx = self.font_combo.findData(single.get("font"))
                 if idx >= 0 and self.font_combo.currentIndex() != idx:
                     self.font_combo.setCurrentIndex(idx)
-                self.size_spin.setValue(float(single.get("size", 25.4)))
-                self.tracking_spin.setValue(float(single.get("tracking", 0.0)))
+                self.units.set_mm(self.size_spin, float(single.get("size", 25.4)))
+                self.units.set_mm(self.tracking_spin, float(single.get("tracking", 0.0)))
+                self.width_spin.setValue(float(single.get("width", 1.0)) * 100.0)
+                self.bold_chk.setChecked(bool(single.get("bold", False)))
+                self.italic_chk.setChecked(bool(single.get("italic", False)))
+                self.underline_chk.setChecked(bool(single.get("underline", False)))
             has_nodes = bool(self.sel_nodes)
             self.btn_smooth.setEnabled(has_nodes)
             self.btn_corner.setEnabled(has_nodes)
@@ -1035,8 +1096,11 @@ class MainWindow(QMainWindow):
         self.updating = True
         try:
             page = self.doc["page"]
-            self.page_w.setValue(float(page["w"]))
-            self.page_h.setValue(float(page["h"]))
+            self.units.set_mm(self.page_w, float(page["w"]))
+            self.units.set_mm(self.page_h, float(page["h"]))
+            uidx = self.unit_combo.findData(self.units.system)
+            if uidx >= 0:
+                self.unit_combo.setCurrentIndex(uidx)
             self.grid_chk.setChecked(bool(self.grid_on))
         finally:
             self.updating = prev
@@ -1058,9 +1122,9 @@ class MainWindow(QMainWindow):
             self.speed_spin.setSuffix(" " + prof["speed_hint"])
             self.speed_spin.setValue(float(s.get("speed", 25)))
             self.force_spin.setValue(float(s.get("force", 4)))
-            self.overcut_spin.setValue(float(s.get("overcut", 0.0)))
-            self.ox_spin.setValue(float(s.get("origin_x", 0.0)))
-            self.oy_spin.setValue(float(s.get("origin_y", 0.0)))
+            self.units.set_mm(self.overcut_spin, float(s.get("overcut", 0.0)))
+            self.units.set_mm(self.ox_spin, float(s.get("origin_x", 0.0)))
+            self.units.set_mm(self.oy_spin, float(s.get("origin_y", 0.0)))
             self.sort_chk.setChecked(bool(s.get("sort", True)))
             self.unify_chk.setChecked(bool(s.get("unify", True)))
             self.color_chk.setChecked(bool(s.get("by_color", False)))
@@ -1103,6 +1167,21 @@ class MainWindow(QMainWindow):
         if self.updating:
             return
         self.grid_on = bool(checked)
+        self.canvas.update()
+
+    def _on_units_changed(self, idx=None):
+        if self.updating:
+            return
+        idx = self.unit_combo.currentIndex() if idx is None else idx
+        system = self.unit_combo.itemData(idx) if idx >= 0 else None
+        if not system:
+            return
+        self.units.set_system(system)
+        self._sync_document_panel()
+        self._sync_shape_panel()
+        self._sync_cut_panel()
+        self._update_sel_label()
+        self.on_cursor_left()
         self.canvas.update()
 
     def _on_setting_edited(self, key, value):
@@ -1171,7 +1250,8 @@ class MainWindow(QMainWindow):
         bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
               max(b[2] for b in boxes), max(b[3] for b in boxes))
         if which in ("x", "y"):
-            target = self.spin_x.value() if which == "x" else self.spin_y.value()
+            target = (self.units.mm(self.spin_x) if which == "x"
+                      else self.units.mm(self.spin_y))
             cur = bb[0] if which == "x" else bb[1]
             delta = target - cur
             if abs(delta) < 1e-7:
@@ -1186,7 +1266,8 @@ class MainWindow(QMainWindow):
             old_w, old_h = bb[2] - bb[0], bb[3] - bb[1]
             if old_w < 1e-9 or old_h < 1e-9:
                 return
-            target = self.spin_w.value() if which == "w" else self.spin_h.value()
+            target = (self.units.mm(self.spin_w) if which == "w"
+                      else self.units.mm(self.spin_h))
             sx = target / old_w if which == "w" else 1.0
             sy = target / old_h if which == "h" else 1.0
             if abs(sx - 1.0) < 1e-9 and abs(sy - 1.0) < 1e-9:
@@ -1296,10 +1377,25 @@ class MainWindow(QMainWindow):
             return data
         return self.fonts[0]["id"] if self.fonts else None
 
+    def text_style(self):
+        return {
+            "size": self.units.mm(self.size_spin),
+            "tracking": self.units.mm(self.tracking_spin),
+            "width": float(self.width_spin.value()) / 100.0,
+            "bold": self.bold_chk.isChecked(),
+            "italic": self.italic_chk.isChecked(),
+            "underline": self.underline_chk.isChecked(),
+        }
+
     def _reoutline_text(self, sh):
         try:
-            local = fonts.outline_text(sh["text"], sh["font"], float(sh["size"]),
-                                       float(sh.get("tracking", 0.0)), float(sh.get("line_spacing", 1.2)))
+            local = fonts.outline_text(
+                sh["text"], sh["font"], float(sh["size"]),
+                float(sh.get("tracking", 0.0)), float(sh.get("line_spacing", 1.2)),
+                width=float(sh.get("width", 1.0)),
+                bold=bool(sh.get("bold", False)),
+                italic=bool(sh.get("italic", False)),
+                underline=bool(sh.get("underline", False)))
         except Exception as exc:  # noqa: BLE001
             self.show_status(f"Text error: {exc}")
             return False
@@ -1344,15 +1440,25 @@ class MainWindow(QMainWindow):
             return
         sh = shapes[0]
         font_id = self.current_font_id()
-        size = float(self.size_spin.value())
-        tracking = float(self.tracking_spin.value())
+        style = self.text_style()
+        size = style["size"]
+        tracking = style["tracking"]
+        width = style["width"]
         if (sh.get("font") == font_id and abs(float(sh.get("size", 0)) - size) < 1e-9
-                and abs(float(sh.get("tracking", 0)) - tracking) < 1e-9):
+                and abs(float(sh.get("tracking", 0)) - tracking) < 1e-9
+                and abs(float(sh.get("width", 1.0)) - width) < 1e-9
+                and bool(sh.get("bold", False)) == style["bold"]
+                and bool(sh.get("italic", False)) == style["italic"]
+                and bool(sh.get("underline", False)) == style["underline"]):
             return
         self.push_undo()
         sh["font"] = font_id
         sh["size"] = size
         sh["tracking"] = tracking
+        sh["width"] = width
+        sh["bold"] = style["bold"]
+        sh["italic"] = style["italic"]
+        sh["underline"] = style["underline"]
         if self._reoutline_text(sh):
             self.doc_changed()
         else:
@@ -1381,7 +1487,8 @@ class MainWindow(QMainWindow):
         for sh in self.selected_shapes():
             if sh.get("type") == "text":
                 sh["type"] = "path"
-                for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y"):
+                for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y",
+                          "width", "bold", "italic", "underline"):
                     sh.pop(k, None)
                 base = sh.get("name") or "Text"
                 if not base.endswith("(curves)"):
@@ -1521,7 +1628,9 @@ class MainWindow(QMainWindow):
             self.selection = [i for i in self.selection if i not in removed]
         self.sel_nodes = set()
         self.doc_changed()
-        self.show_status(f"Outlined {len(shapes) - len(removed)} shape(s) by {dist:+.2f} mm.")
+        self.show_status(
+            f"Outlined {len(shapes) - len(removed)} shape(s) by "
+            f"{self.units.display(dist):+.2f} {self.units.suffix().strip()}.")
 
     def simplify_selection(self):
         shapes = self.selected_shapes()
@@ -1540,13 +1649,15 @@ class MainWindow(QMainWindow):
                 sh["subpaths"] = subs
         self.sel_nodes = set()
         self.doc_changed()
-        self.show_status(f"Simplified {len(shapes)} shape(s) with tolerance {tol:.2f} mm.")
+        self.show_status(
+            f"Simplified {len(shapes)} shape(s) with tolerance {self.units.label(tol, 2)}.")
 
     @staticmethod
     def _make_path_in_place(sh):
         if sh.get("type") == "text":
             sh["type"] = "path"
-            for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y"):
+            for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y",
+                      "width", "bold", "italic", "underline"):
                 sh.pop(k, None)
             base = sh.get("name") or "Text"
             if not base.endswith("(curves)"):
@@ -1789,7 +1900,8 @@ class MainWindow(QMainWindow):
         self.sel_nodes = set()
         self._text_undo_pushed = False
         self.doc_changed()
-        self.show_status(f"Duplicated {len(new_ids)} shape(s) (+5 mm offset).")
+        self.show_status(
+            f"Duplicated {len(new_ids)} shape(s) (+{self.units.label(5.0, 1)} offset).")
 
     def select_all(self):
         ids = [s["id"] for s in self.doc["shapes"] if s.get("visible", True) and not s.get("locked")]
@@ -1894,7 +2006,8 @@ class MainWindow(QMainWindow):
             if settings.get("by_color") and passes > 1:
                 head = f"{st['contours']} contours · {passes} colour passes · {st['points']} points"
             text = (f"{head}\n"
-                    f"Cut {st['cut_length_mm']:,.1f} mm · Travel {st['travel_length_mm']:,.1f} mm\n"
+                    f"Cut {self.units.label(st['cut_length_mm'], 1)} · "
+                    f"Travel {self.units.label(st['travel_length_mm'], 1)}\n"
                     f"Estimated time {m}:{s:02d}")
             colors = st.get("colors") or []
             if settings.get("by_color") and len(colors) > 1:
@@ -1908,7 +2021,8 @@ class MainWindow(QMainWindow):
             if verbose:
                 extra = f" in {passes} colour passes" if settings.get("by_color") and passes > 1 else ""
                 self.show_status(
-                    f"Toolpath ready: {st['contours']} contours{extra}, {st['cut_length_mm']:,.1f} mm to cut. "
+                    f"Toolpath ready: {st['contours']} contours{extra}, "
+                    f"{self.units.label(st['cut_length_mm'], 1)} to cut. "
                     "Coloured numbers show the cut order; dashed lines are pen-up travel.")
         self.canvas.update()
         self._update_sel_label()
@@ -2285,7 +2399,8 @@ class MainWindow(QMainWindow):
         noun = "contour" if result.contours == 1 else "contours"
         self.show_status(
             f"Traced {result.contours} {noun} ({result.nodes} nodes) from {base} — "
-            f"{result.width_mm:.1f} × {result.height_mm:.1f} mm, centred on the page. "
+            f"{self.units.label(result.width_mm, 1)} × "
+            f"{self.units.label(result.height_mm, 1)}, centred on the page. "
             "Change the fill colour, simplify or weld as needed.")
         return True
 

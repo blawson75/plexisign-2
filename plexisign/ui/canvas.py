@@ -310,7 +310,9 @@ class CanvasWidget(QWidget):
 
     def _paint_page_tag(self, p, page_screen):
         doc = self.mw.doc
-        text = f"{doc['page']['w']:.0f} × {doc['page']['h']:.0f} mm"
+        u = self.mw.units
+        text = (f"{u.display(doc['page']['w']):.1f} × "
+                f"{u.display(doc['page']['h']):.1f} {u.suffix().strip()}")
         f = QFont("DejaVu Sans")
         f.setPixelSize(11)
         p.setFont(f)
@@ -510,16 +512,24 @@ class CanvasWidget(QWidget):
             mw.show_status("No fonts available. Add .ttf or .otf files to the fonts folder.")
             return
         text = "Text"
-        size = 25.4
+        style = mw.text_style()
+        size = style["size"]
         baseline_x = w.x()
         baseline_y = w.y() + size * 0.78
         try:
-            local = fonts.outline_text(text, font_id, size, 0.0)
+            local = fonts.outline_text(
+                text, font_id, size, style["tracking"], 1.2,
+                width=style["width"], bold=style["bold"],
+                italic=style["italic"], underline=style["underline"])
         except Exception as exc:  # noqa: BLE001
             mw.show_status(f"Could not outline text: {exc}")
             return
         subpaths = translate_subpaths(local, baseline_x, baseline_y)
-        sh = model.make_text_shape(text, font_id, size, baseline_x, baseline_y, subpaths)
+        sh = model.make_text_shape(
+            text, font_id, size, baseline_x, baseline_y, subpaths,
+            tracking=style["tracking"], width=style["width"],
+            bold=style["bold"], italic=style["italic"],
+            underline=style["underline"])
         mw.push_undo()
         mw.doc["shapes"].append(sh)
         mw.set_selection([sh["id"]])
@@ -813,7 +823,8 @@ class CanvasWidget(QWidget):
                 continue
             sh["subpaths"] = model.scale_subpaths(orig["subpaths"], sx, sy, ax, ay)
         mw.on_live_change()
-        mw.set_status_override(f"Size  {old_w * sx:.1f} × {old_h * sy:.1f} mm")
+        mw.set_status_override(
+            f"Size  {mw.units.label(old_w * sx, 1)} × {mw.units.label(old_h * sy, 1)}")
 
     def _rotate_selected(self, w, shift):
         d = self.drag

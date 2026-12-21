@@ -29,10 +29,14 @@ cut order, and send plotter output straight to a serial cutter.
 - **Primitives** — rectangle (R), ellipse (E), line (L) with Shift
   constraints; drag in any direction.
 - **Text tool** — click to place live text, type in the Shape panel, pick any
-  installed TTF/OTF font, size and tracking. Text is shaped with HarfBuzz
-  (kerning/advances) and outlined with fontTools, so it cuts as glyph outlines
-  immediately. Scaling, rotating or flipping a text object bakes it to curves
+  installed TTF/OTF font, size, character spacing (tracking) and character
+  width, and toggle **Bold**, **Italic** and **Underline**. Formatting is
+  generated as real outline geometry so every styled text object cuts
+  correctly; text is shaped with HarfBuzz (kerning/advances) and outlined with
+  fontTools. Scaling, rotating or flipping a text object bakes it to curves
   automatically; **To Curves** does it explicitly; undo restores live text.
+  Formatting settings are saved in project files, and older projects without
+  them load with normal-width, non-bold, non-italic, non-underlined defaults.
 - **Modify** — Weld (union), Subtract (topmost minus those below),
   Intersect, Outline/Offset (round, miter or bevel joins, positive or
   negative distance), Simplify (node reduction with tolerance), Break Apart
@@ -41,9 +45,14 @@ cut order, and send plotter output straight to a serial cutter.
 - **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
   Rename, Lock/Unlock, Delete. Hidden and locked layers are excluded from the
   cut path.
-- **Document** — millimetre media size, toggleable cutting grid, unlimited
-  undo/redo (80 steps), snap-free precision transforms through the X/Y/W/H
-  fields, full keyboard nudging.
+- **Document** — media size with an application-wide **Millimetres / Inches**
+  switch, toggleable cutting grid, unlimited undo/redo (80 steps), snap-free
+  precision transforms through the X/Y/W/H fields, full keyboard nudging. The
+  unit switch converts all length controls (page size, shape position/size,
+  stroke width, text size and spacing, overcut and origin, plus the offset,
+  simplify and trace dialog distances) for display and editing while keeping
+  geometry and cutter settings stored in millimetres; speed and force are
+  never converted.
 - **Trace Image (bitmap → vectors)** — load PNG, JPEG, BMP, GIF, WebP or TIFF
   artwork, adjust threshold / invert / smoothing / simplify / target width,
   and watch the live preview of the traced contours over the source image.
@@ -126,8 +135,10 @@ python3 -m venv .venv
 3. Select several shapes and use **Weld / Subtract / Intersect / Outline /
    Simplify** in *Arrange & Modify*.
 4. Add lettering with **Text**: click on the page, type, then choose font,
-   size and tracking. Text cuts as outlines right away; **To Curves** makes it
-   permanently editable as paths.
+   size, spacing and width, and toggle Bold / Italic / Underline as needed.
+   Text cuts as outlines right away; **To Curves** makes it permanently
+   editable as paths. Use the **Units** selector in the Document panel to
+   switch the interface between millimetres and inches.
 5. Have a logo only as a bitmap? Press **Trace Image**, choose the file, tune
    threshold / smoothing / simplify / width in the live preview and place the
    traced outlines on the page.

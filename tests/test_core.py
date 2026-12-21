@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from plexisign import cutters, fonts, formats, geometry, model
-from plexisign.model import (ellipse_subpaths, make_shape, new_document,
-                             rect_subpaths, subpaths_bbox)
+from plexisign.model import (ellipse_subpaths, make_shape, make_text_shape,
+                             new_document, rect_subpaths, subpaths_bbox)
 
 
 def rect_shape(x, y, w, h, **kw):
@@ -103,6 +103,64 @@ class FontTests(unittest.TestCase):
         self.assertGreater(tracked[2] - tracked[0], one[2] - one[0] + 4)
         two = subpaths_bbox(fonts.outline_text("A\nB", f, 20))
         self.assertGreater(two[3] - two[1], (one[3] - one[1]) + 10)
+        # The original positional form still works.
+        positional = subpaths_bbox(fonts.outline_text("A\nB", f, 20, 0.0, 2.0))
+        self.assertGreater(positional[3] - positional[1], two[3] - two[1] + 15)
+
+    def test_text_width_bold_italic_underline_geometry(self):
+        f = fonts.list_fonts()[0]["id"]
+        base = fonts.outline_text("AB", f, 25.4)
+        bb = subpaths_bbox(base)
+
+        wide = fonts.outline_text("AB", f, 25.4, width=1.5)
+        wbb = subpaths_bbox(wide)
+        self.assertAlmostEqual((wbb[2] - wbb[0]) / (bb[2] - bb[0]), 1.5, places=2)
+        self.assertAlmostEqual(wbb[3] - wbb[1], bb[3] - bb[1], places=2)
+
+        bold = fonts.outline_text("AB", f, 25.4, bold=True)
+        bbb = subpaths_bbox(bold)
+        self.assertGreater(bbb[2] - bbb[0], bb[2] - bb[0])
+        self.assertGreater(bbb[3] - bbb[1], bb[3] - bb[1])
+        self.assertGreater(len(bold), 0)
+
+        italic = fonts.outline_text("AB", f, 25.4, italic=True)
+        ibb = subpaths_bbox(italic)
+        self.assertGreater(ibb[2], bb[2] + 0.5)
+
+        underlined = fonts.outline_text("AB", f, 25.4, underline=True)
+        ubb = subpaths_bbox(underlined)
+        self.assertEqual(len(underlined), len(base) + 1)
+        self.assertGreater(ubb[3], 0.0)
+        self.assertGreater(ubb[3], bb[3] + 1.0)
+
+        styled = fonts.outline_text(
+            "AB", f, 25.4, tracking=1.5, width=1.25,
+            bold=True, italic=True, underline=True)
+        self.assertGreater(len(styled), 0)
+        sbb = subpaths_bbox(styled)
+        self.assertGreater(sbb[2] - sbb[0], bb[2] - bb[0])
+        # Cache entries distinguish formatting options.
+        self.assertNotEqual(styled, base)
+
+    def test_formatted_text_cuts_as_valid_geometry(self):
+        f = fonts.list_fonts()[0]["id"]
+        local = fonts.outline_text(
+            "CUT", f, 30, tracking=2.0, width=1.2,
+            bold=True, italic=True, underline=True)
+        doc = new_document(300, 200)
+        sh = make_text_shape("CUT", f, 30, 20, 100, local,
+                             tracking=2.0, width=1.2, bold=True,
+                             italic=True, underline=True)
+        doc["shapes"].append(sh)
+        settings = {"profile": "lynx_s60", "speed": 20, "force": 3}
+        tp = cutters.build_toolpath(doc["shapes"], doc["page"], settings)
+        self.assertGreaterEqual(tp["stats"]["contours"], 4)
+        self.assertGreater(tp["stats"]["cut_length_mm"], 50)
+        out = cutters.generate_output(tp, doc["page"], settings)
+        self.assertEqual(out.splitlines()[:4], ["IN;", "SP1;", "VS20;", "FS3;"])
+        self.assertIn("PU", out)
+        self.assertIn("PD", out)
+        self.assertTrue(out.rstrip().endswith("SP0;"))
 
 
 class CutterTests(unittest.TestCase):
@@ -261,6 +319,45 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(loaded["page"], {"w": 123.0, "h": 456.0})
         self.assertEqual(len(loaded["shapes"]), 1)
         self.assertEqual(loaded["settings"]["force"], 7)
+
+    def test_text_formatting_defaults_and_backward_compatible_load(self):
+        f = fonts.list_fonts()[0]["id"]
+        subs = fonts.outline_text("AB", f, 20)
+        default = make_text_shape("AB", f, 20, 0, 0, subs)
+        self.assertEqual(default["width"], 1.0)
+        self.assertFalse(default["bold"])
+        self.assertFalse(default["italic"])
+        self.assertFalse(default["underline"])
+
+        formatted = make_text_shape(
+            "AB", f, 20, 0, 0, subs, tracking=2.0,
+            width=1.4, bold=True, italic=True, underline=True)
+        # Simulate an older project text shape with no formatting keys.
+        old = dict(default)
+        for key in ("width", "bold", "italic", "underline"):
+            old.pop(key, None)
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, "new.plexisign")
+            doc = new_document()
+            doc["shapes"] = [formatted]
+            formats.save_project(doc, p1)
+            loaded = formats.load_project(p1)
+            self.assertEqual(loaded["shapes"][0]["width"], 1.4)
+            self.assertTrue(loaded["shapes"][0]["bold"])
+            self.assertTrue(loaded["shapes"][0]["italic"])
+            self.assertTrue(loaded["shapes"][0]["underline"])
+
+            p2 = os.path.join(td, "old.plexisign")
+            old_doc = new_document()
+            old_doc["shapes"] = [old]
+            formats.save_project(old_doc, p2)
+            legacy = formats.load_project(p2)
+            sh = legacy["shapes"][0]
+            self.assertEqual(sh["width"], 1.0)
+            self.assertFalse(sh["bold"])
+            self.assertFalse(sh["italic"])
+            self.assertFalse(sh["underline"])
 
 
 class ColorPassTests(unittest.TestCase):

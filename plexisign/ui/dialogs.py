@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QVBoxLayout, QWidget)
 
 from .. import serial_send, trace
+from .units import UnitManager
 
 
 class OffsetDialog(QDialog):
@@ -29,12 +30,10 @@ class OffsetDialog(QDialog):
         lay.addWidget(info)
         form = QFormLayout()
         form.setSpacing(8)
+        parent_units = getattr(parent, "units", None)
+        self._units = UnitManager(parent_units.system if parent_units is not None else "metric")
         self.distance = QDoubleSpinBox()
-        self.distance.setRange(-5000.0, 5000.0)
-        self.distance.setDecimals(2)
-        self.distance.setSingleStep(0.5)
-        self.distance.setSuffix(" mm")
-        self.distance.setValue(float(initial))
+        self._units.register(self.distance, -5000.0, 5000.0, 2, 0.5, float(initial))
         self.distance.selectAll()
         form.addRow("Distance", self.distance)
         self.join = QComboBox()
@@ -50,7 +49,7 @@ class OffsetDialog(QDialog):
         lay.addWidget(buttons)
 
     def values(self):
-        return float(self.distance.value()), self.join.currentData()
+        return self._units.mm(self.distance), self.join.currentData()
 
 
 class SimplifyDialog(QDialog):
@@ -69,12 +68,10 @@ class SimplifyDialog(QDialog):
         lay.addWidget(info)
         form = QFormLayout()
         form.setSpacing(8)
+        parent_units = getattr(parent, "units", None)
+        self._units = UnitManager(parent_units.system if parent_units is not None else "metric")
         self.tolerance = QDoubleSpinBox()
-        self.tolerance.setRange(0.01, 100.0)
-        self.tolerance.setDecimals(2)
-        self.tolerance.setSingleStep(0.05)
-        self.tolerance.setSuffix(" mm")
-        self.tolerance.setValue(float(initial))
+        self._units.register(self.tolerance, 0.01, 100.0, 2, 0.05, float(initial))
         self.tolerance.selectAll()
         form.addRow("Tolerance", self.tolerance)
         lay.addLayout(form)
@@ -85,7 +82,7 @@ class SimplifyDialog(QDialog):
         lay.addWidget(buttons)
 
     def value(self):
-        return float(self.tolerance.value())
+        return self._units.mm(self.tolerance)
 
 
 class TracePreview(QWidget):
@@ -207,20 +204,14 @@ class TraceDialog(QDialog):
         self.smoothing.setSuffix(" pass")
         self.smoothing.setToolTip("Smooths jagged edges before tracing. 0 keeps the raw pixels.")
         form.addRow("Smoothing", self.smoothing)
+        parent_units = getattr(parent, "units", None)
+        self._units = UnitManager(parent_units.system if parent_units is not None else "metric")
         self.simplify = QDoubleSpinBox()
-        self.simplify.setRange(0.0, 20.0)
-        self.simplify.setDecimals(2)
-        self.simplify.setSingleStep(0.05)
-        self.simplify.setValue(0.25)
-        self.simplify.setSuffix(" mm")
+        self._units.register(self.simplify, 0.0, 20.0, 2, 0.05, 0.25)
         self.simplify.setToolTip("Node reduction tolerance: larger values give fewer nodes and simpler cuts.")
         form.addRow("Simplify", self.simplify)
         self.width = QDoubleSpinBox()
-        self.width.setRange(1.0, 20000.0)
-        self.width.setDecimals(1)
-        self.width.setSingleStep(5.0)
-        self.width.setValue(float(initial_width))
-        self.width.setSuffix(" mm")
+        self._units.register(self.width, 1.0, 20000.0, 1, 5.0, float(initial_width))
         self.width.setToolTip("Width of the traced shape on the page (height follows the image proportions)")
         form.addRow("Width", self.width)
         side.addLayout(form)
@@ -264,8 +255,8 @@ class TraceDialog(QDialog):
                 threshold=int(self.threshold.value()),
                 invert=bool(self.invert.isChecked()),
                 blur=int(self.smoothing.value()),
-                simplify_mm=float(self.simplify.value()),
-                target_width_mm=float(self.width.value()),
+                simplify_mm=self._units.mm(self.simplify),
+                target_width_mm=self._units.mm(self.width),
             )
         except Exception as exc:  # noqa: BLE001 - shown to the user in the dialog
             self.result = None
@@ -280,7 +271,7 @@ class TraceDialog(QDialog):
         self.info.setStyleSheet("")
         self.info.setText(
             f"{res.contours} contour{'s' if res.contours != 1 else ''} · {res.nodes} nodes\n"
-            f"{res.width_mm:.1f} × {res.height_mm:.1f} mm on the page\n"
+            f"{self._units.label(res.width_mm, 1)} × {self._units.label(res.height_mm, 1)} on the page\n"
             f"Source {res.source_px[0]} × {res.source_px[1]} px (traced at {res.grid_px[0]} × {res.grid_px[1]})")
         self.ok_btn.setEnabled(True)
         self.preview.set_result(res, "")
