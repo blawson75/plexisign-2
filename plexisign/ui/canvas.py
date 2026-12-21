@@ -124,11 +124,16 @@ class CanvasWidget(QWidget):
 
         p.restore()
 
-        # screen-space overlays: toolpath markers, page label
+        # screen-space overlays: toolpath markers, page label, selection size
         if mw.preview_on and mw.toolpath:
             self._paint_toolpath_markers(p, mw.toolpath)
         self._paint_page_tag(p, page_screen)
+        self._paint_selection_size_tag(p)
         p.end()
+        if hasattr(mw, "h_ruler"):
+            mw.h_ruler.update()
+        if hasattr(mw, "v_ruler"):
+            mw.v_ruler.update()
 
     def _paint_grid(self, p, page_w, page_h):
         if not self.mw.grid_on or self.z < 0.25:
@@ -326,6 +331,35 @@ class CanvasWidget(QWidget):
         p.setBrush(QColor(255, 255, 255, 220))
         p.drawRoundedRect(r, 4, 4)
         p.setPen(QColor(theme.MUTED))
+        p.drawText(r, Qt.AlignCenter, text)
+
+    def _paint_selection_size_tag(self, p):
+        bb = self.selection_bbox()
+        if bb is None:
+            return
+        u = self.mw.units
+        text = f"{u.label(bb[2] - bb[0], 1)} × {u.label(bb[3] - bb[1], 1)}"
+        f = QFont("DejaVu Sans")
+        f.setPixelSize(10)
+        f.setBold(True)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        w = fm.horizontalAdvance(text) + 14
+        h = fm.height() + 6
+        top_left = self.world_to_screen(bb[0], bb[1])
+        bottom_left = self.world_to_screen(bb[0], bb[3])
+        right = self.world_to_screen(bb[2], bb[3])
+        x = (top_left.x() + right.x()) / 2.0 - w / 2.0
+        y = bottom_left.y() + 8.0
+        if y + h > self.height() - 4.0:
+            y = top_left.y() - h - 8.0
+        x = max(4.0, min(self.width() - w - 4.0, x))
+        y = max(4.0, min(self.height() - h - 4.0, y))
+        r = QRectF(x, y, w, h)
+        p.setPen(QPen(QColor("#93c5fd"), 1.0))
+        p.setBrush(QColor(255, 255, 255, 238))
+        p.drawRoundedRect(r, 4.0, 4.0)
+        p.setPen(QColor("#1d4ed8"))
         p.drawText(r, Qt.AlignCenter, text)
 
     # ------------------------------------------------------------------

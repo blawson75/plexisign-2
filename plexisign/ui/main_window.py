@@ -19,6 +19,7 @@ from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, 
 from . import theme
 from .canvas import CanvasWidget
 from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog
+from .rulers import RULER_THICKNESS, RulerWidget
 from .theme import checked_icon, make_icon
 from .units import SYSTEMS, UnitManager
 from .widgets import ColorButton
@@ -117,10 +118,22 @@ class MainWindow(QMainWindow):
         body.addWidget(self._build_tool_rail())
 
         canvas_frame = QFrame()
-        cf = QVBoxLayout(canvas_frame)
+        cf = QGridLayout(canvas_frame)
         cf.setContentsMargins(0, 0, 0, 0)
+        cf.setSpacing(0)
+        self.ruler_corner = QLabel("mm")
+        self.ruler_corner.setAlignment(Qt.AlignCenter)
+        self.ruler_corner.setFixedSize(RULER_THICKNESS, RULER_THICKNESS)
+        self.ruler_corner.setStyleSheet(
+            "background: #f8fafc; color: #64748b; font-size: 9px; "
+            "border-right: 1px solid #94a3b8; border-bottom: 1px solid #94a3b8;")
+        self.h_ruler = RulerWidget(self, "h")
+        self.v_ruler = RulerWidget(self, "v")
         self.canvas = CanvasWidget(self)
-        cf.addWidget(self.canvas)
+        cf.addWidget(self.ruler_corner, 0, 0)
+        cf.addWidget(self.h_ruler, 0, 1)
+        cf.addWidget(self.v_ruler, 1, 0)
+        cf.addWidget(self.canvas, 1, 1)
         body.addWidget(canvas_frame, 1)
 
         body.addWidget(self._build_sidebar())
@@ -391,6 +404,10 @@ class MainWindow(QMainWindow):
         geo.setColumnStretch(1, 1)
         geo.setColumnStretch(3, 1)
         vb.addLayout(geo)
+        self.sel_size_lbl = QLabel("")
+        self.sel_size_lbl.setObjectName("Stat")
+        self.sel_size_lbl.setToolTip("Bounding-box size of the current selection")
+        vb.addWidget(self.sel_size_lbl)
 
         # appearance
         app = QGridLayout()
@@ -915,9 +932,12 @@ class MainWindow(QMainWindow):
                 txt = f"{self.toolpath['stats']['contours']} cut contours"
             self.sel_label.setText(txt)
             return
+        boxes = [model.subpaths_bbox(s.get("subpaths", [])) for s in shapes]
+        boxes = [b for b in boxes if b]
+        bb = ((min(b[0] for b in boxes), min(b[1] for b in boxes),
+               max(b[2] for b in boxes), max(b[3] for b in boxes)) if boxes else None)
         if len(shapes) == 1:
             sh = shapes[0]
-            bb = model.subpaths_bbox(sh.get("subpaths", []))
             if bb:
                 self.sel_label.setText(
                     f"{sh.get('name', 'Shape')[:24]} · "
@@ -925,7 +945,12 @@ class MainWindow(QMainWindow):
             else:
                 self.sel_label.setText(sh.get("name", "Shape"))
         else:
-            self.sel_label.setText(f"{len(shapes)} shapes selected")
+            if bb:
+                self.sel_label.setText(
+                    f"{len(shapes)} shapes · "
+                    f"{self.units.label(bb[2] - bb[0], 1)} × {self.units.label(bb[3] - bb[1], 1)}")
+            else:
+                self.sel_label.setText(f"{len(shapes)} shapes selected")
 
     def _update_title(self):
         name = os.path.basename(self.current_path) if self.current_path else "Untitled"
@@ -1018,6 +1043,7 @@ class MainWindow(QMainWindow):
             self.shape_box.setVisible(n > 0)
             self.node_box.setVisible(n > 0 and self.tool == "node")
             if n == 0:
+                self.sel_size_lbl.setText("")
                 return
             boxes = [model.subpaths_bbox(s.get("subpaths", [])) for s in shapes]
             boxes = [b for b in boxes if b]
@@ -1025,6 +1051,9 @@ class MainWindow(QMainWindow):
             if boxes:
                 bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
                       max(b[2] for b in boxes), max(b[3] for b in boxes))
+                self.sel_size_lbl.setText(
+                    f"Actual size: {self.units.label(bb[2] - bb[0], 1)} × "
+                    f"{self.units.label(bb[3] - bb[1], 1)}")
                 self.units.set_mm(self.spin_x, bb[0])
                 self.units.set_mm(self.spin_y, bb[1])
                 self.units.set_mm(self.spin_w, max(0.01, bb[2] - bb[0]))
@@ -1101,6 +1130,7 @@ class MainWindow(QMainWindow):
             uidx = self.unit_combo.findData(self.units.system)
             if uidx >= 0:
                 self.unit_combo.setCurrentIndex(uidx)
+            self.ruler_corner.setText(self.units.suffix().strip())
             self.grid_chk.setChecked(bool(self.grid_on))
         finally:
             self.updating = prev
@@ -1182,7 +1212,10 @@ class MainWindow(QMainWindow):
         self._sync_cut_panel()
         self._update_sel_label()
         self.on_cursor_left()
+        self.ruler_corner.setText(self.units.suffix().strip())
         self.canvas.update()
+        self.h_ruler.update()
+        self.v_ruler.update()
 
     def _on_setting_edited(self, key, value):
         if self.updating:

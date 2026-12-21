@@ -45,6 +45,11 @@ cut order, and send plotter output straight to a serial cutter.
 - **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
   Rename, Lock/Unlock, Delete. Hidden and locked layers are excluded from the
   cut path.
+- **Rulers and actual size** — horizontal and vertical rulers stay fixed on
+  the top and left edges of the canvas at every zoom level and pan position,
+  with tick spacing that adapts to the zoom and the selected units. The
+  current selection's actual bounding-box size is shown in the Shape panel,
+  in the status bar (including multi-selections) and as a badge on the canvas.
 - **Document** — media size with an application-wide **Millimetres / Inches**
   switch, toggleable cutting grid, unlimited undo/redo (80 steps), snap-free
   precision transforms through the X/Y/W/H fields, full keyboard nudging. The
@@ -131,7 +136,8 @@ python3 -m venv .venv
    left rail (or press `R`, `E`, `L`, `P`, `T`) and draw on the page.
 2. Switch to **Select** (`V`) to move/scale/rotate, or **Nodes** (`A`) to
    edit anchors and Bezier handles. In the Shape panel set fill, stroke,
-   width, position and size.
+   width, position and size; the selection's actual W × H size is shown there
+   and on the canvas, and the top/left rulers remain visible while zooming.
 3. Select several shapes and use **Weld / Subtract / Intersect / Outline /
    Simplify** in *Arrange & Modify*.
 4. Add lettering with **Text**: click on the page, type, then choose font,

@@ -195,6 +195,67 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.win.doc["shapes"][0]["type"], "text")
         self.assertEqual(self.win.doc["shapes"][0]["text"], "CUT")
 
+    def test_selection_actual_size_readout(self):
+        sh = self.make_rect(50, 50, 150, 100)
+        bb = self.bbox(sh)
+        expected = (f"Actual size: {self.win.units.label(bb[2] - bb[0], 1)} × "
+                    f"{self.win.units.label(bb[3] - bb[1], 1)}")
+        self.assertEqual(self.win.sel_size_lbl.text(), expected)
+        self.assertIn("Actual size", self.win.sel_size_lbl.text())
+        self.assertIn(self.win.units.label(bb[2] - bb[0], 1), self.win.sel_label.text())
+        self.assertIn(self.win.units.label(bb[3] - bb[1], 1), self.win.sel_label.text())
+
+        sh2 = self.make_rect(200, 150, 260, 220)
+        self.win.set_selection([sh["id"], sh2["id"]])
+        app.processEvents()
+        boxes = [self.bbox(sh), self.bbox(sh2)]
+        bw = max(b[2] for b in boxes) - min(b[0] for b in boxes)
+        bh = max(b[3] for b in boxes) - min(b[1] for b in boxes)
+        self.assertIn("2 shapes", self.win.sel_label.text())
+        self.assertIn(self.win.units.label(bw, 1), self.win.sel_label.text())
+        self.assertIn(self.win.units.label(bh, 1), self.win.sel_label.text())
+        self.assertEqual(
+            self.win.sel_size_lbl.text(),
+            f"Actual size: {self.win.units.label(bw, 1)} × {self.win.units.label(bh, 1)}")
+
+        idx = self.win.unit_combo.findData("imperial")
+        self.win.unit_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.assertIn(" in", self.win.sel_size_lbl.text())
+        self.assertIn(" in", self.win.sel_label.text())
+
+    def test_rulers_stay_visible_and_adapt_to_zoom_and_units(self):
+        self.assertTrue(self.win.h_ruler.isVisible())
+        self.assertTrue(self.win.v_ruler.isVisible())
+        self.assertEqual(self.win.h_ruler.height(), 24)
+        self.assertEqual(self.win.v_ruler.width(), 24)
+        self.assertEqual(self.win.ruler_corner.text(), "mm")
+
+        step = self.win.h_ruler.major_step()
+        self.win.zoom_at(QPoint(self.c.width() // 2, self.c.height() // 2), 4.0)
+        app.processEvents()
+        self.assertTrue(self.win.h_ruler.isVisible())
+        self.assertLess(self.win.h_ruler.major_step(), step)
+
+        # Even extreme zoom levels keep both rulers visible and paintable.
+        for zoom in (0.005, 500.0):
+            self.win.zoom = zoom
+            self.win.canvas_view_changed()
+            app.processEvents()
+            self.assertTrue(self.win.h_ruler.isVisible())
+            self.assertTrue(self.win.v_ruler.isVisible())
+            img = self.win.h_ruler.grab().toImage()
+            self.assertFalse(img.isNull())
+            vimg = self.win.v_ruler.grab().toImage()
+            self.assertFalse(vimg.isNull())
+
+        idx = self.win.unit_combo.findData("imperial")
+        self.win.unit_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.assertEqual(self.win.ruler_corner.text(), "in")
+        self.assertTrue(self.win.h_ruler.isVisible())
+        self.assertTrue(self.win.v_ruler.isVisible())
+
     def test_text_formatting_controls_geometry_and_persist(self):
         self.win.set_tool("text")
         self.click(100, 100)
