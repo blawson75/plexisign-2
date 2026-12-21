@@ -54,10 +54,11 @@ cut order, and send plotter output straight to a serial cutter.
   switch, toggleable cutting grid, unlimited undo/redo (80 steps), snap-free
   precision transforms through the X/Y/W/H fields, full keyboard nudging. The
   unit switch converts all length controls (page size, shape position/size,
-  stroke width, text size and spacing, overcut and origin, plus the offset,
-  simplify and trace dialog distances) for display and editing while keeping
-  geometry and cutter settings stored in millimetres; speed and force are
-  never converted.
+  stroke width, text size and spacing, overcut and origin, the offset,
+  simplify and trace dialog distances, and the cutter preview's substrate,
+  job position, job size and copy spacing fields) for display and editing
+  while keeping geometry and cutter settings stored in millimetres; speed and
+  force are never converted.
 - **Trace Image (bitmap → vectors)** — load PNG, JPEG, BMP, GIF, WebP or TIFF
   artwork, adjust threshold / invert / smoothing / simplify / target width,
   and watch the live preview of the traced contours over the source image.
@@ -83,6 +84,19 @@ cut order, and send plotter output straight to a serial cutter.
 - **Preview** — overlay showing cut order (numbered markers), cut direction
   arrows, pen-up travel (dashed) and live statistics: contours, points, cut
   length, travel length and estimated time.
+- **Cutter preview / Production Manager** — open from *Cut / Output* to lay
+  out the actual cut job on a substrate before output. Choose a media preset
+  (design page, A4, A3, Letter, 12 × 12 in, 24 in roll) or enter a custom
+  media width/height, **Poll Size from Cutter** over the configured serial
+  port (HP-GL `OH;`), rotate in 90° steps (CW/CCW), mirror horizontally or
+  vertically, set scale or output job width/height, fit to media, centre or
+  align the job with the nine position presets, drag the job directly in the
+  preview, and add copies with X/Y spacing. The preview shows the substrate,
+  job bounding box, feed direction and an overflow warning when the job or
+  copies extend past the media; all length fields follow the selected
+  Metric/Imperial system. **Show Me (outline job)** sends a pen-up bounding
+  box to the cutter for alignment. Preview/job settings are saved in project
+  files, and Save cutter file / Send to cutter use the same transformed job.
 - **Save cutter file** — `.plt` / `.gcode` with a suggested filename.
 - **Direct serial send** — scan ports; choose baud rate, data bits, parity,
   stop bits and flow control (none / XON-XOFF / RTS-CTS / DSR-DTR); then send
@@ -151,7 +165,12 @@ python3 -m venv .venv
 6. In *Cut / Output* pick the cutter language, speed, force, overcut and
    origin. Switch on **Toolpath preview** to check order and travel, and tick
    **Separate passes by colour** for multi-colour jobs.
-7. Save the cutter file, or pick a serial port and press **Send to cutter**.
+7. Open **Cutter preview / Production Manager…** to choose the loaded vinyl
+   size (or **Poll Size from Cutter**), rotate/mirror/scale the job, position
+   it on the substrate, and add spaced copies. Check the job fits and use
+   **Show Me** for a pen-up outline if you want to align the media.
+8. Save the cutter file, or pick a serial port and press **Send to cutter**.
+   Both write the same transformed job shown in the cutter preview.
 
 ## Keyboard shortcuts
 
@@ -227,6 +246,22 @@ mapping has not been verified for this model.
   and adjust Origin X/Y or the profile if needed.
 - **Overcut** extends every closed contour past its start point by the given
   distance so the cut closes cleanly (0.3–1.0 mm is typical).
+- **Media size polling** sends the profile's `OH;` query (HP-GL hard-clip
+  limits) and parses the returned `Xlow,Ylow,Xhigh,Yhigh` coordinates using
+  the profile's plotter-unit size (0.025 mm). It is offered for the HP-GL
+  profiles and is not available for G-code. A cutter that does not support
+  `OH;`, or a serial timeout, leaves the current media size unchanged and
+  shows the error in the dialog. Size polling has not been hardware-verified
+  on the Lynx S-60; confirm the reported width/height against the loaded
+  material before cutting.
+- **Show Me** sends only pen-up (`PU`) moves around the job's bounding box;
+  it never sends a cutting command (`PD` / `G1`). It still moves the cutter
+  head, so keep hands clear and confirm the blade is raised before using it.
+- **Job layout transforms** (rotation, mirroring, scaling, positioning and
+  copies) are applied at output time in millimetres. The original document
+  geometry is unchanged, and projects without preview/job settings produce
+  the same cutter output as before. Rotation is limited to 90° increments;
+  copies are laid out left-to-right, wrapping to further rows when needed.
 - **Sort contours** picks the nearest uncut contour using pen-up travel;
   **Unify cut direction** keeps outer contours and holes cutting in opposite
   directions, which matters for vinyl that is weeded by hand.
@@ -271,15 +306,19 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 
 - `tests/test_core.py` — geometry, boolean operations, offsets, simplification,
   text outlining, model transforms, SVG/DXF/project formats, all cutter
-  profiles, toolpath stats, colour-pass grouping and output, bitmap tracing
-  (holes, scaling, invert, transparency, simplification, error cases), and
-  serial send through a real pseudo-terminal.
+  profiles, toolpath stats, colour-pass grouping and output, production job
+  transforms (substrate sizing, rotation, mirroring, scaling, positioning,
+  copies/spacing, Show Me), media-size response parsing and polling, bitmap
+  tracing (holes, scaling, invert, transparency, simplification, error cases),
+  and serial send through a real pseudo-terminal.
 - `tests/test_ui.py` — drives the actual Qt window offscreen with synthetic
   mouse and key events: drawing primitives, pen curves, selection, scaling,
   rotation, node editing, text placement/editing/fonts/curves, booleans,
   outline dialog, break apart, close/reverse/flip/align, layers, property
-  panel edits, preview, profiles, colour separation, SVG import, Trace Image
-  dialog and placement, project round-trip, zoom/pan and keyboard shortcuts.
+  panel edits, preview, profiles, colour separation, cutter preview dialog
+  (layout controls, dragging, fit/centre, Metric/Imperial fields, poll/Show
+  Me and applying settings to output/undo), SVG import, Trace Image dialog and
+  placement, project round-trip, zoom/pan and keyboard shortcuts.
 
 ## Project layout
 
@@ -290,14 +329,15 @@ plexisign/
   geometry.py            Shapely-backed booleans, offset, simplify, even-odd
   trace.py               bitmap loading, marching-squares auto-trace, simplify
   fonts.py               font discovery, HarfBuzz shaping, glyph outlining
-  cutters.py             cutter profiles, toolpath planner, HP-GL/RML/GP-GL/G-code
-  serial_send.py         port listing, pyserial send loop with flow control
+  cutters.py             cutter profiles, toolpath planner, production job layout, HP-GL/RML/GP-GL/G-code
+  serial_send.py         port listing, pyserial send loop with flow control, size polling
   formats.py             SVG import/export, DXF export, .plexisign projects
   app.py, __main__.py    QApplication entry points
   ui/
     theme.py             palette, stylesheet, painted vector icons
     canvas.py            custom canvas: drawing, selection, nodes, text, preview
     main_window.py       toolbars, panels, file actions, output, undo/redo
+    cutter_preview.py    Production Manager dialog: substrate, transforms, copies, polling, Show Me
     dialogs.py           offset, simplify & trace dialogs, serial SendWorker
     widgets.py           colour swatch button
 tests/                   backend and offscreen UI test suites
@@ -324,6 +364,11 @@ docs/screenshots/        rendered application screenshots
 - Colour separation orders passes inside one cutter file (pen changes for
   HP-GL, `M0` pauses for G-code); it does not split the job into one file per
   colour automatically.
+- The cutter preview supports 90° rotation increments, whole-job mirroring
+  and a rectangular copies grid; it does not do per-colour automatic nesting
+  or arbitrary-angle production rotation. Media-size polling relies on the
+  cutter answering HP-GL `OH;` with hard-clip coordinates and is unverified on
+  the Lynx S-60.
 - There is no on-canvas text typing overlay (text is typed in the Shape panel,
   which focuses automatically when you place text or double-click a text
   object).

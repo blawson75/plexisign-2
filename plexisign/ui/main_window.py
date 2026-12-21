@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColo
 from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, serial_send
 from . import theme
 from .canvas import CanvasWidget
+from .cutter_preview import CutterPreviewDialog
 from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog
 from .rulers import RULER_THICKNESS, RulerWidget
 from .theme import checked_icon, make_icon
@@ -684,6 +685,15 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.unify_chk)
         lay.addWidget(self.color_chk)
 
+        self.cutter_preview_btn = QPushButton(" Cutter preview / Production Manager…")
+        self.cutter_preview_btn.setIcon(make_icon("preview"))
+        self.cutter_preview_btn.setToolTip(
+            "Preview and lay out the job on the cutter substrate: media size, "
+            "poll size from cutter, rotate, mirror, scale, position and copies")
+        self.cutter_preview_btn.setCursor(Qt.PointingHandCursor)
+        self._no_focus(self.cutter_preview_btn)
+        lay.addWidget(self.cutter_preview_btn)
+
         self.preview_btn = QPushButton(" Toolpath preview")
         self.preview_btn.setCheckable(True)
         self.preview_btn.setIcon(make_icon("preview"))
@@ -841,6 +851,7 @@ class MainWindow(QMainWindow):
         self.sort_chk.toggled.connect(lambda c: self._on_setting_edited("sort", bool(c)))
         self.unify_chk.toggled.connect(lambda c: self._on_setting_edited("unify", bool(c)))
         self.color_chk.toggled.connect(lambda c: self._on_setting_edited("by_color", bool(c)))
+        self.cutter_preview_btn.clicked.connect(self.open_cutter_preview)
         self.preview_btn.toggled.connect(self.toggle_preview)
         self.save_cut_btn.clicked.connect(self.save_cutter_file)
         self.scan_btn.clicked.connect(lambda: self.refresh_ports())
@@ -2109,9 +2120,48 @@ class MainWindow(QMainWindow):
             return
         self._pending_port = text.strip()
 
+    def open_cutter_preview(self):
+        """Open the production-manager cutter preview and apply its settings."""
+        dlg = CutterPreviewDialog(self, self.doc)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        values = dlg.values()
+        old = self.doc["settings"]
+        changed = False
+        for key, value in values.items():
+            cur = old.get(key)
+            if isinstance(value, bool) or isinstance(cur, bool):
+                if bool(cur) != bool(value):
+                    changed = True
+                    break
+            elif isinstance(value, (int, float)) and isinstance(cur, (int, float)):
+                if abs(float(cur) - float(value)) > 1e-9:
+                    changed = True
+                    break
+            elif cur != value:
+                changed = True
+                break
+        if changed:
+            self.push_undo()
+            self.doc["settings"].update(values)
+            self._settings_changed()
+        preview = cutters.build_preview(self.doc["shapes"], self.doc["page"],
+                                        self.doc["settings"])
+        job = preview.get("job") or {}
+        media = preview.get("media") or {}
+        fit_txt = "fits" if preview.get("fits", True) else "extends beyond substrate"
+        self.show_status(
+            f"Cutter preview: {job.get('copies', 1)} × "
+            f"{self.units.label(job.get('w', 0.0), 1)} × {self.units.label(job.get('h', 0.0), 1)} "
+            f"job on {self.units.label(media.get('w', 0.0), 1)} × "
+            f"{self.units.label(media.get('h', 0.0), 1)} substrate — {fit_txt}.")
+        self.canvas.update()
+        return True
+
     def _build_cutter_output(self):
         settings = self.doc["settings"]
-        tp = cutters.build_toolpath(self.doc["shapes"], self.doc["page"], settings)
+        preview = cutters.build_preview(self.doc["shapes"], self.doc["page"], settings)
+        tp = preview["toolpath"]
         if tp["stats"]["contours"] == 0:
             return None, None
         out = cutters.generate_output(tp, self.doc["page"], settings)

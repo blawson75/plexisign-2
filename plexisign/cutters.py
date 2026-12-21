@@ -25,6 +25,7 @@ PROFILES = {
         "speed_range": (1, 60),
         "force_range": (1, 8),
         "speed_hint": "cm/s",
+        "size_query": "OH;",
         "note": "Classic HP-GL/2 pen commands (PU/PD), 40 units per mm.",
     },
     "lynx_s60": {
@@ -39,6 +40,7 @@ PROFILES = {
         "speed_range": (1, 60),
         "force_range": (1, 8),
         "speed_hint": "cm/s",
+        "size_query": "OH;",
         "serial_defaults": {
             "baud": 9600,
             "data_bits": 8,
@@ -62,6 +64,7 @@ PROFILES = {
         "speed_range": (1, 60),
         "force_range": (1, 8),
         "speed_hint": "cm/s",
+        "size_query": "OH;",
         "note": "RML-1 style HP-GL subset; set the blade force on the cutter too.",
     },
     "graphtec": {
@@ -76,6 +79,7 @@ PROFILES = {
         "speed_range": (1, 60),
         "force_range": (1, 38),
         "speed_hint": "cm/s",
+        "size_query": "OH;",
         "note": "GP-GL commands in 0.025 mm units. Force range 1-38.",
     },
     "summa": {
@@ -90,6 +94,7 @@ PROFILES = {
         "speed_range": (1, 60),
         "force_range": (1, 8),
         "speed_hint": "cm/s",
+        "size_query": "OH;",
         "note": "Standard HP-GL command set used by Summa cutters.",
     },
     "gcode": {
@@ -101,13 +106,23 @@ PROFILES = {
         "speed_range": (60, 30000),
         "force_range": (0, 10),
         "speed_hint": "mm/min",
+        "size_query": None,
         "note": "Metric G21/G90 G-code. Z-0.5 is down, Z3 is up. Speed is feed rate.",
     },
 }
 
-DEFAULT_SETTINGS = {"profile": "hpgl", "speed": 25.0, "force": 4, "overcut": 0.0,
-                    "sort": True, "unify": True, "origin_x": 0.0, "origin_y": 0.0,
-                    "by_color": False}
+DEFAULT_SETTINGS = {
+    "profile": "hpgl", "speed": 25.0, "force": 4, "overcut": 0.0,
+    "sort": True, "unify": True, "origin_x": 0.0, "origin_y": 0.0,
+    "by_color": False,
+    # Production / substrate preview settings.  None means "inherit the
+    # design page" (or the artwork's bounding-box origin) for compatibility
+    # with projects created before the cutter preview existed.
+    "media_w": None, "media_h": None,
+    "job_rotate": 0, "job_mirror_h": False, "job_mirror_v": False,
+    "job_scale": 1.0, "job_x": None, "job_y": None,
+    "copies": 1, "copy_spacing_x": 0.0, "copy_spacing_y": 0.0,
+}
 
 
 class CutterError(Exception):
@@ -320,6 +335,326 @@ def build_toolpath(shapes, page, settings=None, tol=0.05):
     }
 
 
+def _finite_float(value, default=None):
+    if value is None:
+        return default
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+    return result if math.isfinite(result) else default
+
+
+def _normalize_rotation(angle):
+    """Clamp a rotation to the nearest 90-degree interval."""
+    value = _finite_float(angle, 0.0)
+    return int(round(value / 90.0)) * 90 % 360
+
+
+def _contours_bbox(contours):
+    minx = miny = float("inf")
+    maxx = maxy = float("-inf")
+    for contour in contours:
+        for x, y in contour.get("points", []):
+            if x < minx:
+                minx = x
+            if x > maxx:
+                maxx = x
+            if y < miny:
+                miny = y
+            if y > maxy:
+                maxy = y
+    if minx == float("inf"):
+        return None
+    return minx, miny, maxx, maxy
+
+
+def _map_job_point(x, y, cx, cy, scale, mirror_h, mirror_v, rotate):
+    dx = (float(x) - cx) * scale
+    dy = (float(y) - cy) * scale
+    if mirror_h:
+        dx = -dx
+    if mirror_v:
+        dy = -dy
+    if rotate == 90:
+        dx, dy = -dy, dx
+    elif rotate == 180:
+        dx, dy = -dx, -dy
+    elif rotate == 270:
+        dx, dy = dy, -dx
+    return cx + dx, cy + dy
+
+
+def apply_job_transform(toolpath, page, settings=None):
+    """Return a copy of ``toolpath`` laid out on the production substrate.
+
+    Job rotation, mirroring, scaling, substrate positioning and copies are
+    applied in document-space millimetres (y down).  The returned toolpath's
+    coordinates are in substrate millimetres and its ``page`` is the
+    substrate size, ready for :func:`generate_output` to flip into cutter
+    coordinates.  With default settings the input geometry is unchanged.
+    """
+    settings = {**DEFAULT_SETTINGS, **(settings or {})}
+    if toolpath.get("_job_applied"):
+        return toolpath
+
+    source_page = page or toolpath.get("page") or {"w": 600.0, "h": 600.0}
+    src_w = float(source_page.get("w", 600.0) or 600.0)
+    src_h = float(source_page.get("h", 600.0) or 600.0)
+
+    media_w = _finite_float(settings.get("media_w"))
+    media_h = _finite_float(settings.get("media_h"))
+    media_w = src_w if media_w is None or media_w <= 0 else media_w
+    media_h = src_h if media_h is None or media_h <= 0 else media_h
+
+    rotate = _normalize_rotation(settings.get("job_rotate", 0))
+    mirror_h = bool(settings.get("job_mirror_h", False))
+    mirror_v = bool(settings.get("job_mirror_v", False))
+    scale = _finite_float(settings.get("job_scale", 1.0), 1.0)
+    if scale <= 0:
+        scale = 1.0
+
+    raw_contours = list(toolpath.get("contours", []))
+    raw_bbox = _contours_bbox(raw_contours)
+
+    if raw_bbox is None:
+        stats = dict(toolpath.get("stats") or {})
+        stats.setdefault("contours", 0)
+        stats.setdefault("points", 0)
+        stats.setdefault("cut_length_mm", 0.0)
+        stats.setdefault("travel_length_mm", 0.0)
+        stats.setdefault("estimated_seconds", 0.0)
+        stats.setdefault("passes", 1)
+        stats.setdefault("colors", [])
+        result = dict(toolpath)
+        result.update({
+            "contours": [],
+            "travels": [],
+            "page": {"w": media_w, "h": media_h},
+            "media": {"w": media_w, "h": media_h},
+            "source_page": {"w": src_w, "h": src_h},
+            "stats": stats,
+            "job": {"x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0,
+                    "bbox": None, "all_bbox": None,
+                    "rotate": rotate, "mirror_h": mirror_h,
+                    "mirror_v": mirror_v, "scale": scale,
+                    "copies": 1},
+            "fits": True,
+            "overflow": False,
+            "_job_applied": True,
+        })
+        return result
+
+    cx = (raw_bbox[0] + raw_bbox[2]) / 2.0
+    cy = (raw_bbox[1] + raw_bbox[3]) / 2.0
+
+    transformed = []
+    for contour in raw_contours:
+        pts = [_map_job_point(x, y, cx, cy, scale, mirror_h, mirror_v, rotate)
+               for x, y in contour.get("points", [])]
+        item = dict(contour)
+        item["points"] = [[float(x), float(y)] for x, y in pts]
+        transformed.append(item)
+
+    moved_bbox = _contours_bbox(transformed)
+    job_x = _finite_float(settings.get("job_x"))
+    job_y = _finite_float(settings.get("job_y"))
+    anchor_x = float(raw_bbox[0]) if job_x is None else job_x
+    anchor_y = float(raw_bbox[1]) if job_y is None else job_y
+    shift_x = anchor_x - moved_bbox[0]
+    shift_y = anchor_y - moved_bbox[1]
+    for contour in transformed:
+        contour["points"] = [[x + shift_x, y + shift_y] for x, y in contour["points"]]
+
+    placed_bbox = _contours_bbox(transformed)
+    job_w = placed_bbox[2] - placed_bbox[0]
+    job_h = placed_bbox[3] - placed_bbox[1]
+
+    try:
+        copies = max(1, int(settings.get("copies", 1) or 1))
+    except (TypeError, ValueError):
+        copies = 1
+    try:
+        spacing_x = max(0.0, float(settings.get("copy_spacing_x", 0.0) or 0.0))
+    except (TypeError, ValueError):
+        spacing_x = 0.0
+    try:
+        spacing_y = max(0.0, float(settings.get("copy_spacing_y", 0.0) or 0.0))
+    except (TypeError, ValueError):
+        spacing_y = 0.0
+
+    offsets = [(0.0, 0.0)]
+    if copies > 1:
+        step_x = job_w + spacing_x
+        step_y = job_h + spacing_y
+        cols = 1
+        if job_w > 1e-9 and step_x > 1e-9:
+            available = media_w - anchor_x
+            if available > 0:
+                cols = int(math.floor((available + spacing_x + 1e-9) / step_x))
+            cols = max(1, min(copies, cols))
+        for index in range(1, copies):
+            col = index % cols
+            row = index // cols
+            offsets.append((col * step_x, row * step_y))
+
+    final_contours = []
+    order = 0
+    for copy_index, (ox, oy) in enumerate(offsets):
+        for contour in transformed:
+            order += 1
+            pts = [[x + ox, y + oy] for x, y in contour["points"]]
+            closed = bool(contour.get("closed"))
+            item = dict(contour)
+            item.update({
+                "order": order,
+                "points": pts,
+                "closed": closed,
+                "length": arc_length(pts, closed),
+                "copy": copy_index + 1,
+            })
+            final_contours.append(item)
+
+    travels = []
+    cur = [0.0, 0.0]
+    for contour in final_contours:
+        pts = contour["points"]
+        if not pts:
+            continue
+        travel = math.dist(cur, pts[0])
+        travels.append({"from": list(cur), "to": list(pts[0]), "length": travel})
+        cur = list(pts[-1] if not contour["closed"] else pts[0])
+
+    cut_len = sum(c.get("length", 0.0) for c in final_contours)
+    travel_len = sum(t.get("length", 0.0) for t in travels)
+    point_count = sum(len(c.get("points", [])) for c in final_contours)
+    by_color = bool(settings.get("by_color", False))
+    passes = int((toolpath.get("stats") or {}).get("passes", 1) or 1)
+    colors = []
+    if by_color:
+        color_stats = {}
+        for contour in final_contours:
+            key = (int(contour.get("pass", 1) or 1), contour.get("color") or "#000000")
+            st = color_stats.setdefault(key, {
+                "pass": key[0], "color": key[1], "contours": 0,
+                "cut_length_mm": 0.0,
+            })
+            st["contours"] += 1
+            st["cut_length_mm"] += contour.get("length", 0.0)
+        colors = [{"pass": st["pass"], "color": st["color"],
+                   "contours": st["contours"],
+                   "cut_length_mm": round(st["cut_length_mm"], 2)}
+                  for _, st in sorted(color_stats.items())]
+
+    all_bbox = _contours_bbox(final_contours)
+    overflow = False
+    if all_bbox is not None:
+        eps = 1e-6
+        overflow = (all_bbox[0] < -eps or all_bbox[1] < -eps
+                    or all_bbox[2] > media_w + eps or all_bbox[3] > media_h + eps)
+
+    stats = dict(toolpath.get("stats") or {})
+    stats.update({
+        "contours": len(final_contours),
+        "points": point_count,
+        "cut_length_mm": round(cut_len, 2),
+        "travel_length_mm": round(travel_len, 2),
+        "estimated_seconds": round(cut_len / 80.0 + travel_len / 200.0
+                                   + 0.2 * len(final_contours), 1),
+        "passes": passes,
+        "colors": colors,
+    })
+
+    result = dict(toolpath)
+    result.update({
+        "contours": final_contours,
+        "travels": travels,
+        "page": {"w": media_w, "h": media_h},
+        "media": {"w": media_w, "h": media_h},
+        "source_page": {"w": src_w, "h": src_h},
+        "stats": stats,
+        "job": {
+            "x": anchor_x,
+            "y": anchor_y,
+            "w": job_w,
+            "h": job_h,
+            "bbox": [anchor_x, anchor_y, anchor_x + job_w, anchor_y + job_h],
+            "all_bbox": list(all_bbox) if all_bbox is not None else None,
+            "rotate": rotate,
+            "mirror_h": mirror_h,
+            "mirror_v": mirror_v,
+            "scale": scale,
+            "copies": copies,
+            "spacing_x": spacing_x,
+            "spacing_y": spacing_y,
+        },
+        "fits": not overflow,
+        "overflow": overflow,
+        "_job_applied": True,
+    })
+    return result
+
+
+def build_preview(shapes, page, settings=None):
+    """Build the production preview: substrate, transformed toolpath and stats."""
+    settings = {**DEFAULT_SETTINGS, **(settings or {})}
+    raw = build_toolpath(shapes, page, settings)
+    toolpath = apply_job_transform(raw, page, settings)
+    return {
+        "toolpath": toolpath,
+        "media": dict(toolpath.get("media") or {"w": float(page.get("w", 600.0)),
+                                                "h": float(page.get("h", 600.0))}),
+        "job": dict(toolpath.get("job") or {}),
+        "page": dict(toolpath.get("page") or page),
+        "stats": toolpath.get("stats") or {},
+        "fits": bool(toolpath.get("fits", True)),
+        "overflow": bool(toolpath.get("overflow", False)),
+    }
+
+
+# Friendly alias used by callers that prefer the fuller name.
+build_cutter_preview = build_preview
+
+
+def build_show_me_output(preview_or_toolpath, page, settings=None):
+    """Build a pen-up outline of the job's bounding box for cutter alignment."""
+    settings = {**DEFAULT_SETTINGS, **(settings or {})}
+    source = preview_or_toolpath
+    if isinstance(source, dict) and "toolpath" in source:
+        source = source["toolpath"]
+    if not isinstance(source, dict):
+        return None
+    if not source.get("_job_applied"):
+        source = apply_job_transform(source, page, settings)
+    bbox = (source.get("job") or {}).get("all_bbox")
+    if not bbox:
+        return None
+    x0, y0, x1, y1 = [float(v) for v in bbox]
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    prof = get_profile(settings.get("profile", "hpgl"))
+    job_page = source.get("page") or page
+    if prof["kind"] == "gcode":
+        page_h = float(job_page.get("h", 600.0))
+        ox = float(settings.get("origin_x", 0.0))
+        oy = float(settings.get("origin_y", 0.0))
+
+        def xy(x, y):
+            return f"X{x + ox:.3f} Y{page_h - y + oy:.3f}"
+
+        lines = ["G21 ; millimetres", "G90 ; absolute positioning",
+                 "G0 Z3.000 ; pen up"]
+        for x, y in corners:
+            lines.append("G0 " + xy(x, y))
+        lines.append("M2")
+        return "\n".join(lines) + "\n"
+    page_h = float(job_page.get("h", 600.0))
+    lines = ["IN;", "SP1;"]
+    for x, y in corners:
+        lines.append(f"PU{_hpgl_coord(x, y, page_h, settings, prof)};")
+    lines.append("SP0;")
+    return "\n".join(lines) + "\n"
+
+
 def extend_overcut(points, closed, overcut):
     """Extend the end of a closed contour past its start point."""
     if not closed or overcut <= 0 or len(points) < 2:
@@ -369,6 +704,9 @@ def _hpgl_coord(x, y, page_h, settings, prof):
 def generate_hpgl(toolpath, page, settings=None, profile="hpgl"):
     prof = get_profile(profile)
     settings = {**DEFAULT_SETTINGS, **(settings or {})}
+    if not toolpath.get("_job_applied"):
+        toolpath = apply_job_transform(toolpath, page, settings)
+        page = toolpath.get("page", page)
     page_h = float(page.get("h", 600.0))
     overcut = float(settings.get("overcut", 0.0))
     lines = []
@@ -396,6 +734,9 @@ def generate_hpgl(toolpath, page, settings=None, profile="hpgl"):
 
 def generate_gcode(toolpath, page, settings=None, profile="gcode"):
     settings = {**DEFAULT_SETTINGS, **(settings or {})}
+    if not toolpath.get("_job_applied"):
+        toolpath = apply_job_transform(toolpath, page, settings)
+        page = toolpath.get("page", page)
     page_h = float(page.get("h", 600.0))
     overcut = float(settings.get("overcut", 0.0))
     ox = float(settings.get("origin_x", 0.0))

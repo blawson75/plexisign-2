@@ -498,9 +498,10 @@ The remaining uncertainties can be resolved without proprietary-driver analysis:
 4. **Terminator test:** use semicolon-complete instructions first. Test CR/LF only if the baseline fails; do not conflate newline padding with semicolon command termination.
 5. **Scale measurement:** draw a nominal 10 mm or 20 mm square using an explicitly recorded candidate scale; measure actual travel and calculate the device's observed units/mm.
 6. **Coordinate mode:** test a small positive-coordinate `PA` job and an equivalent `PR` job from a known origin. Record direction, origin, and post-job head position.
-7. **Job ending:** observe whether the final movement runs after the last semicolon and idle/close. Separately test any reset suffix because `IN;` may change state.
-8. **Buffer stress:** only after tiny jobs pass, increase stream size while logging chunk sizes and timing. If failure occurs, test conservative pacing before enabling RTS/CTS.
-9. **Capture evidence:** retain the exact bytes sent, serial settings, cable/adapter identity, firmware identification if available, dimensions, and outcome. A successful controlled capture can upgrade candidate values to locally verified behavior.
+7. **Media-size polling:** send `OH;` with the pen/blade raised and compare the response and any reported limits with the loaded media. PlexiSign treats the response as `Xlow,Ylow,Xhigh,Yhigh` in 0.025 mm plotter units and leaves the current size untouched if the cutter does not reply or the reply cannot be parsed. Until verified on the exact unit, check any polled width/height before cutting.
+8. **Job ending:** observe whether the final movement runs after the last semicolon and idle/close. Separately test any reset suffix because `IN;` may change state.
+9. **Buffer stress:** only after tiny jobs pass, increase stream size while logging chunk sizes and timing. If failure occurs, test conservative pacing before enabling RTS/CTS.
+10. **Capture evidence:** retain the exact bytes sent, serial settings, cable/adapter identity, firmware identification if available, dimensions, and outcome. A successful controlled capture can upgrade candidate values to locally verified behavior.
 
 A useful first test should contain only initialization (if enabled), pen-up positioning, a very small square, pen-up, and no speculative device-control escape sequences.
 
@@ -521,6 +522,7 @@ A useful first test should contain only initialization (if enabled), pen-up posi
 - No separate job prefix or suffix.
 - A specific `PA` or `PR` generation strategy.
 - A 40-units/mm coordinate scale.
+- HP-GL `OH;` media-size polling interpreted as hard-clip limits in plotter units.
 
 ### Not supported by current evidence
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 
 try:
@@ -47,21 +48,13 @@ def _flow_kwargs(flow):
     }
 
 
-def send_bytes(port, data, baud=9600, flow="none", data_bits=8,
-               parity="none", stop_bits=1, chunk_size=256,
-               chunk_delay=0.005, progress=None, timeout=2.0):
-    """Write ``data`` to a serial port in small chunks.
-
-    ``progress(sent, total)`` is called after each chunk.  Returns the number
-    of bytes written.  Raises SerialSendError on failure.
-    """
+def _open_serial(port, baud=9600, flow="none", data_bits=8,
+                 parity="none", stop_bits=1, timeout=2.0):
+    """Open and configure a serial port using PlexiSign's framing options."""
     if serial is None:
         raise SerialSendError("pyserial is not installed")
     if not port:
         raise SerialSendError("no serial port selected")
-    if isinstance(data, str):
-        data = data.encode("ascii", errors="replace")
-    total = len(data)
     try:
         ser = serial.Serial()
         ser.port = port
@@ -86,8 +79,28 @@ def send_bytes(port, data, baud=9600, flow="none", data_bits=8,
         ser.rtscts = fk["rtscts"]
         ser.dsrdtr = fk["dsrdtr"]
         ser.open()
+        return ser
     except Exception as exc:
         raise SerialSendError(f"could not open {port}: {exc}") from exc
+
+
+def send_bytes(port, data, baud=9600, flow="none", data_bits=8,
+               parity="none", stop_bits=1, chunk_size=256,
+               chunk_delay=0.005, progress=None, timeout=2.0):
+    """Write ``data`` to a serial port in small chunks.
+
+    ``progress(sent, total)`` is called after each chunk.  Returns the number
+    of bytes written.  Raises SerialSendError on failure.
+    """
+    if serial is None:
+        raise SerialSendError("pyserial is not installed")
+    if not port:
+        raise SerialSendError("no serial port selected")
+    if isinstance(data, str):
+        data = data.encode("ascii", errors="replace")
+    total = len(data)
+    ser = _open_serial(port, baud=baud, flow=flow, data_bits=data_bits,
+                       parity=parity, stop_bits=stop_bits, timeout=timeout)
     sent = 0
     try:
         step = max(1, int(chunk_size))
@@ -113,3 +126,85 @@ def send_bytes(port, data, baud=9600, flow="none", data_bits=8,
         except Exception:
             pass
     return sent
+
+
+def parse_size_response(response, unit_mm=0.025):
+    """Parse an HP-GL ``OH`` hard-clip-limit response into ``(width, height)`` mm.
+
+    Standard HP-GL returns ``Xlow,Ylow,Xhigh,Yhigh`` in plotter units.  Some
+    devices return a leading echo or just ``width,height``; both are handled.
+    """
+    if response is None:
+        raise SerialSendError("cutter returned no size data")
+    if isinstance(response, (bytes, bytearray)):
+        text = bytes(response).decode("ascii", errors="replace")
+    else:
+        text = str(response)
+    numbers = re.findall(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)", text)
+    values = [float(v) for v in numbers]
+    if len(values) >= 4:
+        x0, y0, x1, y1 = values[-4:]
+        width = abs(x1 - x0) * float(unit_mm)
+        height = abs(y1 - y0) * float(unit_mm)
+    elif len(values) >= 2:
+        width = abs(values[-2]) * float(unit_mm)
+        height = abs(values[-1]) * float(unit_mm)
+    else:
+        raise SerialSendError(f"could not parse cutter size response: {text.strip()!r}")
+    if width <= 0 or height <= 0:
+        raise SerialSendError(f"cutter reported an invalid media size: {width:g} x {height:g} mm")
+    return width, height
+
+
+def query_cutter_size(port, baud=9600, flow="none", data_bits=8,
+                      parity="none", stop_bits=1, command="OH;",
+                      unit_mm=0.025, timeout=2.0, read_timeout=0.35):
+    """Ask a cutter for its loaded media/substrate size.
+
+    Sends ``command`` (HP-GL ``OH;`` by default), reads the response and
+    returns ``(width_mm, height_mm)``.  Raises :class:`SerialSendError` when
+    the port cannot be opened, the command is unsupported, or the response
+    cannot be parsed.
+    """
+    if serial is None:
+        raise SerialSendError("pyserial is not installed")
+    if not port:
+        raise SerialSendError("no serial port selected")
+    if not command:
+        raise SerialSendError("this cutter profile does not support size polling")
+    ser = _open_serial(port, baud=baud, flow=flow, data_bits=data_bits,
+                       parity=parity, stop_bits=stop_bits, timeout=read_timeout)
+    try:
+        ser.write(str(command).encode("ascii", errors="replace"))
+        try:
+            ser.flush()
+        except Exception:
+            pass
+        deadline = time.time() + max(0.1, float(timeout))
+        buf = bytearray()
+        while time.time() < deadline:
+            try:
+                chunk = ser.read(1)
+            except Exception as exc:
+                raise SerialSendError(f"serial read failed: {exc}") from exc
+            if not chunk:
+                if buf:
+                    break
+                continue
+            buf.extend(chunk)
+            if re.search(rb"[-+]?\d", buf):
+                raw = bytes(buf)
+                if raw.endswith((b";", b"\n", b"\r")):
+                    break
+        if not buf:
+            raise SerialSendError("cutter did not respond to the size query")
+        return parse_size_response(bytes(buf), unit_mm=unit_mm)
+    finally:
+        try:
+            ser.close()
+        except Exception:
+            pass
+
+
+# Convenient aliases for callers/UI code.
+query_media_size = query_cutter_size

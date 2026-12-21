@@ -977,5 +977,189 @@ class UITestCase(unittest.TestCase):
             os.close(slave)
 
 
+    def test_cutter_preview_dialog_layout_transforms_and_position(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        self.make_rect(50, 50, 150, 100)
+        shape = self.win.doc["shapes"][0]
+        sb = self.bbox(shape)
+        sw, sh = sb[2] - sb[0], sb[3] - sb[1]
+        dlg = CutterPreviewDialog(self.win, self.win.doc)
+        try:
+            data = dlg.preview()
+            self.assertEqual(data["media"], {"w": 600.0, "h": 600.0})
+            self.assertAlmostEqual(data["job"]["w"], sw, delta=0.05)
+            self.assertAlmostEqual(data["job"]["h"], sh, delta=0.05)
+            self.assertAlmostEqual(data["job"]["x"], sb[0], delta=0.05)
+            self.assertAlmostEqual(data["job"]["y"], sb[1], delta=0.05)
+            self.assertTrue(data["fits"])
+
+            dlg.rotate_cw_btn.click()
+            app.processEvents()
+            self.assertEqual(dlg.values()["job_rotate"], 90)
+            self.assertAlmostEqual(dlg.preview()["job"]["w"], sh, delta=0.05)
+            self.assertAlmostEqual(dlg.preview()["job"]["h"], sw, delta=0.05)
+            self.assertIn("90", dlg.rotation_label.text())
+
+            dlg.mirror_h_chk.setChecked(True)
+            dlg.mirror_v_chk.setChecked(True)
+            app.processEvents()
+            self.assertTrue(dlg.values()["job_mirror_h"])
+            self.assertTrue(dlg.values()["job_mirror_v"])
+
+            dlg.scale_spin.setValue(50.0)
+            app.processEvents()
+            self.assertAlmostEqual(dlg.values()["job_scale"], 0.5, places=3)
+            self.assertAlmostEqual(dlg.preview()["job"]["w"], sh * 0.5, delta=0.05)
+            # Editing a job dimension scales proportionally.
+            dlg.job_w_spin.setValue(50.0)
+            app.processEvents()
+            self.assertAlmostEqual(dlg.preview()["job"]["w"], 50.0, delta=0.05)
+            self.assertAlmostEqual(dlg.values()["job_scale"],
+                                   50.0 / sh, delta=0.01)
+
+            dlg.job_x_spin.setValue(20.0)
+            dlg.job_y_spin.setValue(30.0)
+            app.processEvents()
+            self.assertAlmostEqual(dlg.values()["job_x"], 20.0, places=2)
+            self.assertAlmostEqual(dlg.values()["job_y"], 30.0, places=2)
+            self.assertAlmostEqual(dlg.preview()["job"]["x"], 20.0, places=2)
+            self.assertAlmostEqual(dlg.preview()["job"]["y"], 30.0, places=2)
+
+            dlg.copies_spin.setValue(3)
+            dlg.spacing_x_spin.setValue(5.0)
+            app.processEvents()
+            self.assertEqual(dlg.preview()["stats"]["contours"], 3)
+            self.assertAlmostEqual(dlg.preview()["job"]["w"], 50.0, delta=0.05)
+            self.assertGreater(dlg.preview()["job"]["all_bbox"][2], 100.0)
+
+            dlg.fit_btn.click()
+            app.processEvents()
+            self.assertTrue(dlg.preview()["fits"])
+            dlg.center_media_btn.click()
+            app.processEvents()
+            self.assertTrue(dlg.preview()["fits"])
+            bb = dlg.preview()["job"]["all_bbox"]
+            self.assertAlmostEqual((bb[0] + bb[2]) / 2.0, 300.0, delta=0.5)
+            self.assertAlmostEqual((bb[1] + bb[3]) / 2.0, 300.0, delta=0.5)
+
+            # Dragging in the preview updates the offset controls.
+            dlg.preview_widget.jobMoved.emit(12.0, 34.0)
+            app.processEvents()
+            self.assertAlmostEqual(dlg.values()["job_x"], 12.0, places=2)
+            self.assertAlmostEqual(dlg.values()["job_y"], 34.0, places=2)
+
+            # Media presets and manual media edits update the preview substrate.
+            idx = dlg.media_preset.findText("A4 portrait (210 × 297 mm)")
+            self.assertGreaterEqual(idx, 0)
+            dlg.media_preset.setCurrentIndex(idx)
+            app.processEvents()
+            self.assertAlmostEqual(dlg.values()["media_w"], 210.0, places=2)
+            self.assertAlmostEqual(dlg.values()["media_h"], 297.0, places=2)
+            dlg.media_w_spin.setValue(400.0)
+            dlg.media_h_spin.setValue(350.0)
+            app.processEvents()
+            self.assertEqual(dlg.values()["media_w"], 400.0)
+            self.assertEqual(dlg.values()["media_h"], 350.0)
+            self.assertEqual(dlg.media_preset.currentIndex(), 0)
+        finally:
+            dlg.deleteLater()
+            app.processEvents()
+
+    def test_cutter_preview_units_poll_show_me_and_failure(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        from plexisign import serial_send
+        self.make_rect(50, 50, 150, 100)
+        sb = self.bbox(self.win.doc["shapes"][0])
+        idx = self.win.unit_combo.findData("imperial")
+        self.win.unit_combo.setCurrentIndex(idx)
+        app.processEvents()
+        dlg = CutterPreviewDialog(self.win, self.win.doc)
+        try:
+            for spin in (dlg.media_w_spin, dlg.media_h_spin, dlg.job_x_spin,
+                         dlg.job_y_spin, dlg.job_w_spin, dlg.job_h_spin,
+                         dlg.spacing_x_spin, dlg.spacing_y_spin):
+                self.assertEqual(spin.suffix(), " in")
+            self.assertAlmostEqual(dlg.media_w_spin.value(), 600.0 / 25.4, places=2)
+            self.assertAlmostEqual(dlg.values()["job_x"], sb[0], delta=0.1)
+            self.assertAlmostEqual(dlg.job_x_spin.value(), sb[0] / 25.4, places=2)
+            self.assertEqual(dlg.scale_spin.suffix(), " %")
+
+            dlg.media_w_spin.setValue(10.0)
+            dlg.media_h_spin.setValue(20.0)
+            dlg.job_x_spin.setValue(1.0)
+            dlg.job_y_spin.setValue(0.5)
+            dlg.spacing_x_spin.setValue(0.25)
+            dlg.spacing_y_spin.setValue(0.5)
+            app.processEvents()
+            values = dlg.values()
+            self.assertAlmostEqual(values["media_w"], 254.0, places=2)
+            self.assertAlmostEqual(values["media_h"], 508.0, places=2)
+            self.assertAlmostEqual(values["job_x"], 25.4, places=2)
+            self.assertAlmostEqual(values["job_y"], 12.7, places=2)
+            self.assertAlmostEqual(values["copy_spacing_x"], 6.35, places=2)
+            self.assertAlmostEqual(values["copy_spacing_y"], 12.7, places=2)
+
+            with mock.patch.object(serial_send, "query_cutter_size",
+                                   return_value=(609.6, 1524.0)) as query:
+                self.assertTrue(dlg.poll_size(port="/dev/fake-cutter", silent=True))
+            query.assert_called_once()
+            self.assertAlmostEqual(dlg.media_w_spin.value(), 24.0, places=2)
+            self.assertAlmostEqual(dlg.media_h_spin.value(), 60.0, places=2)
+            self.assertAlmostEqual(dlg.preview()["media"]["w"], 609.6, places=1)
+            self.assertIn("Polled from cutter", dlg.poll_status.text())
+
+            with mock.patch.object(serial_send, "send_bytes", return_value=10) as send:
+                self.assertTrue(dlg.show_me(port="/dev/fake-cutter", silent=True))
+            send.assert_called_once()
+            sent = send.call_args.args[1]
+            self.assertIn("PU", sent)
+            self.assertNotIn("PD", sent)
+            self.assertIn("Sent pen-up job outline", dlg.action_status.text())
+
+            with mock.patch.object(serial_send, "query_cutter_size",
+                                   side_effect=serial_send.SerialSendError("no reply")):
+                self.assertFalse(dlg.poll_size(port="/dev/fake-cutter", silent=True))
+            self.assertIn("no reply", dlg.poll_status.text())
+            self.assertIn("Could not query", dlg.poll_status.text())
+        finally:
+            dlg.deleteLater()
+            app.processEvents()
+
+    def test_cutter_preview_settings_apply_to_window_output_and_undo(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        self.make_rect(50, 50, 150, 100)
+        new_values = {
+            "media_w": 400.0, "media_h": 300.0,
+            "job_rotate": 90, "job_mirror_h": True, "job_mirror_v": False,
+            "job_scale": 0.5, "job_x": 20.0, "job_y": 30.0,
+            "copies": 2, "copy_spacing_x": 5.0, "copy_spacing_y": 0.0,
+        }
+        undo_len = len(self.win.undo_stack)
+        with mock.patch.object(CutterPreviewDialog, "exec", return_value=QDialog.Accepted), \
+             mock.patch.object(CutterPreviewDialog, "values", return_value=new_values):
+            self.assertTrue(self.win.open_cutter_preview())
+        app.processEvents()
+        self.assertEqual(len(self.win.undo_stack), undo_len + 1)
+        for key, value in new_values.items():
+            self.assertEqual(self.win.doc["settings"][key], value)
+        self.assertIn("Cutter preview:", self.win.hint_label.text())
+        tp, out = self.win._build_cutter_output()
+        self.assertTrue(tp.get("_job_applied"))
+        self.assertEqual(tp["stats"]["contours"], 2)
+        self.assertEqual(tp["job"]["rotate"], 90)
+        self.assertEqual(tp["job"]["copies"], 2)
+        self.assertAlmostEqual(tp["job"]["w"], 25.0, delta=0.5)
+        self.assertAlmostEqual(tp["job"]["h"], 50.0, delta=0.5)
+        self.assertIn("PU", out)
+        self.assertIn("PD", out)
+        # The second copy is placed to the right of the first.
+        starts = [c["points"][0] for c in tp["contours"]]
+        self.assertGreater(starts[1][0], starts[0][0] + 20.0)
+        self.win.undo()
+        app.processEvents()
+        self.assertIsNone(self.win.doc["settings"].get("media_w"))
+        self.assertEqual(self.win.doc["settings"]["copies"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

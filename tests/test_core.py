@@ -163,6 +163,116 @@ class FontTests(unittest.TestCase):
         self.assertTrue(out.rstrip().endswith("SP0;"))
 
 
+class ProductionPreviewTests(unittest.TestCase):
+    def test_job_transform_rotate_mirror_scale_position_and_media(self):
+        doc = new_document(300, 200)
+        rect = rect_shape(50, 50, 100, 50)
+        doc["shapes"].append(rect)
+
+        base = cutters.build_preview(doc["shapes"], doc["page"], doc["settings"])
+        self.assertEqual(base["media"], {"w": 300.0, "h": 200.0})
+        self.assertAlmostEqual(base["job"]["x"], 50.0)
+        self.assertAlmostEqual(base["job"]["y"], 50.0)
+        self.assertAlmostEqual(base["job"]["w"], 100.0)
+        self.assertAlmostEqual(base["job"]["h"], 50.0)
+        self.assertTrue(base["fits"])
+        self.assertFalse(base["overflow"])
+
+        # 90-degree rotation swaps the job's width and height.
+        s90 = {**doc["settings"], "job_rotate": 90}
+        p90 = cutters.build_preview(doc["shapes"], doc["page"], s90)
+        self.assertEqual(p90["job"]["rotate"], 90)
+        self.assertAlmostEqual(p90["job"]["w"], 50.0)
+        self.assertAlmostEqual(p90["job"]["h"], 100.0)
+        self.assertAlmostEqual(p90["job"]["x"], 50.0)
+        self.assertAlmostEqual(p90["job"]["y"], 50.0)
+        bb = p90["job"]["all_bbox"]
+        self.assertAlmostEqual(bb[2] - bb[0], 50.0)
+        self.assertAlmostEqual(bb[3] - bb[1], 100.0)
+        out90 = cutters.generate_output(
+            cutters.build_toolpath(doc["shapes"], doc["page"], s90), doc["page"], s90)
+        # The 50x100 rotated job sits at x=50..100, y=50..150 on 300x200 media.
+        self.assertIn("PU4000,6000;", out90)
+        self.assertIn("PD4000,2000,2000,2000,2000,6000;", out90)
+
+        # Horizontal and vertical mirroring reflect the geometry.
+        line = make_shape(subpaths=model.line_subpaths(50, 50, 150, 80), name="Line")
+        p_mh = cutters.build_preview([line], doc["page"],
+                                     {**doc["settings"], "job_mirror_h": True})
+        pts_mh = p_mh["toolpath"]["contours"][0]["points"]
+        # Horizontal mirroring around the line's bbox centre swaps the endpoints.
+        self.assertEqual({tuple(round(v, 3) for v in p) for p in pts_mh},
+                         {(150.0, 50.0), (50.0, 80.0)})
+        self.assertTrue(all(p_mh["job"]["x"] == 50.0 for _ in [0]))
+        # A triangle is asymmetric, so mirroring changes the point positions.
+        tri = make_shape(subpaths=[model.subpath_from_points([(50, 50), (150, 50), (50, 100)], True)])
+        p_base = cutters.build_preview([tri], doc["page"], doc["settings"])
+        p_mir = cutters.build_preview([tri], doc["page"],
+                                      {**doc["settings"], "job_mirror_h": True})
+        base_pts = {tuple(round(v, 2) for v in p) for p in p_base["toolpath"]["contours"][0]["points"]}
+        mir_pts = {tuple(round(v, 2) for v in p) for p in p_mir["toolpath"]["contours"][0]["points"]}
+        self.assertNotEqual(base_pts, mir_pts)
+        p_mv = cutters.build_preview([tri], doc["page"],
+                                     {**doc["settings"], "job_mirror_v": True})
+        mv_pts = {tuple(round(v, 2) for v in p) for p in p_mv["toolpath"]["contours"][0]["points"]}
+        self.assertNotEqual(base_pts, mv_pts)
+
+        # Scaling keeps the top-left anchor and scales both dimensions.
+        sscale = {**doc["settings"], "job_scale": 0.5}
+        pscale = cutters.build_preview(doc["shapes"], doc["page"], sscale)
+        self.assertAlmostEqual(pscale["job"]["w"], 50.0)
+        self.assertAlmostEqual(pscale["job"]["h"], 25.0)
+        self.assertAlmostEqual(pscale["job"]["x"], 50.0)
+
+        # Substrate size and job offsets are reflected in preview and output.
+        smedia = {**doc["settings"], "media_w": 400, "media_h": 300,
+                  "job_x": 20, "job_y": 30}
+        pmedia = cutters.build_preview(doc["shapes"], doc["page"], smedia)
+        self.assertEqual(pmedia["media"], {"w": 400.0, "h": 300.0})
+        self.assertAlmostEqual(pmedia["job"]["x"], 20.0)
+        self.assertAlmostEqual(pmedia["job"]["y"], 30.0)
+        out = cutters.generate_output(
+            cutters.build_toolpath(doc["shapes"], doc["page"], smedia), doc["page"], smedia)
+        self.assertIn("PU800,10800;", out)  # (20, 30) on 400x300 substrate -> (800, 10800)
+        # The raw page dimensions are not used for the output Y flip.
+        self.assertNotIn("PU800,6800;", out)
+
+        # An oversized job reports overflow.
+        pover = cutters.build_preview(doc["shapes"], doc["page"],
+                                      {**doc["settings"], "media_w": 80, "media_h": 80})
+        self.assertFalse(pover["fits"])
+        self.assertTrue(pover["overflow"])
+
+    def test_job_copies_spacing_and_show_me_output(self):
+        doc = new_document(200, 200)
+        doc["shapes"].append(rect_shape(0, 0, 10, 10))
+        s = {**doc["settings"], "media_w": 200, "media_h": 200,
+             "copies": 3, "copy_spacing_x": 5, "copy_spacing_y": 5}
+        p = cutters.build_preview(doc["shapes"], doc["page"], s)
+        self.assertEqual(p["stats"]["contours"], 3)
+        self.assertAlmostEqual(p["stats"]["cut_length_mm"], 120.0, places=2)
+        self.assertEqual(p["job"]["copies"], 3)
+        bb = p["job"]["all_bbox"]
+        self.assertAlmostEqual(bb[0], 0.0)
+        self.assertAlmostEqual(bb[2], 40.0)  # 3 copies across (10 + 5 spacing)
+        self.assertAlmostEqual(bb[3], 10.0)
+        self.assertTrue(p["fits"])
+        out = cutters.generate_output(
+            cutters.build_toolpath(doc["shapes"], doc["page"], s), doc["page"], s)
+        self.assertEqual(sum(1 for line in out.splitlines()
+                             if line.startswith("PU") and "," in line), 3)
+
+        show = cutters.build_show_me_output(p, doc["page"], s)
+        self.assertIn("PU", show)
+        self.assertNotIn("PD", show)
+        self.assertEqual(sum(1 for line in show.splitlines() if line.startswith("PU")), 5)
+        gshow = cutters.build_show_me_output(
+            p, doc["page"], {**s, "profile": "gcode"})
+        self.assertIn("G0 Z3.000", gshow)
+        self.assertNotIn("G1", gshow)
+        self.assertEqual(gshow.count("G0 X"), 5)
+
+
 class CutterTests(unittest.TestCase):
     def test_toolpath_and_hpgl(self):
         doc = new_document(300, 200)
@@ -319,6 +429,25 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(loaded["page"], {"w": 123.0, "h": 456.0})
         self.assertEqual(len(loaded["shapes"]), 1)
         self.assertEqual(loaded["settings"]["force"], 7)
+
+    def test_project_roundtrip_preserves_production_settings(self):
+        import tempfile
+        doc = new_document(300, 200)
+        doc["shapes"].append(rect_shape(50, 50, 100, 50))
+        doc["settings"].update({
+            "media_w": 609.6, "media_h": 3048.0,
+            "job_rotate": 90, "job_mirror_h": True, "job_mirror_v": False,
+            "job_scale": 0.75, "job_x": 12.0, "job_y": 34.0,
+            "copies": 4, "copy_spacing_x": 5.0, "copy_spacing_y": 7.0,
+        })
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "production.plexisign")
+            formats.save_project(doc, p)
+            loaded = formats.load_project(p)
+        for key in ("media_w", "media_h", "job_rotate", "job_mirror_h",
+                    "job_mirror_v", "job_scale", "job_x", "job_y", "copies",
+                    "copy_spacing_x", "copy_spacing_y"):
+            self.assertEqual(loaded["settings"][key], doc["settings"][key])
 
     def test_text_formatting_defaults_and_backward_compatible_load(self):
         f = fonts.list_fonts()[0]["id"]
@@ -533,6 +662,66 @@ class TraceTests(unittest.TestCase):
 
 
 class SerialTests(unittest.TestCase):
+    def test_parse_size_response_and_query_cutter_size(self):
+        from plexisign import serial_send
+        w, h = serial_send.parse_size_response(b"0,0,24000,24000\r\n")
+        self.assertAlmostEqual(w, 600.0, places=3)
+        self.assertAlmostEqual(h, 600.0, places=3)
+        w, h = serial_send.parse_size_response("OH;-4000,-2000,20000,18000;")
+        self.assertAlmostEqual(w, 600.0, places=3)
+        self.assertAlmostEqual(h, 500.0, places=3)
+        w, h = serial_send.parse_size_response("24000,12000")
+        self.assertAlmostEqual(w, 600.0, places=3)
+        self.assertAlmostEqual(h, 300.0, places=3)
+        with self.assertRaises(serial_send.SerialSendError):
+            serial_send.parse_size_response("nonsense")
+
+        class FakeQueryPort:
+            def __init__(self):
+                self.written = bytearray()
+                self.response = b"OH;0,0,24000,12000\r\n"
+                self.closed = False
+
+            def open(self):
+                pass
+
+            def write(self, data):
+                self.written.extend(data)
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def read(self, n=1):
+                if not self.response:
+                    return b""
+                out, self.response = self.response[:n], self.response[n:]
+                return out
+
+            def close(self):
+                self.closed = True
+
+        port = FakeQueryPort()
+        fake_serial = SimpleNamespace(
+            Serial=lambda: port,
+            PARITY_NONE="N", PARITY_EVEN="E", PARITY_ODD="O",
+            PARITY_MARK="M", PARITY_SPACE="S",
+        )
+        with mock.patch.object(serial_send, "serial", fake_serial):
+            w, h = serial_send.query_cutter_size(
+                "/dev/fake-cutter", baud=19200, flow="rtscts",
+                data_bits=7, parity="even", stop_bits=2,
+                command="OH;", timeout=0.5, read_timeout=0.05)
+        self.assertAlmostEqual(w, 600.0, places=3)
+        self.assertAlmostEqual(h, 300.0, places=3)
+        self.assertEqual(bytes(port.written), b"OH;")
+        self.assertEqual(port.baudrate, 19200)
+        self.assertEqual(port.bytesize, 7)
+        self.assertEqual(port.parity, "E")
+        self.assertEqual(port.stopbits, 2.0)
+        self.assertTrue(port.rtscts)
+        self.assertTrue(port.closed)
+
     def test_explicit_framing_is_applied_to_pyserial(self):
         class FakePort:
             def __init__(self):
