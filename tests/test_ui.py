@@ -233,21 +233,6 @@ class UITestCase(unittest.TestCase):
         self.assertIn(" in", self.win.sel_size_lbl.text())
         self.assertIn(" in", self.win.sel_label.text())
 
-    def test_layers_list_grows_to_show_all_rows(self):
-        self.assertLessEqual(self.win.layers.height(), 60)
-        for i in range(18):
-            sh = model.make_shape(subpaths=model.rect_subpaths(20 + i, 20, 10, 10),
-                                  name=f"Shape {i + 1}")
-            self.win.doc["shapes"].append(sh)
-        self.win._sync_layers()
-        app.processEvents()
-        layers = self.win.layers
-        self.assertEqual(layers.count(), 18)
-        last = layers.visualItemRect(layers.item(layers.count() - 1))
-        self.assertLess(last.bottom(), layers.viewport().height())
-        self.assertGreater(layers.height(), layers.viewport().height())
-        self.assertEqual(self.win.sidebar_scroll.horizontalScrollBar().maximum(), 0)
-
     def test_arrange_modify_controls_use_icons_with_tooltips(self):
         expected = {
             "weld", "subtract", "intersect", "outline", "simplify",

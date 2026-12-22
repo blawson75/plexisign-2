@@ -22,15 +22,15 @@ TOOL_COLORS = ["#2563eb", "#dc2626", "#059669", "#d97706", "#7c3aed", "#0891b2",
 
 
 STYLESHEET = """
-* { font-family: "DejaVu Sans"; font-size: 11px; color: #0f172a; }
+* { font-family: "DejaVu Sans"; font-size: 12px; color: #0f172a; }
 QMainWindow { background: #e8ecf2; }
 QWidget#Root { background: #e8ecf2; }
 QFrame#TopBar { background: #ffffff; border-bottom: 1px solid #d5dde7; }
-QLabel#Brand { font-size: 18px; font-weight: 700; color: #0f172a; }
-QLabel#BrandSub { font-size: 10px; color: #64748b; }
-QLabel#SectionTitle { font-weight: 700; font-size: 10px; color: #475569; letter-spacing: 1px; }
-QLabel#Muted { color: #64748b; font-size: 10px; }
-QLabel#Stat { color: #334155; font-size: 10px; }
+QLabel#Brand { font-size: 20px; font-weight: 700; color: #0f172a; }
+QLabel#BrandSub { font-size: 11px; color: #64748b; }
+QLabel#SectionTitle { font-weight: 700; font-size: 11px; color: #475569; letter-spacing: 1px; }
+QLabel#Muted { color: #64748b; font-size: 11px; }
+QLabel#Stat { color: #334155; font-size: 11px; }
 QFrame#Card { background: #ffffff; border: 1px solid #d5dde7; border-radius: 8px; }
 QFrame#ToolRail { background: #ffffff; border-right: 1px solid #d5dde7; }
 QFrame#Separator { background: #e2e8f0; max-height: 1px; min-height: 1px; border: none; }
@@ -48,7 +48,7 @@ QPushButton:checked { background: #dbeafe; border-color: #60a5fa; color: #1d4ed8
 QPushButton#Accent { background: #2563eb; color: #ffffff; border: 1px solid #1d4ed8; font-weight: 600; }
 QPushButton#Accent:hover { background: #1d4ed8; }
 QPushButton#Accent:disabled { background: #93c5fd; border-color: #93c5fd; color: #eff6ff; }
-QPushButton#Tiny { padding: 3px 2px; font-size: 10px; }
+QPushButton#Tiny { padding: 3px 2px; font-size: 11px; }
 QPushButton#ColorSwatch { padding: 0px; border: 1px solid #94a3b8; border-radius: 4px; min-width: 44px; max-width: 44px; min-height: 22px; max-height: 22px; }
 QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background: #ffffff; border: 1px solid #cbd5e1; border-radius: 5px; padding: 3px 5px;
@@ -73,7 +73,7 @@ QScrollBar::handle:horizontal { background: #cbd5e1; border-radius: 4px; min-wid
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
 QStatusBar { background: #ffffff; border-top: 1px solid #d5dde7; color: #475569; }
 QStatusBar::item { border: none; }
-QStatusBar QLabel { color: #475569; font-size: 10px; }
+QStatusBar QLabel { color: #475569; font-size: 11px; }
 QToolTip { background: #0f172a; color: #f8fafc; border: none; padding: 4px 7px; border-radius: 4px; }
 QProgressBar { border: 1px solid #cbd5e1; border-radius: 5px; background: #f1f5f9; height: 14px; text-align: center; font-size: 10px; }
 QProgressBar::chunk { background: #2563eb; border-radius: 4px; }

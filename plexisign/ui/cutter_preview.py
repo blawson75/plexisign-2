@@ -203,7 +203,7 @@ class CutterPreviewWidget(QWidget):
         else:
             p.setPen(QColor("#64748b"))
             f = QFont("DejaVu Sans")
-            f.setPixelSize(11)
+            f.setPixelSize(12)
             p.setFont(f)
             p.drawText(media_rect.adjusted(12, 12, -12, -12),
                        Qt.AlignCenter | Qt.TextWordWrap,
@@ -215,7 +215,7 @@ class CutterPreviewWidget(QWidget):
             p.setPen(QPen(QColor("#dc2626"), 2.0))
             p.drawRect(media_rect)
             f = QFont("DejaVu Sans")
-            f.setPixelSize(10)
+            f.setPixelSize(11)
             f.setBold(True)
             p.setFont(f)
             p.setPen(QColor("#b91c1c"))
@@ -229,7 +229,7 @@ class CutterPreviewWidget(QWidget):
         else:
             media_label = f"{mw:.1f} × {mh:.1f} mm"
         f = QFont("DejaVu Sans")
-        f.setPixelSize(9)
+        f.setPixelSize(10)
         p.setFont(f)
         p.setPen(QColor("#475569"))
         p.drawText(QRectF(ox, oy + mh * scale + 6.0, mw * scale, 16.0),

@@ -636,7 +636,8 @@ class MainWindow(QMainWindow):
         card, lay = self._card("Layers")
         self.layers = QListWidget()
         self.layers.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.layers.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.layers.setMinimumHeight(140)
+        self.layers.setMaximumHeight(190)
         self.layers.setToolTip("Top of the list = front-most shape")
         lay.addWidget(self.layers)
         row = QHBoxLayout()
@@ -1135,19 +1136,6 @@ class MainWindow(QMainWindow):
         finally:
             self.updating = prev
 
-    def _fit_layers_height(self):
-        """Size the layers list to show every row; the sidebar scrolls instead."""
-        rows = self.layers.count()
-        row_h = self.layers.sizeHintForRow(0) if rows else -1
-        if row_h <= 0:
-            row_h = self.layers.fontMetrics().height() + 2
-        content = 0
-        for i in range(rows):
-            hint = self.layers.sizeHintForRow(i)
-            content += hint if hint > 0 else row_h
-        frame = 2 * self.layers.frameWidth() + 2
-        self.layers.setFixedHeight(max(56, content + frame))
-
     def _sync_layers(self):
         prev_guard = getattr(self, "_layers_guard", False)
         self._layers_guard = True
@@ -1170,7 +1158,6 @@ class MainWindow(QMainWindow):
         finally:
             self.layers.blockSignals(False)
             self._layers_guard = prev_guard
-        self._fit_layers_height()
 
     def _sync_document_panel(self):
         prev = self.updating

@@ -307,7 +307,7 @@ class CanvasWidget(QWidget):
             p.drawEllipse(s0, r, r)
             if show_numbers:
                 f = QFont("DejaVu Sans")
-                f.setPixelSize(8)
+                f.setPixelSize(9)
                 f.setBold(True)
                 p.setFont(f)
                 p.setPen(ink)
@@ -319,11 +319,11 @@ class CanvasWidget(QWidget):
         text = (f"{u.display(doc['page']['w']):.1f} × "
                 f"{u.display(doc['page']['h']):.1f} {u.suffix().strip()}")
         f = QFont("DejaVu Sans")
-        f.setPixelSize(10)
+        f.setPixelSize(11)
         p.setFont(f)
         fm = p.fontMetrics()
         w = fm.horizontalAdvance(text) + 14
-        r = QRectF(page_screen.left(), page_screen.top() - 23, w, 18)
+        r = QRectF(page_screen.left(), page_screen.top() - 24, w, 19)
         if r.top() < 2:
             r.moveTop(page_screen.top() + 6)
             r.moveLeft(page_screen.left() + 6)
@@ -340,7 +340,7 @@ class CanvasWidget(QWidget):
         u = self.mw.units
         text = f"{u.label(bb[2] - bb[0], 1)} × {u.label(bb[3] - bb[1], 1)}"
         f = QFont("DejaVu Sans")
-        f.setPixelSize(9)
+        f.setPixelSize(10)
         f.setBold(True)
         p.setFont(f)
         fm = p.fontMetrics()

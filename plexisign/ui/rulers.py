@@ -88,7 +88,7 @@ class RulerWidget(QWidget):
         label_color = QColor("#334155")
 
         font = QFont("DejaVu Sans")
-        font.setPixelSize(8)
+        font.setPixelSize(9)
         p.setFont(font)
         fm = p.fontMetrics()
 
