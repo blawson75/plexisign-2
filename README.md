@@ -44,8 +44,9 @@ cut order, and send plotter output straight to a serial cutter.
   Reverse cut direction, align 6 ways, Flip H/V, Rotate 90° CW/CCW, Bring to
   Front / Send to Back, Centre on page.
 - **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
-  Rename, Lock/Unlock, Delete. Hidden and locked layers are excluded from the
-  cut path.
+  Rename, Lock/Unlock, Delete. The list grows to show every row on the page
+  (the sidebar scrolls when needed) instead of hiding rows behind an inner
+  scrollbar. Hidden and locked layers are excluded from the cut path.
 - **Rulers and actual size** — horizontal and vertical rulers stay fixed on
   the top and left edges of the canvas at every zoom level and pan position,
   with tick spacing that adapts to the zoom and the selected units. The

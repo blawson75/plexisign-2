@@ -22,7 +22,7 @@ def main(argv=None):
     app.setOrganizationName(APP_NAME)
     app.setDesktopFileName("plexisign")
     app.setStyle("Fusion")
-    app.setFont(QFont("DejaVu Sans", 10))
+    app.setFont(QFont("DejaVu Sans", 9))
     app.setStyleSheet(theme.STYLESHEET)
 
     win = MainWindow()
