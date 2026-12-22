@@ -2361,8 +2361,12 @@ class MainWindow(QMainWindow):
     # ==================================================================
     # file actions
     # ==================================================================
+    def _has_unsaved_content(self):
+        """True only when the canvas has shapes and unsaved changes."""
+        return bool(self.doc.get("shapes")) and bool(self.dirty)
+
     def _maybe_save(self):
-        if not self.dirty:
+        if not self._has_unsaved_content():
             return True
         ret = QMessageBox.question(
             self, APP_NAME, "Save changes to the current design?",
@@ -2649,14 +2653,18 @@ class MainWindow(QMainWindow):
         self.update_btn.setEnabled(True)
 
     def _ask_restart_after_update(self, info):
-        """Ask whether to save and restart now or restart later."""
+        """Ask whether to save and restart now, discard, or restart later."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Information)
         box.setWindowTitle("Update installed")
         details = f"PlexiSign update {info.short_latest} has been downloaded and installed."
-        if self.dirty:
-            box.setText(details + "\n\nSave the current design before restarting?")
+        unsaved = self._has_unsaved_content()
+        if unsaved:
+            box.setText(
+                details + "\n\nThe current design has unsaved changes. Save it before "
+                "restarting, or restart without saving?")
             save_btn = box.addButton("Save && Restart", QMessageBox.AcceptRole)
+            discard_btn = box.addButton("Restart Without Saving", QMessageBox.DestructiveRole)
             later_btn = box.addButton("Restart Later", QMessageBox.RejectRole)
             box.setDefaultButton(save_btn)
             box.setEscapeButton(later_btn)
@@ -2670,8 +2678,12 @@ class MainWindow(QMainWindow):
         clicked = box.clickedButton()
         if clicked is later_btn or clicked is None:
             return "later"
-        if self.dirty:
-            return "save_restart" if clicked is save_btn else "later"
+        if unsaved:
+            if clicked is save_btn:
+                return "save_restart"
+            if clicked is discard_btn:
+                return "restart_without_saving"
+            return "later"
         return "restart" if clicked is restart_btn else "later"
 
     def _prompt_restart_after_update(self, info):
@@ -2682,7 +2694,7 @@ class MainWindow(QMainWindow):
                     "Update installed — save cancelled; restart later when ready.")
                 return
             self._restart_application()
-        elif action == "restart":
+        elif action in ("restart", "restart_without_saving"):
             self._restart_application()
 
     def _restart_application(self):
@@ -2711,6 +2723,9 @@ class MainWindow(QMainWindow):
         return True
 
     def closeEvent(self, event):
+        if self._restarting:
+            event.accept()
+            return
         if self.worker is not None and self.worker.isRunning():
             ret = QMessageBox.question(self, APP_NAME, "A cutter transfer is still in progress. Close anyway?",
                                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No)

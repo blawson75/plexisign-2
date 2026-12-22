@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRectF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -1372,6 +1372,37 @@ class UITestCase(unittest.TestCase):
             self.win._prompt_restart_after_update(info)
         save.assert_not_called()
         restart.assert_not_called()
+
+        # Restart Without Saving restarts without saving.
+        with mock.patch.object(self.win, "_ask_restart_after_update",
+                               return_value="restart_without_saving"), \
+             mock.patch.object(self.win, "save_project") as save, \
+             mock.patch.object(self.win, "_restart_application") as restart:
+            self.win._prompt_restart_after_update(info)
+        save.assert_not_called()
+        restart.assert_called_once_with()
+
+    def test_empty_canvas_is_not_prompted_for_save(self):
+        self.win.dirty = True
+        self.assertFalse(self.win._has_unsaved_content())
+        with mock.patch("plexisign.ui.main_window.QMessageBox.question") as question:
+            self.assertTrue(self.win._maybe_save())
+            question.assert_not_called()
+
+        # A non-empty dirty canvas prompts before exiting.
+        self.make_rect(50, 50, 150, 100)
+        self.assertTrue(self.win._has_unsaved_content())
+        with mock.patch("plexisign.ui.main_window.QMessageBox.question",
+                        return_value=QMessageBox.Discard) as question:
+            self.assertTrue(self.win._maybe_save())
+            question.assert_called_once()
+
+        # A saved/clean non-empty canvas exits without prompting.
+        self.win.dirty = False
+        self.assertFalse(self.win._has_unsaved_content())
+        with mock.patch("plexisign.ui.main_window.QMessageBox.question") as question:
+            self.assertTrue(self.win._maybe_save())
+            question.assert_not_called()
 
     def test_restart_application_launches_new_process_with_project(self):
         with tempfile.TemporaryDirectory() as td:

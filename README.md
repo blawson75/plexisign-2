@@ -118,10 +118,14 @@ cut order, and send plotter output straight to a serial cutter.
   fast-forward from `origin/master` (uncommitted changes are never
   overwritten); source-archive installs download and atomically install the
   latest GitHub tarball with rollback on failure. After an update is installed
-  the app asks you to **Save & Restart** (if the current design has unsaved
-  changes) or **Restart Later**; the **Updates** button changes to **Restart
-  to Update** until you restart. Set `PLEXISIGN_DISABLE_UPDATE_CHECK=1` to
-  skip the automatic startup check (manual checks still work).
+  the app asks you to **Save & Restart** (if the canvas has unsaved changes),
+  **Restart Without Saving**, or **Restart Later**; an empty canvas or an
+  already-saved design offers **Restart Now** / **Restart Later**. The
+  **Updates** button changes to **Restart to Update** until you restart. On
+  exit, PlexiSign only asks to save when the canvas has shapes and unsaved
+  changes; an empty canvas closes without a save prompt. Set
+  `PLEXISIGN_DISABLE_UPDATE_CHECK=1` to skip the automatic startup check
+  (manual checks still work).
 
 ### Files
 - `.plexisign` project files (JSON: shapes, page, cutter settings) — Save and
