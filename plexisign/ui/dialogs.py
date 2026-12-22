@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QFormLayout, QHBoxLayout, QLabel, QSizePolicy, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from .. import serial_send, trace
+from .. import serial_send, trace, updater
 from .units import UnitManager
 
 
@@ -285,6 +285,37 @@ class TraceDialog(QDialog):
 
     def values(self):
         return self.result
+
+
+class UpdateWorker(QThread):
+    """Check for, download and install an update without blocking the UI."""
+
+    status = Signal(str)
+    progress = Signal(int, int)
+    up_to_date = Signal(object)
+    installed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, root=None, parent=None):
+        super().__init__(parent)
+        self.root = root
+
+    def run(self):
+        try:
+            info = updater.check_for_update(self.root)
+            if not info.available:
+                self.up_to_date.emit(info)
+                return
+            label = info.short_latest
+            if info.message:
+                label += f" — {info.message}"
+            self.status.emit(f"Downloading update {label}…")
+            updated = updater.install_update(
+                info, root=self.root,
+                progress=lambda done, total: self.progress.emit(done, total))
+            self.installed.emit(updated)
+        except Exception as exc:  # noqa: BLE001 - report any failure to the UI
+            self.failed.emit(str(exc))
 
 
 class SendWorker(QThread):

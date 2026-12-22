@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from plexisign import cutters, desktop, fonts, formats, geometry, model, preferences
+from plexisign import cutters, desktop, fonts, formats, geometry, model, preferences, updater
 from plexisign.model import (ellipse_subpaths, make_shape, make_text_shape,
                              new_document, rect_subpaths, subpaths_bbox)
 
@@ -373,6 +373,168 @@ class DesktopEntryTests(unittest.TestCase):
         self.assertIn(r"%%", quoted)
         self.assertIn(r"\"", quoted)
         self.assertIn(r"\`", quoted)
+
+
+class UpdaterTests(unittest.TestCase):
+    @staticmethod
+    def _git(cwd, *args):
+        import subprocess
+        proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                              text=True, check=False)
+        if proc.returncode != 0:
+            raise AssertionError(proc.stderr or proc.stdout)
+        return proc.stdout.strip()
+
+    def _make_git_pair(self, td):
+        import subprocess
+        origin = os.path.join(td, "origin")
+        os.makedirs(os.path.join(origin, "plexisign"))
+        self._git(origin, "init", "-b", "master")
+        self._git(origin, "config", "user.email", "test@example.com")
+        self._git(origin, "config", "user.name", "Test")
+        with open(os.path.join(origin, "run.py"), "w", encoding="utf-8") as fh:
+            fh.write("print('v1')\n")
+        with open(os.path.join(origin, "plexisign", "__init__.py"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("__version__ = '1.0.0'\n")
+        self._git(origin, "add", ".")
+        self._git(origin, "commit", "-m", "Version 1")
+        clone = os.path.join(td, "clone")
+        subprocess.run(["git", "clone", origin, clone], check=True,
+                       capture_output=True, text=True)
+        return origin, clone
+
+    def test_git_check_fast_forward_install_and_dirty_refusal(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            origin, clone = self._make_git_pair(td)
+            self.assertFalse(updater.check_for_update(clone).available)
+
+            with open(os.path.join(origin, "run.py"), "w", encoding="utf-8") as fh:
+                fh.write("print('v2')\n")
+            self._git(origin, "add", ".")
+            self._git(origin, "commit", "-m", "Version 2")
+            info = updater.check_for_update(clone)
+            self.assertTrue(info.available)
+            self.assertEqual(info.source, "git")
+            self.assertEqual(info.message, "Version 2")
+
+            # Uncommitted changes prevent a silent overwrite.
+            with open(os.path.join(clone, "run.py"), "w", encoding="utf-8") as fh:
+                fh.write("local edit\n")
+            with self.assertRaises(updater.UpdateError):
+                updater.install_update(info, clone)
+            with open(os.path.join(clone, "run.py"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "local edit\n")
+            self._git(clone, "checkout", "--", "run.py")
+
+            updated = updater.install_update(info, clone)
+            self.assertTrue(updated.available)
+            with open(os.path.join(clone, "run.py"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "print('v2')\n")
+            self.assertFalse(updater.check_for_update(clone).available)
+
+    def test_archive_check_download_install_and_state(self):
+        import io
+        import stat
+        import tarfile
+        import tempfile
+        sha = "b" * 40
+        with tempfile.TemporaryDirectory() as td:
+            root = os.path.join(td, "app")
+            os.makedirs(os.path.join(root, "plexisign"))
+            with open(os.path.join(root, "run.py"), "w", encoding="utf-8") as fh:
+                fh.write("print('old')\n")
+            with open(os.path.join(root, "plexisign", "__init__.py"), "w",
+                      encoding="utf-8") as fh:
+                fh.write("__version__ = '1.0.0'\n")
+            state_path = os.path.join(td, "state", "update_state.json")
+
+            archive_path = os.path.join(td, "update.tar.gz")
+            with tarfile.open(archive_path, "w:gz") as archive:
+                def add_text(name, text, mode=0o644):
+                    data = text.encode("utf-8")
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = mode
+                    archive.addfile(info, io.BytesIO(data))
+                add_text("plexisign-abc/run.py", "print('new')\n")
+                add_text("plexisign-abc/plexisign/__init__.py",
+                         "__version__ = '1.1.0'\n")
+                add_text("plexisign-abc/scripts/helper.py", "print('help')\n", 0o755)
+
+            api_payload = {
+                "sha": sha,
+                "commit": {"message": "Add updater\n\nDetails"},
+                "html_url": "https://github.com/example/commit/" + sha,
+            }
+            with mock.patch.object(updater, "_http_json", return_value=api_payload):
+                info = updater.check_for_update(root, state_path=state_path)
+            self.assertTrue(info.available)
+            self.assertEqual(info.source, "github")
+            self.assertEqual(info.message, "Add updater")
+            self.assertEqual(info.latest, sha)
+
+            progress_calls = []
+            def fake_download(url, destination, progress=None, timeout=0):
+                with open(archive_path, "rb") as src, open(destination, "wb") as dst:
+                    dst.write(src.read())
+                if progress is not None:
+                    progress(10, 10)
+            with mock.patch.object(updater, "_download_file",
+                                   side_effect=fake_download):
+                installed = updater.install_update(
+                    info, root, state_path=state_path,
+                    progress=lambda done, total: progress_calls.append((done, total)))
+            self.assertTrue(installed.available)
+            with open(os.path.join(root, "run.py"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "print('new')\n")
+            with open(os.path.join(root, "plexisign", "__init__.py"),
+                      encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "__version__ = '1.1.0'\n")
+            helper = os.path.join(root, "scripts", "helper.py")
+            self.assertTrue(os.path.isfile(helper))
+            self.assertTrue(os.stat(helper).st_mode & stat.S_IXUSR)
+            self.assertEqual(updater.read_state(state_path)["revision"], sha)
+            self.assertEqual(progress_calls, [(10, 10)])
+
+            with mock.patch.object(updater, "_http_json", return_value=api_payload):
+                self.assertFalse(updater.check_for_update(
+                    root, state_path=state_path).available)
+
+    def test_unsafe_archive_is_rejected(self):
+        import io
+        import tarfile
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            archive_path = os.path.join(td, "bad.tar.gz")
+            with tarfile.open(archive_path, "w:gz") as archive:
+                data = b"bad"
+                info = tarfile.TarInfo("../escaped.txt")
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            dest = os.path.join(td, "extract")
+            os.makedirs(dest)
+            with self.assertRaises(updater.UpdateError):
+                updater._safe_extract_tar(archive_path, dest)
+            self.assertFalse(os.path.exists(os.path.join(td, "escaped.txt")))
+
+    def test_restart_command_reopens_saved_project(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "run.py"), "w", encoding="utf-8") as fh:
+                fh.write("")
+            project = os.path.join(td, "job.plexisign")
+            with open(project, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            cmd = updater.restart_command(root=td, open_path=project,
+                                          python="/usr/bin/python3")
+            self.assertEqual(cmd, ["/usr/bin/python3",
+                                   os.path.join(td, "run.py"), project])
+            missing = os.path.join(td, "missing.plexisign")
+            cmd = updater.restart_command(root=td, open_path=missing,
+                                          python="/usr/bin/python3")
+            self.assertEqual(cmd, ["/usr/bin/python3", os.path.join(td, "run.py")])
 
 
 class CutterTests(unittest.TestCase):

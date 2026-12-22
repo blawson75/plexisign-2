@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import subprocess
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPixmap
@@ -15,11 +16,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColo
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy,
                                QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, preferences, serial_send
+from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, preferences, serial_send, updater
 from . import theme
 from .canvas import CanvasWidget
 from .cutter_preview import CutterPreviewDialog
-from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog
+from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog, UpdateWorker
 from .rulers import RULER_THICKNESS, RulerWidget
 from .theme import checked_icon, make_icon
 from .units import SYSTEMS, UnitManager
@@ -80,6 +81,10 @@ class MainWindow(QMainWindow):
         self._text_undo_pushed = False
         self._sending_port = None
         self._fit_pending = True
+        self.update_worker = None
+        self._pending_update = None
+        self._update_manual = False
+        self._restarting = False
 
         self.text_timer = QTimer(self)
         self.text_timer.setSingleShot(True)
@@ -234,6 +239,11 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.redo_btn)
 
         lay.addStretch(1)
+
+        self.update_btn = self._toolbar_button(
+            "Updates", "Check for updates (downloads and installs automatically)",
+            self._on_update_button)
+        lay.addWidget(self.update_btn)
 
         fit_btn = QToolButton()
         fit_btn.setIcon(make_icon("fit"))
@@ -2547,11 +2557,157 @@ class MainWindow(QMainWindow):
             return
         self.show_status(f"Exported DXF cut paths to {path}.")
 
+    # ==================================================================
+    # updates
+    # ==================================================================
+    def _on_update_button(self):
+        if self._pending_update is not None:
+            self._prompt_restart_after_update(self._pending_update)
+            return
+        self.check_for_updates(manual=True)
+
+    def check_for_updates(self, manual=True):
+        """Check for updates in the background, install any update found."""
+        if self._pending_update is not None:
+            if manual:
+                self._prompt_restart_after_update(self._pending_update)
+            return
+        if self.update_worker is not None and self.update_worker.isRunning():
+            return
+        self._update_manual = bool(manual)
+        self.update_btn.setEnabled(False)
+        self.update_btn.setText("Checking…")
+        self.show_status("Checking for updates…")
+        self.update_worker = UpdateWorker(root=updater.app_root(), parent=self)
+        self.update_worker.status.connect(self._on_update_status)
+        self.update_worker.progress.connect(self._on_update_progress)
+        self.update_worker.up_to_date.connect(self._on_update_up_to_date)
+        self.update_worker.installed.connect(self._on_update_installed)
+        self.update_worker.failed.connect(self._on_update_failed)
+        self.update_worker.finished.connect(self._on_update_finished)
+        self.update_worker.start()
+
+    def _on_update_status(self, message):
+        self.update_btn.setText("Downloading…")
+        self.show_status(message)
+
+    def _on_update_progress(self, done, total):
+        if total:
+            pct = min(100, int(done * 100 / total))
+            self.show_status(f"Downloading update… {pct}%")
+        else:
+            self.show_status(f"Downloading update… {done / 1024:.0f} KB")
+
+    def _on_update_up_to_date(self, info):
+        label = info.short_current
+        self.show_status(f"PlexiSign is up to date ({label}).")
+        if self._update_manual:
+            QMessageBox.information(
+                self, "Check for updates",
+                f"PlexiSign is up to date.\n\nInstalled revision: {label}")
+        self._update_manual = False
+
+    def _on_update_failed(self, message):
+        self.show_status(f"Update check failed: {message}")
+        if self._update_manual:
+            QMessageBox.warning(
+                self, "Check for updates",
+                f"Could not check for or install updates:\n\n{message}")
+        self._update_manual = False
+
+    def _on_update_installed(self, info):
+        self._pending_update = info
+        self.show_status(
+            f"Update {info.short_latest} installed — restart PlexiSign to use it.")
+        self._update_manual = False
+        self._prompt_restart_after_update(info)
+
+    def _on_update_finished(self):
+        if self.update_worker is not None:
+            self.update_worker.deleteLater()
+            self.update_worker = None
+        if self._pending_update is not None:
+            self.update_btn.setText("Restart to Update")
+        else:
+            self.update_btn.setText("Updates")
+        self.update_btn.setEnabled(True)
+
+    def _ask_restart_after_update(self, info):
+        """Ask whether to save and restart now or restart later."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Update installed")
+        details = f"PlexiSign update {info.short_latest} has been downloaded and installed."
+        if self.dirty:
+            box.setText(details + "\n\nSave the current design before restarting?")
+            save_btn = box.addButton("Save && Restart", QMessageBox.AcceptRole)
+            later_btn = box.addButton("Restart Later", QMessageBox.RejectRole)
+            box.setDefaultButton(save_btn)
+            box.setEscapeButton(later_btn)
+        else:
+            box.setText(details + "\n\nRestart PlexiSign now to use the new version?")
+            restart_btn = box.addButton("Restart Now", QMessageBox.AcceptRole)
+            later_btn = box.addButton("Restart Later", QMessageBox.RejectRole)
+            box.setDefaultButton(restart_btn)
+            box.setEscapeButton(later_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is later_btn or clicked is None:
+            return "later"
+        if self.dirty:
+            return "save_restart" if clicked is save_btn else "later"
+        return "restart" if clicked is restart_btn else "later"
+
+    def _prompt_restart_after_update(self, info):
+        action = self._ask_restart_after_update(info)
+        if action == "save_restart":
+            if not self.save_project():
+                self.show_status(
+                    "Update installed — save cancelled; restart later when ready.")
+                return
+            self._restart_application()
+        elif action == "restart":
+            self._restart_application()
+
+    def _restart_application(self):
+        if self.worker is not None and self.worker.isRunning():
+            QMessageBox.warning(
+                self, APP_NAME,
+                "A cutter transfer is still in progress. Finish it before restarting.")
+            return False
+        try:
+            command = updater.restart_command(open_path=self.current_path)
+            kwargs = {"cwd": updater.app_root(), "close_fds": True}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                kwargs["start_new_session"] = True
+            subprocess.Popen(command, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(
+                self, "Restart failed",
+                f"Could not restart PlexiSign:\n{exc}\n\n"
+                "Close and reopen the app to use the update.")
+            return False
+        self._restarting = True
+        self.close()
+        return True
+
     def closeEvent(self, event):
         if self.worker is not None and self.worker.isRunning():
             ret = QMessageBox.question(self, APP_NAME, "A cutter transfer is still in progress. Close anyway?",
                                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if ret != QMessageBox.Yes:
+                event.ignore()
+                return
+        if self.update_worker is not None and self.update_worker.isRunning():
+            self.show_status("Waiting for update to finish…")
+            if not self.update_worker.wait(5000):
+                QMessageBox.information(
+                    self, APP_NAME,
+                    "An update is still being checked or installed. Please wait a "
+                    "moment and try closing again.")
                 event.ignore()
                 return
         if not self._maybe_save():

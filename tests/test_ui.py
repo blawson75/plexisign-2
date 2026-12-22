@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
-from plexisign import cutters, model  # noqa: E402
+from plexisign import cutters, model, updater  # noqa: E402
 from plexisign.ui import theme  # noqa: E402
 from plexisign.ui.main_window import MainWindow  # noqa: E402
 
@@ -24,6 +25,7 @@ class UITestCase(unittest.TestCase):
         self._prefs_tmp = tempfile.TemporaryDirectory()
         self._prefs_env = mock.patch.dict(os.environ, {
             "PLEXISIGN_PREFS_PATH": os.path.join(self._prefs_tmp.name, "preferences.json"),
+            "PLEXISIGN_UPDATE_STATE_PATH": os.path.join(self._prefs_tmp.name, "update_state.json"),
         })
         self._prefs_env.start()
         app.setStyle("Fusion")
@@ -1282,6 +1284,97 @@ class UITestCase(unittest.TestCase):
             win2.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
             app.processEvents()
+
+
+    def _wait_for_update_worker(self, timeout=5.0):
+        deadline = time.time() + timeout
+        while self.win.update_worker is not None and time.time() < deadline:
+            app.processEvents()
+            QTest.qWait(5)
+        app.processEvents()
+        self.assertIsNone(self.win.update_worker, "update worker did not finish")
+
+    def test_manual_update_installs_and_prompts_restart(self):
+        self.make_rect(50, 50, 150, 100)
+        available = updater.UpdateInfo(
+            True, "a" * 40, "b" * 40, source="git", message="New features")
+        prompts = []
+
+        def fake_ask(_info):
+            prompts.append(self.win.dirty)
+            return "later"
+
+        with mock.patch.object(updater, "check_for_update", return_value=available), \
+             mock.patch.object(updater, "install_update", return_value=available), \
+             mock.patch.object(self.win, "_ask_restart_after_update",
+                               side_effect=fake_ask):
+            self.win.update_btn.click()
+            self._wait_for_update_worker()
+        self.assertEqual(prompts, [True])
+        self.assertIs(self.win._pending_update, available)
+        self.assertEqual(self.win.update_btn.text(), "Restart to Update")
+        self.assertTrue(self.win.update_btn.isEnabled())
+        self.assertIn("restart", self.win.hint_label.text().lower())
+
+    def test_update_restart_saves_before_restarting_or_restarts_later(self):
+        self.make_rect(50, 50, 150, 100)
+        info = updater.UpdateInfo(True, "a" * 40, "b" * 40, source="git")
+        with mock.patch.object(self.win, "_ask_restart_after_update",
+                               return_value="save_restart"), \
+             mock.patch.object(self.win, "save_project", return_value=True) as save, \
+             mock.patch.object(self.win, "_restart_application") as restart:
+            self.win._prompt_restart_after_update(info)
+        save.assert_called_once_with()
+        restart.assert_called_once_with()
+
+        # Cancelling the Save dialog keeps the app open and the update pending.
+        with mock.patch.object(self.win, "_ask_restart_after_update",
+                               return_value="save_restart"), \
+             mock.patch.object(self.win, "save_project", return_value=False) as save, \
+             mock.patch.object(self.win, "_restart_application") as restart:
+            self.win._prompt_restart_after_update(info)
+        save.assert_called_once_with()
+        restart.assert_not_called()
+
+        # Restart Later neither saves nor restarts.
+        with mock.patch.object(self.win, "_ask_restart_after_update",
+                               return_value="later"), \
+             mock.patch.object(self.win, "save_project") as save, \
+             mock.patch.object(self.win, "_restart_application") as restart:
+            self.win._prompt_restart_after_update(info)
+        save.assert_not_called()
+        restart.assert_not_called()
+
+    def test_restart_application_launches_new_process_with_project(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = os.path.join(td, "saved.plexisign")
+            with open(project, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            self.win.current_path = project
+            with mock.patch("plexisign.ui.main_window.subprocess.Popen") as popen, \
+                 mock.patch.object(self.win, "close") as close:
+                self.assertTrue(self.win._restart_application())
+        cmd = popen.call_args.args[0]
+        self.assertIn("run.py", cmd[1])
+        self.assertEqual(cmd[-1], project)
+        close.assert_called_once_with()
+
+    def test_manual_update_check_reports_up_to_date_and_errors(self):
+        up_to_date = updater.UpdateInfo(False, "abc1234", "abc1234", source="git")
+        with mock.patch.object(updater, "check_for_update", return_value=up_to_date), \
+             mock.patch("plexisign.ui.main_window.QMessageBox.information") as info_box:
+            self.win.update_btn.click()
+            self._wait_for_update_worker()
+        info_box.assert_called_once()
+        self.assertIn("up to date", info_box.call_args.args[2].lower())
+
+        with mock.patch.object(updater, "check_for_update",
+                               side_effect=updater.UpdateError("network offline")), \
+             mock.patch("plexisign.ui.main_window.QMessageBox.warning") as warn:
+            self.win.check_for_updates(manual=True)
+            self._wait_for_update_worker()
+        warn.assert_called_once()
+        self.assertIn("network offline", warn.call_args.args[2])
 
 
 if __name__ == "__main__":

@@ -41,6 +41,9 @@ def main(argv=None):
             QTimer.singleShot(0, win.fit_view)
             break
 
+    if not os.environ.get("PLEXISIGN_DISABLE_UPDATE_CHECK"):
+        QTimer.singleShot(1500, lambda: win.check_for_updates(manual=False))
+
     return app.exec()
 
 

@@ -111,6 +111,16 @@ cut order, and send plotter output straight to a serial cutter.
   stop bits and flow control (none / XON-XOFF / RTS-CTS / DSR-DTR); then send
   on a background thread with a progress bar. Ports may also be typed manually
   (e.g. `/dev/ttyUSB0`, `COM3`, or a pseudo-terminal for testing).
+- **Automatic updates** — PlexiSign checks for updates each time it starts and
+  installs any new revision automatically; click **Updates** in the top bar
+  to check manually at any time. Git checkouts are updated by a clean
+  fast-forward from `origin/master` (uncommitted changes are never
+  overwritten); source-archive installs download and atomically install the
+  latest GitHub tarball with rollback on failure. After an update is installed
+  the app asks you to **Save & Restart** (if the current design has unsaved
+  changes) or **Restart Later**; the **Updates** button changes to **Restart
+  to Update** until you restart. Set `PLEXISIGN_DISABLE_UPDATE_CHECK=1` to
+  skip the automatic startup check (manual checks still work).
 
 ### Files
 - `.plexisign` project files (JSON: shapes, page, cutter settings) — Save and
@@ -336,7 +346,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
   transforms (substrate sizing, rotation, mirroring, scaling, positioning,
   copies/spacing, Show Me), media-size response parsing and polling, bitmap
   tracing (holes, scaling, invert, transparency, simplification, error cases),
-  and serial send through a real pseudo-terminal.
+  serial send through a real pseudo-terminal, update checking/installing and
+  restart command generation.
 - `tests/test_ui.py` — drives the actual Qt window offscreen with synthetic
   mouse and key events: drawing primitives, pen curves, selection, scaling,
   rotation, node editing, text placement/editing/fonts/curves, booleans,
@@ -344,8 +355,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
   panel edits, preview, profiles, colour separation, cutter preview dialog
   (layout controls, dragging, fit/centre, Metric/Imperial fields, poll/Show
   Me and applying settings to output/undo), startup preference persistence
-  across windows/new documents, SVG import, Trace Image dialog and placement,
-  project round-trip, zoom/pan and keyboard shortcuts.
+  across windows/new documents, manual update check/install and save-before-
+  restart prompts, SVG import, Trace Image dialog and placement, project
+  round-trip, zoom/pan and keyboard shortcuts.
 
 ## Project layout
 
@@ -359,6 +371,7 @@ plexisign/
   cutters.py             cutter profiles, toolpath planner, production job layout, HP-GL/RML/GP-GL/G-code
   desktop.py             Linux desktop-menu (.desktop) entry installer
   preferences.py         user-level startup defaults persistence and sanitising
+  updater.py             update checking, git/archive install and restart command
   serial_send.py         port listing, pyserial send loop with flow control, size polling
   formats.py             SVG import/export, DXF export, .plexisign projects
   app.py, __main__.py    QApplication entry points
