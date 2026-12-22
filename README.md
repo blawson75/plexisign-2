@@ -153,6 +153,23 @@ python3 -m venv .venv
 `requirements.txt` lists the direct dependencies: `PySide6-Essentials`,
 `shapely`, `fonttools`, `uharfbuzz` and `pyserial`.
 
+### Desktop application menu
+
+To add PlexiSign to the Linux application menu (no root access required):
+
+```bash
+.venv/bin/python scripts/install_desktop_entry.py
+```
+
+This installs `~/.local/share/applications/plexisign.desktop` and the app
+icon under `~/.local/share/icons/hicolor/scalable/apps/`. PlexiSign should
+then appear in your desktop's applications menu and can also be launched by
+opening `.plexisign` or `.svg` files from the file manager. To remove it:
+
+```bash
+.venv/bin/python scripts/install_desktop_entry.py --uninstall
+```
+
 ## Quick tour
 
 1. Choose **Rectangle**, **Ellipse**, **Line**, **Pen** or **Text** on the
@@ -340,6 +357,7 @@ plexisign/
   trace.py               bitmap loading, marching-squares auto-trace, simplify
   fonts.py               font discovery, HarfBuzz shaping, glyph outlining
   cutters.py             cutter profiles, toolpath planner, production job layout, HP-GL/RML/GP-GL/G-code
+  desktop.py             Linux desktop-menu (.desktop) entry installer
   preferences.py         user-level startup defaults persistence and sanitising
   serial_send.py         port listing, pyserial send loop with flow control, size polling
   formats.py             SVG import/export, DXF export, .plexisign projects

@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from plexisign import cutters, fonts, formats, geometry, model, preferences
+from plexisign import cutters, desktop, fonts, formats, geometry, model, preferences
 from plexisign.model import (ellipse_subpaths, make_shape, make_text_shape,
                              new_document, rect_subpaths, subpaths_bbox)
 
@@ -335,6 +335,44 @@ class PreferencesTests(unittest.TestCase):
             with open(bad, "w", encoding="utf-8") as fh:
                 fh.write("{not json")
             self.assertEqual(preferences.load_preferences(bad), {})
+
+
+class DesktopEntryTests(unittest.TestCase):
+    def test_desktop_entry_install_and_uninstall(self):
+        import stat
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            apps = os.path.join(td, "applications")
+            icons = os.path.join(td, "icons")
+            paths = desktop.install_desktop_entry(
+                root=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                applications_dir=apps, icons_dir=icons)
+            self.assertTrue(os.path.isfile(paths["desktop"]))
+            self.assertTrue(os.path.isfile(paths["icon"]))
+            mode = os.stat(paths["desktop"]).st_mode
+            self.assertTrue(mode & stat.S_IXUSR)
+            with open(paths["desktop"], encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("[Desktop Entry]", text)
+            self.assertIn("Type=Application", text)
+            self.assertIn("Name=PlexiSign", text)
+            self.assertIn("Icon=" + paths["icon"], text)
+            self.assertIn("Categories=Graphics;VectorGraphics;", text)
+            exec_line = next(line for line in text.splitlines() if line.startswith("Exec="))
+            self.assertTrue(exec_line.endswith('" %F'))
+            desktop.uninstall_desktop_entry(apps, icons)
+            self.assertFalse(os.path.exists(paths["desktop"]))
+            self.assertFalse(os.path.exists(paths["icon"]))
+            # Uninstalling again is harmless.
+            desktop.uninstall_desktop_entry(apps, icons)
+
+    def test_desktop_exec_quoting_escapes_special_characters(self):
+        quoted = desktop._quote_exec('/tmp/a b/$x%"`')
+        self.assertTrue(quoted.startswith('"/tmp/a b/'))
+        self.assertIn(r"\$x", quoted)
+        self.assertIn(r"%%", quoted)
+        self.assertIn(r"\"", quoted)
+        self.assertIn(r"\`", quoted)
 
 
 class CutterTests(unittest.TestCase):
