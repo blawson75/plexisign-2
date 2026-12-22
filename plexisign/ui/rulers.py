@@ -74,7 +74,7 @@ class RulerWidget(QWidget):
         p = QPainter(self)
         horizontal, length, pan, zoom, factor = self._geometry()
         thickness = RULER_THICKNESS
-        p.fillRect(self.rect(), QColor("#f8fafc"))
+        p.fillRect(self.rect(), QColor("#f1f5f9"))
 
         major = self.major_step()
         minor = major / MINOR_DIVISIONS
@@ -83,9 +83,9 @@ class RulerWidget(QWidget):
         d1 = (length - pan) / max(zoom * factor, 1e-12)
 
         minor_pen = QPen(QColor("#cbd5e1"), 1.0)
-        major_pen = QPen(QColor("#64748b"), 1.0)
-        border_pen = QPen(QColor("#94a3b8"), 1.0)
-        label_color = QColor("#475569")
+        major_pen = QPen(QColor("#475569"), 1.0)
+        border_pen = QPen(QColor("#64748b"), 1.0)
+        label_color = QColor("#334155")
 
         font = QFont("DejaVu Sans")
         font.setPixelSize(9)

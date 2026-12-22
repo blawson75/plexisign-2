@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColo
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy,
                                QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, serial_send
+from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, preferences, serial_send
 from . import theme
 from .canvas import CanvasWidget
 from .cutter_preview import CutterPreviewDialog
@@ -57,8 +57,10 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1120, 700)
         self.resize(1440, 900)
         self.updating = True
-        self.units = UnitManager()
+        self.prefs = preferences.load_preferences()
+        self.units = UnitManager(preferences.units_from(self.prefs))
         self.doc = model.new_document()
+        preferences.apply_to_settings(self.doc["settings"], self.prefs.get("settings"))
         self.selection: list[str] = []
         self.sel_nodes: set = set()
         self.tool = "select"
@@ -67,7 +69,7 @@ class MainWindow(QMainWindow):
         self.pan_y = 0.0
         self.undo_stack: list[str] = []
         self.redo_stack: list[str] = []
-        self.grid_on = True
+        self.grid_on = preferences.grid_from(self.prefs)
         self.preview_on = False
         self.toolpath = None
         self.current_path = None
@@ -126,8 +128,8 @@ class MainWindow(QMainWindow):
         self.ruler_corner.setAlignment(Qt.AlignCenter)
         self.ruler_corner.setFixedSize(RULER_THICKNESS, RULER_THICKNESS)
         self.ruler_corner.setStyleSheet(
-            "background: #f8fafc; color: #64748b; font-size: 9px; "
-            "border-right: 1px solid #94a3b8; border-bottom: 1px solid #94a3b8;")
+            "background: #f1f5f9; color: #334155; font-size: 9px; font-weight: 600; "
+            "border-right: 1px solid #64748b; border-bottom: 1px solid #64748b;")
         self.h_ruler = RulerWidget(self, "h")
         self.v_ruler = RulerWidget(self, "v")
         self.canvas = CanvasWidget(self)
@@ -1209,6 +1211,7 @@ class MainWindow(QMainWindow):
             return
         self.grid_on = bool(checked)
         self.canvas.update()
+        self._save_preferences()
 
     def _on_units_changed(self, idx=None):
         if self.updating:
@@ -1227,6 +1230,26 @@ class MainWindow(QMainWindow):
         self.canvas.update()
         self.h_ruler.update()
         self.v_ruler.update()
+        self._save_preferences()
+
+    def _preferences_payload(self):
+        settings = dict(self.doc.get("settings") or {})
+        if hasattr(self, "port_combo"):
+            settings["port"] = self.port_combo.currentText().strip()
+        return preferences.build_preferences(settings, self.units.system, self.grid_on)
+
+    def _save_preferences(self):
+        """Persist current cutter/preview/UI choices as startup defaults."""
+        try:
+            self.prefs = self._preferences_payload()
+            preferences.save_preferences(self.prefs)
+        except Exception:
+            pass
+
+    def _apply_saved_preferences(self, doc):
+        saved = preferences.load_preferences()
+        preferences.apply_to_settings(doc["settings"], saved.get("settings"))
+        return doc
 
     def _on_setting_edited(self, key, value):
         if self.updating:
@@ -1240,6 +1263,7 @@ class MainWindow(QMainWindow):
         self.push_undo()
         s[key] = value
         self._settings_changed()
+        self._save_preferences()
 
     def _on_combo_setting(self, key, combo, idx, convert=None):
         """Store combo data without trying to convert an invalid Qt index."""
@@ -1276,6 +1300,7 @@ class MainWindow(QMainWindow):
         s.update(prof.get("serial_defaults", {}))
         self._sync_cut_panel()
         self._settings_changed()
+        self._save_preferences()
         self.show_status(f"Cutter profile set to {prof['name']}.")
 
     # ==================================================================
@@ -2119,6 +2144,7 @@ class MainWindow(QMainWindow):
         if self.updating:
             return
         self._pending_port = text.strip()
+        self._save_preferences()
 
     def open_cutter_preview(self):
         """Open the production-manager cutter preview and apply its settings."""
@@ -2145,6 +2171,7 @@ class MainWindow(QMainWindow):
             self.push_undo()
             self.doc["settings"].update(values)
             self._settings_changed()
+        self._save_preferences()
         preview = cutters.build_preview(self.doc["shapes"], self.doc["page"],
                                         self.doc["settings"])
         job = preview.get("job") or {}
@@ -2213,6 +2240,7 @@ class MainWindow(QMainWindow):
             self.doc["settings"]["port"] = port
             self.dirty = True
             self._update_title()
+        self._save_preferences()
         self._sending_port = port
         self._sending_bytes = len(data)
         self.send_btn.setEnabled(False)
@@ -2344,7 +2372,7 @@ class MainWindow(QMainWindow):
     def new_document(self):
         if not self._maybe_save():
             return
-        self.doc = model.new_document()
+        self.doc = self._apply_saved_preferences(model.new_document())
         self.current_path = None
         self.dirty = False
         self._reset_editor_state()

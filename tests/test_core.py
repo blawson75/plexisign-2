@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from plexisign import cutters, fonts, formats, geometry, model
+from plexisign import cutters, fonts, formats, geometry, model, preferences
 from plexisign.model import (ellipse_subpaths, make_shape, make_text_shape,
                              new_document, rect_subpaths, subpaths_bbox)
 
@@ -271,6 +271,70 @@ class ProductionPreviewTests(unittest.TestCase):
         self.assertIn("G0 Z3.000", gshow)
         self.assertNotIn("G1", gshow)
         self.assertEqual(gshow.count("G0 X"), 5)
+
+
+class PreferencesTests(unittest.TestCase):
+    def test_roundtrip_sanitizes_and_applies_startup_defaults(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "nested", "preferences.json")
+            payload = preferences.build_preferences({
+                "profile": "gcode", "speed": 99999.0, "force": -5.0,
+                "overcut": 0.3, "origin_x": 1.5, "origin_y": -2.0,
+                "sort": False, "unify": False, "by_color": True,
+                "media_w": 609.6, "media_h": 3048.0,
+                "job_rotate": 450, "job_mirror_h": True, "job_mirror_v": False,
+                "job_scale": 0.5, "job_x": 12.0, "job_y": 34.0,
+                "copies": 3, "copy_spacing_x": 5.0, "copy_spacing_y": 7.0,
+                "baud": 19200, "data_bits": 7, "parity": "even",
+                "stop_bits": 2, "flow": "rtscts", "port": "/dev/ttyUSB0",
+            }, units="imperial", grid=False)
+            self.assertTrue(preferences.save_preferences(payload, path))
+            loaded = preferences.load_preferences(path)
+            self.assertEqual(preferences.units_from(loaded), "imperial")
+            self.assertFalse(preferences.grid_from(loaded))
+
+            settings = dict(model.DEFAULT_SETTINGS)
+            preferences.apply_to_settings(settings, loaded.get("settings"))
+            self.assertEqual(settings["profile"], "gcode")
+            self.assertEqual(settings["speed"], 30000.0)  # clamped to G-code range
+            self.assertEqual(settings["force"], 0.0)
+            self.assertEqual(settings["overcut"], 0.3)
+            self.assertEqual(settings["origin_x"], 1.5)
+            self.assertEqual(settings["origin_y"], -2.0)
+            self.assertFalse(settings["sort"])
+            self.assertFalse(settings["unify"])
+            self.assertTrue(settings["by_color"])
+            self.assertEqual(settings["media_w"], 609.6)
+            self.assertEqual(settings["media_h"], 3048.0)
+            self.assertEqual(settings["job_rotate"], 90)
+            self.assertTrue(settings["job_mirror_h"])
+            self.assertFalse(settings["job_mirror_v"])
+            self.assertEqual(settings["job_scale"], 0.5)
+            self.assertEqual(settings["job_x"], 12.0)
+            self.assertEqual(settings["job_y"], 34.0)
+            self.assertEqual(settings["copies"], 3)
+            self.assertEqual(settings["copy_spacing_x"], 5.0)
+            self.assertEqual(settings["copy_spacing_y"], 7.0)
+            self.assertEqual(settings["baud"], 19200)
+            self.assertEqual(settings["data_bits"], 7)
+            self.assertEqual(settings["parity"], "even")
+            self.assertEqual(settings["stop_bits"], 2.0)
+            self.assertEqual(settings["flow"], "rtscts")
+            self.assertEqual(settings["port"], "/dev/ttyUSB0")
+
+            clean = preferences.sanitize_settings({
+                "profile": "bogus", "parity": "bad", "flow": "bad",
+                "media_w": -5, "copies": 0, "job_rotate": 45,
+                "overcut": -1, "job_scale": 0,
+            })
+            self.assertEqual(clean, {"job_rotate": 0})
+
+            self.assertEqual(preferences.load_preferences(os.path.join(td, "missing.json")), {})
+            bad = os.path.join(td, "bad.json")
+            with open(bad, "w", encoding="utf-8") as fh:
+                fh.write("{not json")
+            self.assertEqual(preferences.load_preferences(bad), {})
 
 
 class CutterTests(unittest.TestCase):

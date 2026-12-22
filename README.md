@@ -97,6 +97,15 @@ cut order, and send plotter output straight to a serial cutter.
   Metric/Imperial system. **Show Me (outline job)** sends a pen-up bounding
   box to the cutter for alignment. Preview/job settings are saved in project
   files, and Save cutter file / Send to cutter use the same transformed job.
+- **Startup preferences** — the cutter profile, speed/force, overcut and origin,
+  sorting/colour-pass options, serial port and framing, cutter-preview
+  substrate/job layout, unit system and cutting-grid choice are saved
+  automatically as you change them. They are restored whenever the app starts
+  and used as defaults for new documents; opening a saved `.plexisign` project
+  still uses that project's own saved settings. Preferences are stored in
+  `~/.config/PlexiSign/preferences.json` on Linux (or the platform config
+  folder); set `PLEXISIGN_PREFS_PATH` to override the location, or delete the
+  file to reset to factory defaults.
 - **Save cutter file** — `.plt` / `.gcode` with a suggested filename.
 - **Direct serial send** — scan ports; choose baud rate, data bits, parity,
   stop bits and flow control (none / XON-XOFF / RTS-CTS / DSR-DTR); then send
@@ -317,8 +326,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
   outline dialog, break apart, close/reverse/flip/align, layers, property
   panel edits, preview, profiles, colour separation, cutter preview dialog
   (layout controls, dragging, fit/centre, Metric/Imperial fields, poll/Show
-  Me and applying settings to output/undo), SVG import, Trace Image dialog and
-  placement, project round-trip, zoom/pan and keyboard shortcuts.
+  Me and applying settings to output/undo), startup preference persistence
+  across windows/new documents, SVG import, Trace Image dialog and placement,
+  project round-trip, zoom/pan and keyboard shortcuts.
 
 ## Project layout
 
@@ -330,6 +340,7 @@ plexisign/
   trace.py               bitmap loading, marching-squares auto-trace, simplify
   fonts.py               font discovery, HarfBuzz shaping, glyph outlining
   cutters.py             cutter profiles, toolpath planner, production job layout, HP-GL/RML/GP-GL/G-code
+  preferences.py         user-level startup defaults persistence and sanitising
   serial_send.py         port listing, pyserial send loop with flow control, size polling
   formats.py             SVG import/export, DXF export, .plexisign projects
   app.py, __main__.py    QApplication entry points

@@ -21,6 +21,11 @@ from plexisign.ui.main_window import MainWindow  # noqa: E402
 
 class UITestCase(unittest.TestCase):
     def setUp(self):
+        self._prefs_tmp = tempfile.TemporaryDirectory()
+        self._prefs_env = mock.patch.dict(os.environ, {
+            "PLEXISIGN_PREFS_PATH": os.path.join(self._prefs_tmp.name, "preferences.json"),
+        })
+        self._prefs_env.start()
         app.setStyle("Fusion")
         app.setStyleSheet(theme.STYLESHEET)
         self.win = MainWindow()
@@ -38,6 +43,8 @@ class UITestCase(unittest.TestCase):
         self.win.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         app.processEvents()
+        self._prefs_env.stop()
+        self._prefs_tmp.cleanup()
 
     # helpers -----------------------------------------------------------
     def pt(self, x, y):
@@ -231,11 +238,38 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.win.v_ruler.width(), 24)
         self.assertEqual(self.win.ruler_corner.text(), "mm")
 
+        def assert_rulers_on_canvas_edges():
+            canvas = self.win.canvas
+            h_ruler = self.win.h_ruler
+            v_ruler = self.win.v_ruler
+            self.assertTrue(h_ruler.isVisible())
+            self.assertTrue(v_ruler.isVisible())
+            c0 = canvas.mapTo(self.win, QPoint(0, 0))
+            h0 = h_ruler.mapTo(self.win, QPoint(0, 0))
+            v0 = v_ruler.mapTo(self.win, QPoint(0, 0))
+            self.assertEqual(h0.x(), c0.x())
+            self.assertEqual(h0.x() + h_ruler.width(), c0.x() + canvas.width())
+            self.assertEqual(h0.y() + h_ruler.height(), c0.y())
+            self.assertEqual(v0.y(), c0.y())
+            self.assertEqual(v0.y() + v_ruler.height(), c0.y() + canvas.height())
+            self.assertEqual(v0.x() + v_ruler.width(), c0.x())
+            corner = self.win.ruler_corner
+            corner_br = corner.mapTo(self.win, QPoint(corner.width(), corner.height()))
+            self.assertEqual(corner_br.x(), h0.x())
+            self.assertEqual(corner_br.y(), v0.y())
+
+        assert_rulers_on_canvas_edges()
         step = self.win.h_ruler.major_step()
         self.win.zoom_at(QPoint(self.c.width() // 2, self.c.height() // 2), 4.0)
         app.processEvents()
+        assert_rulers_on_canvas_edges()
         self.assertTrue(self.win.h_ruler.isVisible())
         self.assertLess(self.win.h_ruler.major_step(), step)
+
+        # Resizing the window keeps both rulers attached to the canvas edges.
+        self.win.resize(1280, 820)
+        app.processEvents()
+        assert_rulers_on_canvas_edges()
 
         # Even extreme zoom levels keep both rulers visible and paintable.
         for zoom in (0.005, 500.0):
@@ -253,8 +287,7 @@ class UITestCase(unittest.TestCase):
         self.win.unit_combo.setCurrentIndex(idx)
         app.processEvents()
         self.assertEqual(self.win.ruler_corner.text(), "in")
-        self.assertTrue(self.win.h_ruler.isVisible())
-        self.assertTrue(self.win.v_ruler.isVisible())
+        assert_rulers_on_canvas_edges()
 
     def test_text_formatting_controls_geometry_and_persist(self):
         self.win.set_tool("text")
@@ -1159,6 +1192,96 @@ class UITestCase(unittest.TestCase):
         app.processEvents()
         self.assertIsNone(self.win.doc["settings"].get("media_w"))
         self.assertEqual(self.win.doc["settings"]["copies"], 1)
+
+    def test_startup_preferences_persist_across_windows_and_new_documents(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        self.make_rect(50, 50, 150, 100)
+        idx = self.win.profile_combo.findData("lynx_s60")
+        self.win.profile_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.win.speed_spin.setValue(33.0)
+        self.win.force_spin.setValue(5.0)
+        self.win.overcut_spin.setValue(0.4)
+        self.win.ox_spin.setValue(1.5)
+        self.win.oy_spin.setValue(-2.0)
+        self.win.sort_chk.setChecked(False)
+        self.win.color_chk.setChecked(True)
+        self.win.baud_combo.setCurrentIndex(self.win.baud_combo.findData(19200))
+        self.win.data_bits_combo.setCurrentIndex(self.win.data_bits_combo.findData(7))
+        self.win.parity_combo.setCurrentIndex(self.win.parity_combo.findData("even"))
+        self.win.stop_bits_combo.setCurrentIndex(self.win.stop_bits_combo.findData(2))
+        self.win.flow_combo.setCurrentIndex(self.win.flow_combo.findData("rtscts"))
+        self.win.port_combo.setEditText("/dev/ttyTEST")
+        app.processEvents()
+
+        job_values = {
+            "media_w": 400.0, "media_h": 300.0,
+            "job_rotate": 90, "job_mirror_h": True, "job_mirror_v": False,
+            "job_scale": 0.75, "job_x": 20.0, "job_y": 30.0,
+            "copies": 2, "copy_spacing_x": 5.0, "copy_spacing_y": 6.0,
+        }
+        with mock.patch.object(CutterPreviewDialog, "exec", return_value=QDialog.Accepted), \
+             mock.patch.object(CutterPreviewDialog, "values", return_value=job_values):
+            self.assertTrue(self.win.open_cutter_preview())
+        app.processEvents()
+        self.win.unit_combo.setCurrentIndex(self.win.unit_combo.findData("imperial"))
+        app.processEvents()
+        self.win.grid_chk.setChecked(False)
+        app.processEvents()
+
+        win2 = MainWindow()
+        win2.show()
+        app.processEvents()
+        try:
+            s = win2.doc["settings"]
+            self.assertEqual(s["profile"], "lynx_s60")
+            self.assertEqual(s["speed"], 33.0)
+            self.assertEqual(s["force"], 5.0)
+            self.assertAlmostEqual(s["overcut"], 0.4)
+            self.assertAlmostEqual(s["origin_x"], 1.5)
+            self.assertAlmostEqual(s["origin_y"], -2.0)
+            self.assertFalse(s["sort"])
+            self.assertTrue(s["by_color"])
+            self.assertEqual(s["baud"], 19200)
+            self.assertEqual(s["data_bits"], 7)
+            self.assertEqual(s["parity"], "even")
+            self.assertEqual(s["stop_bits"], 2.0)
+            self.assertEqual(s["flow"], "rtscts")
+            self.assertEqual(s["port"], "/dev/ttyTEST")
+            for key, value in job_values.items():
+                self.assertEqual(s[key], value)
+            self.assertEqual(win2.units.system, "imperial")
+            self.assertEqual(win2.unit_combo.currentData(), "imperial")
+            self.assertEqual(win2.page_w.suffix(), " in")
+            self.assertFalse(win2.grid_chk.isChecked())
+
+            # A new document inherits the saved startup options too.
+            win2.new_document()
+            app.processEvents()
+            self.assertEqual(win2.doc["settings"]["profile"], "lynx_s60")
+            self.assertEqual(win2.doc["settings"]["media_w"], 400.0)
+            self.assertEqual(win2.doc["settings"]["copies"], 2)
+            self.assertEqual(win2.doc["settings"]["port"], "/dev/ttyTEST")
+
+            # Opening a saved project keeps that project's own settings.
+            with tempfile.TemporaryDirectory() as td:
+                proj = os.path.join(td, "legacy.plexisign")
+                doc = model.new_document(300, 200)
+                doc["settings"]["profile"] = "hpgl"
+                doc["settings"]["media_w"] = 250.0
+                doc["settings"]["copies"] = 1
+                from plexisign import formats
+                formats.save_project(doc, proj)
+                self.assertTrue(win2.open_path(proj))
+                self.assertEqual(win2.doc["settings"]["profile"], "hpgl")
+                self.assertEqual(win2.doc["settings"]["media_w"], 250.0)
+                self.assertEqual(win2.doc["settings"]["copies"], 1)
+        finally:
+            win2.dirty = False
+            win2.close()
+            win2.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            app.processEvents()
 
 
 if __name__ == "__main__":
