@@ -37,11 +37,12 @@ cut order, and send plotter output straight to a serial cutter.
   automatically; **To Curves** does it explicitly; undo restores live text.
   Formatting settings are saved in project files, and older projects without
   them load with normal-width, non-bold, non-italic, non-underlined defaults.
-- **Modify** — Weld (union), Subtract (topmost minus those below),
-  Intersect, Outline/Offset (round, miter or bevel joins, positive or
-  negative distance), Simplify (node reduction with tolerance), Break Apart
-  (split compound paths), Close/Open, Reverse cut direction, align 6 ways,
-  Flip H/V, Rotate 90° CW/CCW, Bring to Front / Send to Back, Centre on page.
+- **Modify** — icon toolbar with hover tooltips: Weld (union), Subtract
+  (topmost minus those below), Intersect, Outline/Offset (round, miter or
+  bevel joins, positive or negative distance), Simplify (node reduction with
+  tolerance), To Curves, Break Apart (split compound paths), Close/Open,
+  Reverse cut direction, align 6 ways, Flip H/V, Rotate 90° CW/CCW, Bring to
+  Front / Send to Back, Centre on page.
 - **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
   Rename, Lock/Unlock, Delete. Hidden and locked layers are excluded from the
   cut path.

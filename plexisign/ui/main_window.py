@@ -187,6 +187,17 @@ class MainWindow(QMainWindow):
         b.clicked.connect(slot)
         return b
 
+    def _icon_tool_button(self, icon_name, tip, slot, size=18):
+        b = QToolButton()
+        b.setIcon(make_icon(icon_name))
+        b.setIconSize(QSize(size, size))
+        b.setToolTip(tip)
+        b.setAccessibleName(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        self._no_focus(b)
+        b.clicked.connect(lambda checked=False: slot())
+        return b
+
     def _build_top_bar(self):
         bar = QFrame()
         bar.setObjectName("TopBar")
@@ -543,24 +554,32 @@ class MainWindow(QMainWindow):
         grid = QGridLayout()
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
+        self.arrange_buttons = {}
         ops = [
-            ("Weld", "Weld selected shapes into one outline (union)", lambda: self._apply_boolean("weld")),
-            ("Subtract", "Topmost selected shape minus the shapes below it", lambda: self._apply_boolean("subtract")),
-            ("Intersect", "Keep only the overlapping area of selected shapes", lambda: self._apply_boolean("intersect")),
-            ("Outline…", "Grow or shrink closed shapes by a distance", self.outline_selection),
-            ("Simplify…", "Reduce nodes within a tolerance", self.simplify_selection),
-            ("To Curves", "Convert selected text into editable vector curves", self.convert_selection_to_curves),
-            ("Break Apart", "Split compound paths into separate shapes", self.break_apart),
-            ("Close / Open", "Toggle closed state of selected paths", self.toggle_closed),
-            ("Reverse", "Reverse the cut direction of selected paths", self.reverse_selection),
+            ("weld", "Weld selected shapes into one outline (union)",
+             lambda: self._apply_boolean("weld")),
+            ("subtract", "Subtract: topmost selected shape minus the shapes below it",
+             lambda: self._apply_boolean("subtract")),
+            ("intersect", "Intersect: keep only the overlapping area of selected shapes",
+             lambda: self._apply_boolean("intersect")),
+            ("outline", "Outline / Offset: grow or shrink closed shapes by a distance",
+             self.outline_selection),
+            ("simplify", "Simplify: reduce nodes within a tolerance",
+             self.simplify_selection),
+            ("to-curves", "To Curves: convert selected text into editable vector curves",
+             self.convert_selection_to_curves),
+            ("break-apart", "Break Apart: split compound paths into separate shapes",
+             self.break_apart),
+            ("close-open", "Close / Open: toggle closed state of selected paths",
+             self.toggle_closed),
+            ("reverse", "Reverse: reverse the cut direction of selected paths",
+             self.reverse_selection),
         ]
-        for i, (text, tip, slot) in enumerate(ops):
-            b = QPushButton(text)
-            b.setToolTip(tip)
-            b.setObjectName("Tiny")
-            b.setCursor(Qt.PointingHandCursor)
-            self._no_focus(b)
-            b.clicked.connect(slot)
+        for i, (icon_name, tip, slot) in enumerate(ops):
+            b = self._icon_tool_button(icon_name, tip, slot, size=20)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setMinimumHeight(30)
+            self.arrange_buttons[icon_name] = b
             grid.addWidget(b, i // 3, i % 3)
         for c in range(3):
             grid.setColumnStretch(c, 1)
@@ -571,6 +590,7 @@ class MainWindow(QMainWindow):
 
         align_row = QHBoxLayout()
         align_row.setSpacing(3)
+        self.align_buttons = {}
         align_icons = [
             ("align-left", "Align left edges", "left"),
             ("align-hcenter", "Align horizontal centres", "hcenter"),
@@ -580,40 +600,34 @@ class MainWindow(QMainWindow):
             ("align-bottom", "Align bottom edges", "bottom"),
         ]
         for icon_name, tip, mode in align_icons:
-            b = QToolButton()
-            b.setIcon(make_icon(icon_name))
-            b.setIconSize(QSize(18, 18))
-            b.setToolTip(tip)
-            b.setFocusPolicy(Qt.NoFocus)
-            b.clicked.connect(lambda checked=False, m=mode: self.align_selection(m))
+            b = self._icon_tool_button(
+                icon_name, tip, lambda m=mode: self.align_selection(m))
+            self.align_buttons[mode] = b
             align_row.addWidget(b)
         align_row.addStretch(1)
         lay.addLayout(align_row)
 
         xform_row = QHBoxLayout()
         xform_row.setSpacing(3)
+        self.transform_buttons = {}
         xforms = [
             ("flip-h", "Flip horizontally", self.flip_h),
             ("flip-v", "Flip vertically", self.flip_v),
-            ("rot-ccw", "Rotate 90° counter-clockwise", lambda: self.rotate_selection(-90)),
+            ("rot-ccw", "Rotate 90° counter-clockwise",
+             lambda: self.rotate_selection(-90)),
             ("rot-cw", "Rotate 90° clockwise", lambda: self.rotate_selection(90)),
             ("front", "Bring to front", lambda: self.reorder_selection("front")),
             ("back", "Send to back", lambda: self.reorder_selection("back")),
         ]
         for icon_name, tip, slot in xforms:
-            b = QToolButton()
-            b.setIcon(make_icon(icon_name))
-            b.setIconSize(QSize(18, 18))
-            b.setToolTip(tip)
-            b.setFocusPolicy(Qt.NoFocus)
-            b.clicked.connect(lambda checked=False, s=slot: s())
+            b = self._icon_tool_button(icon_name, tip, slot)
+            self.transform_buttons[icon_name] = b
             xform_row.addWidget(b)
         xform_row.addStretch(1)
-        center_btn = QPushButton("Center on page")
-        center_btn.setObjectName("Tiny")
-        center_btn.setToolTip("Move the selection to the centre of the media")
-        self._no_focus(center_btn)
-        center_btn.clicked.connect(self.center_on_page)
+        center_btn = self._icon_tool_button(
+            "center", "Center on page: move the selection to the centre of the media",
+            self.center_on_page)
+        self.transform_buttons["center"] = center_btn
         xform_row.addWidget(center_btn)
         lay.addLayout(xform_row)
         return card
@@ -639,6 +653,8 @@ class MainWindow(QMainWindow):
             b = QPushButton(text)
             b.setObjectName("Tiny")
             b.setToolTip(tip)
+            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            b.setMinimumWidth(0)
             self._no_focus(b)
             b.clicked.connect(slot)
             row.addWidget(b)

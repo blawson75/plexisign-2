@@ -233,6 +233,34 @@ class UITestCase(unittest.TestCase):
         self.assertIn(" in", self.win.sel_size_lbl.text())
         self.assertIn(" in", self.win.sel_label.text())
 
+    def test_arrange_modify_controls_use_icons_with_tooltips(self):
+        expected = {
+            "weld", "subtract", "intersect", "outline", "simplify",
+            "to-curves", "break-apart", "close-open", "reverse",
+        }
+        self.assertEqual(set(self.win.arrange_buttons), expected)
+        for key, b in self.win.arrange_buttons.items():
+            self.assertEqual(b.text(), "")
+            self.assertFalse(b.icon().isNull(), key)
+            self.assertTrue(b.toolTip(), key)
+            self.assertTrue(b.accessibleName(), key)
+        for group in (self.win.align_buttons, self.win.transform_buttons):
+            self.assertTrue(group)
+            for key, b in group.items():
+                self.assertEqual(b.text(), "")
+                self.assertFalse(b.icon().isNull(), key)
+                self.assertTrue(b.toolTip(), key)
+        self.assertIn("union", self.win.arrange_buttons["weld"].toolTip().lower())
+        self.assertIn("centre of the media",
+                      self.win.transform_buttons["center"].toolTip().lower())
+        # The sidebar content (including all three arrange columns) fits its viewport.
+        viewport = self.win.sidebar_scroll.viewport()
+        self.assertLessEqual(self.win.sidebar_scroll.widget().width(), viewport.width())
+        for key in ("intersect", "to-curves", "reverse"):
+            b = self.win.arrange_buttons[key]
+            right = b.mapTo(viewport, b.rect().topRight()).x()
+            self.assertLessEqual(right, viewport.width(), key)
+
     def test_rulers_stay_visible_and_adapt_to_zoom_and_units(self):
         self.assertTrue(self.win.h_ruler.isVisible())
         self.assertTrue(self.win.v_ruler.isVisible())
