@@ -347,9 +347,21 @@ class DesktopEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             apps = os.path.join(td, "applications")
             icons = os.path.join(td, "icons")
+            system_apps = os.path.join(td, "system-applications")
+            os.makedirs(system_apps)
+            with open(os.path.join(system_apps, "old-plexisign.desktop"), "w",
+                      encoding="utf-8") as fh:
+                fh.write("[Desktop Entry]\nType=Application\nName=PlexiSign\n"
+                         "Exec=PlexiSign\n")
+            with open(os.path.join(system_apps, "other.desktop"), "w",
+                      encoding="utf-8") as fh:
+                fh.write("[Desktop Entry]\nType=Application\nName=Other\n"
+                         "Exec=other\n")
             paths = desktop.install_desktop_entry(
                 root=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                applications_dir=apps, icons_dir=icons)
+                applications_dir=apps, icons_dir=icons,
+                search_dirs=[apps, system_apps])
+            self.assertTrue(paths["desktop"].endswith(desktop.DESKTOP_ID))
             self.assertTrue(os.path.isfile(paths["desktop"]))
             self.assertTrue(os.path.isfile(paths["icon"]))
             mode = os.stat(paths["desktop"]).st_mode
@@ -365,9 +377,24 @@ class DesktopEntryTests(unittest.TestCase):
             self.assertIn("Categories=Graphics;VectorGraphics;", text)
             exec_line = next(line for line in text.splitlines() if line.startswith("Exec="))
             self.assertTrue(exec_line.endswith('" %F'))
+            # Competing PlexiSign entries are masked locally; unrelated entries
+            # and system files are left untouched.
+            self.assertIn(os.path.join(apps, "old-plexisign.desktop"),
+                          paths["masked"])
+            self.assertTrue(os.path.isfile(
+                os.path.join(system_apps, "old-plexisign.desktop")))
+            with open(os.path.join(apps, "old-plexisign.desktop"),
+                      encoding="utf-8") as fh:
+                mask = fh.read()
+            self.assertIn("Hidden=true", mask)
+            self.assertFalse(os.path.exists(os.path.join(apps, "other.desktop")))
+            self.assertIn(os.path.join(apps, desktop.LEGACY_DESKTOP_ID),
+                          paths["masked"])
             desktop.uninstall_desktop_entry(apps, icons)
             self.assertFalse(os.path.exists(paths["desktop"]))
             self.assertFalse(os.path.exists(paths["icon"]))
+            self.assertFalse(os.path.exists(
+                os.path.join(apps, "old-plexisign.desktop")))
             # Uninstalling again is harmless.
             desktop.uninstall_desktop_entry(apps, icons)
 

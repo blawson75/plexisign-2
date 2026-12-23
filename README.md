@@ -179,9 +179,11 @@ To add PlexiSign to the Linux application menu (no root access required):
 .venv/bin/python scripts/install_desktop_entry.py
 ```
 
-This installs `~/.local/share/applications/plexisign.desktop` and the app
-icon under `~/.local/share/icons/hicolor/scalable/apps/`. The menu entry sets
-the project folder as its working directory. PlexiSign should then appear in
+This installs `~/.local/share/applications/com.plexisign.PlexiSign.desktop`
+and the app icon under `~/.local/share/icons/hicolor/scalable/apps/`. The
+menu entry sets the project folder as its working directory and hides any
+competing PlexiSign menu entries (such as an older installed PlexiSign
+package) so the menu launches this version. PlexiSign should then appear in
 your desktop's applications menu and can also be launched by opening
 `.plexisign` or `.svg` files from the file manager. Re-run the installer
 after updating if you installed the menu entry before this change (the
