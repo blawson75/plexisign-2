@@ -438,7 +438,7 @@ class CutterPreviewDialog(QDialog):
         self.margin_default_btn.clicked.connect(lambda checked=False: self.reset_margins())
         mlay.addWidget(self.margin_default_btn)
         self.poll_btn = QPushButton("Poll Size from Cutter")
-        self.poll_btn.setToolTip("Query the cutter over the configured serial port (HP-GL OH;)")
+        self.poll_btn.setToolTip("Query the cutter over the configured USB / serial port (HP-GL OH;)")
         self.poll_btn.setCursor(Qt.PointingHandCursor)
         self.poll_btn.clicked.connect(lambda checked=False: self.poll_size())
         mlay.addWidget(self.poll_btn)
@@ -954,7 +954,7 @@ class CutterPreviewDialog(QDialog):
         if port is not None:
             params["port"] = str(port)
         if not params["port"]:
-            message = "Choose or type a serial port first (use Scan in the Cut / Output panel)."
+            message = "Choose or type a USB / serial port first (use Scan in the Cut / Output panel)."
             self.poll_status.setText(message)
             if not silent:
                 QMessageBox.warning(self, "Poll Size", message)
@@ -1018,7 +1018,7 @@ class CutterPreviewDialog(QDialog):
         if port is not None:
             params["port"] = str(port)
         if not params["port"]:
-            message = "Choose or type a serial port first (use Scan in the Cut / Output panel)."
+            message = "Choose or type a USB / serial port first (use Scan in the Cut / Output panel)."
             self.action_status.setText(message)
             if not silent:
                 QMessageBox.warning(self, "Show Me", message)

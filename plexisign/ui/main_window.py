@@ -754,7 +754,7 @@ class MainWindow(QMainWindow):
 
         sep = QFrame(); sep.setObjectName("Separator"); sep.setFixedHeight(1)
         lay.addWidget(sep)
-        send_title = QLabel("SEND TO CUTTER (SERIAL)")
+        send_title = QLabel("SEND TO CUTTER (USB / SERIAL)")
         send_title.setObjectName("SectionTitle")
         lay.addWidget(send_title)
 
@@ -769,7 +769,7 @@ class MainWindow(QMainWindow):
         port_row.addWidget(self.port_combo, 1)
         self.scan_btn = QPushButton("Scan")
         self.scan_btn.setObjectName("Tiny")
-        self.scan_btn.setToolTip("Scan for serial ports")
+        self.scan_btn.setToolTip("Scan for USB / serial ports")
         self._no_focus(self.scan_btn)
         port_row.addWidget(self.scan_btn)
         lay.addLayout(port_row)
@@ -814,7 +814,7 @@ class MainWindow(QMainWindow):
         self.send_btn = QPushButton(" Send to cutter")
         self.send_btn.setObjectName("Accent")
         self.send_btn.setIcon(make_icon("send", color="#ffffff"))
-        self.send_btn.setToolTip("Send the cutter file directly to the selected serial port")
+        self.send_btn.setToolTip("Send the cutter file directly to the selected USB / serial port")
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.setMinimumHeight(30)
         self._no_focus(self.send_btn)
@@ -2227,9 +2227,9 @@ class MainWindow(QMainWindow):
             self.updating = prev
         if not initial:
             if ports:
-                self.show_status(f"Found {len(ports)} serial port(s): " + ", ".join(p["device"] for p in ports))
+                self.show_status(f"Found {len(ports)} USB / serial port(s): " + ", ".join(p["device"] for p in ports))
             else:
-                self.show_status("No serial ports detected. Connect the cutter and press Scan, or type its device path.")
+                self.show_status("No USB / serial ports detected. Connect the cutter and press Scan, or type its device path.")
 
     def _on_port_text(self, text):
         if self.updating:
@@ -2320,7 +2320,7 @@ class MainWindow(QMainWindow):
         port = self.port_combo.currentText().strip()
         if not port:
             QMessageBox.warning(self, "Send to cutter",
-                                "Choose or type a serial port first (use Scan to look for connected cutters).")
+                                "Choose or type a USB / serial port first (use Scan to look for connected cutters).")
             return
         tp, out = self._build_cutter_output()
         if tp is None:

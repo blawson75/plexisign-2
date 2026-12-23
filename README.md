@@ -2,7 +2,7 @@
 
 An original, clean-room desktop vector sign-design and vinyl-cutter application.
 Draw and edit vector artwork, set type that is cut as real outlines, inspect the
-cut order, and send plotter output straight to a serial cutter.
+cut order, and send plotter output straight to a cutter over USB or serial.
 
 ![PlexiSign design view](docs/screenshots/design.png)
 
@@ -94,8 +94,8 @@ cut order, and send plotter output straight to a serial cutter.
 - **Cutter preview / Production Manager** — open from *Cut / Output* to lay
   out the actual cut job on a substrate before output. Choose a media preset
   (design page, A4, A3, Letter, 12 × 12 in, 24 in roll) or enter a custom
-  media width/height, **Poll Size from Cutter** over the configured serial
-  port (HP-GL `OH;`), rotate in 90° steps (CW/CCW), mirror horizontally or
+  media width/height, **Poll Size from Cutter** over the configured USB /
+  serial port (HP-GL `OH;`), rotate in 90° steps (CW/CCW), mirror horizontally or
   vertically, set scale or output job width/height, fit to media, centre or
   align the job with the nine position presets, drag the job directly in the
   preview, and add copies with X/Y spacing. The preview shows the substrate,
@@ -106,7 +106,7 @@ cut order, and send plotter output straight to a serial cutter.
   box to the cutter for alignment. Preview/job settings are saved in project
   files, and Save cutter file / Send to cutter use the same transformed job.
 - **Startup preferences** — the cutter profile, speed/force, overcut and origin,
-  sorting/colour-pass options, serial port and framing, cutter-preview
+  sorting/colour-pass options, USB / serial port and framing, cutter-preview
   substrate/job layout including left/right roller margins, unit system,
   proportional-resize toggle and cutting-grid choice are saved automatically
   as you change them. Tick **Make Default** next to *Cutter / language* to save
@@ -120,8 +120,8 @@ cut order, and send plotter output straight to a serial cutter.
   folder); set `PLEXISIGN_PREFS_PATH` to override the location, or delete the
   file to reset to factory defaults.
 - **Save cutter file** — `.plt` / `.gcode` with a suggested filename.
-- **Direct serial send** — scan ports; choose baud rate, data bits, parity,
-  stop bits and flow control (none / XON-XOFF / RTS-CTS / DSR-DTR); then send
+- **Direct USB / serial send** — scan USB / serial ports; choose baud rate,
+  data bits, parity, stop bits and flow control (none / XON-XOFF / RTS-CTS / DSR-DTR); then send
   on a background thread with a progress bar. Ports may also be typed manually
   (e.g. `/dev/ttyUSB0`, `COM3`, or a pseudo-terminal for testing).
 - **Automatic updates** — PlexiSign checks for updates each time it starts and
@@ -233,7 +233,7 @@ it:
    roller margins, rotate/mirror/scale the job, position it in the usable
    area, and add spaced copies. Check the job fits and use **Show Me** for a
    pen-up outline if you want to align the media.
-8. Save the cutter file, or pick a serial port and press **Send to cutter**.
+8. Save the cutter file, or pick a USB / serial port and press **Send to cutter**.
    Both write the same transformed job shown in the cutter preview.
 
 ## Keyboard shortcuts
@@ -333,7 +333,7 @@ mapping has not been verified for this model.
 - **Sort contours** picks the nearest uncut contour using pen-up travel;
   **Unify cut direction** keeps outer contours and holes cutting in opposite
   directions, which matters for vinyl that is weeded by hand.
-- Serial sending needs access to the device node. On Linux add yourself to the
+- USB / serial sending needs access to the device node. On Linux add yourself to the
   `dialout` group (`sudo usermod -aG dialout $USER`, then log in again). A
   typical setup is 9600 baud, 8N1, no flow control, or hardware flow control
   where the cutter requires it.
@@ -378,7 +378,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
   transforms (substrate sizing, rotation, mirroring, scaling, positioning,
   copies/spacing, Show Me), media-size response parsing and polling, bitmap
   tracing (holes, scaling, invert, transparency, simplification, error cases),
-  serial send through a real pseudo-terminal, update checking/installing and
+  USB / serial send through a real pseudo-terminal, update checking/installing and
   restart command generation.
 - `tests/test_ui.py` — drives the actual Qt window offscreen with synthetic
   mouse and key events: drawing primitives, pen curves, selection, scaling,
