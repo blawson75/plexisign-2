@@ -1279,6 +1279,103 @@ class UITestCase(unittest.TestCase):
             dlg.deleteLater()
             app.processEvents()
 
+    def test_cutter_preview_track_margins_profile_controls_and_usable_area(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        self.make_rect(0, 50, 100, 100)
+        idx = self.win.profile_combo.findData("lynx_s60")
+        self.win.profile_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.assertEqual(cutters.side_margins(self.win.doc["settings"]),
+                         (15.0, 15.0))
+        dlg = CutterPreviewDialog(self.win, self.win.doc)
+        try:
+            dlg.resize(1120, 720)
+            dlg.show()
+            app.processEvents()
+            values = dlg.values()
+            self.assertAlmostEqual(values["media_margin_left"], 15.0, places=2)
+            self.assertAlmostEqual(values["media_margin_right"], 15.0, places=2)
+            data = dlg.preview()
+            self.assertEqual(data["margins"], {"left": 15.0, "right": 15.0})
+            self.assertEqual(data["usable"]["x"], 15.0)
+            self.assertEqual(data["usable"]["w"], 570.0)
+            self.assertTrue(data["in_margin"])
+            self.assertFalse(data["outside_media"])
+            self.assertFalse(data["fits"])
+            self.assertIn("Track margins", dlg.info_label.text())
+            self.assertIn("roller/track margin", dlg.info_label.text())
+            left_rect, right_rect = dlg.preview_widget.margin_rects()
+            self.assertGreater(left_rect.width(), 0.0)
+            self.assertGreater(right_rect.width(), 0.0)
+            self.assertAlmostEqual(left_rect.width(), right_rect.width(), places=2)
+            self.assertLess(left_rect.right(), right_rect.left())
+
+            # Margins are editable and reset to the cutter profile default.
+            dlg.margin_left_spin.setValue(0.0)
+            dlg.margin_right_spin.setValue(0.0)
+            app.processEvents()
+            self.assertEqual(dlg.values()["media_margin_left"], 0.0)
+            self.assertEqual(dlg.values()["media_margin_right"], 0.0)
+            self.assertTrue(dlg.preview()["fits"])
+            dlg.reset_margins()
+            app.processEvents()
+            self.assertAlmostEqual(dlg.values()["media_margin_left"], 15.0, places=2)
+            self.assertAlmostEqual(dlg.values()["media_margin_right"], 15.0, places=2)
+            self.assertFalse(dlg.preview()["fits"])
+
+            # Fit and centre use the usable area between asymmetric margins.
+            dlg.margin_left_spin.setValue(60.0)
+            dlg.margin_right_spin.setValue(20.0)
+            dlg.media_w_spin.setValue(400.0)
+            dlg.media_h_spin.setValue(300.0)
+            app.processEvents()
+            dlg.fit_btn.click()
+            app.processEvents()
+            bb = dlg.preview()["job"]["all_bbox"]
+            self.assertTrue(dlg.preview()["fits"])
+            self.assertGreaterEqual(bb[0], 60.0 - 1e-3)
+            self.assertLessEqual(bb[2], 380.0 + 1e-3)
+            dlg.center_media_btn.click()
+            app.processEvents()
+            bb = dlg.preview()["job"]["all_bbox"]
+            self.assertAlmostEqual((bb[0] + bb[2]) / 2.0, 220.0, delta=0.1)
+            self.assertAlmostEqual((bb[1] + bb[3]) / 2.0, 150.0, delta=0.1)
+        finally:
+            dlg.deleteLater()
+            app.processEvents()
+
+    def test_cutter_preview_margins_persist_and_follow_profile_switch(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        self.make_rect(50, 50, 150, 100)
+        idx = self.win.profile_combo.findData("graphtec")
+        self.win.profile_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.assertEqual(cutters.side_margins(self.win.doc["settings"]),
+                         (15.0, 15.0))
+        values = {
+            "media_w": 600.0, "media_h": 600.0,
+            "media_margin_left": 20.0, "media_margin_right": 10.0,
+            "job_x": 20.0, "job_y": 30.0,
+        }
+        with mock.patch.object(CutterPreviewDialog, "exec", return_value=QDialog.Accepted), \
+             mock.patch.object(CutterPreviewDialog, "values", return_value=values):
+            self.assertTrue(self.win.open_cutter_preview())
+        app.processEvents()
+        self.assertEqual(self.win.doc["settings"]["media_margin_left"], 20.0)
+        self.assertEqual(self.win.doc["settings"]["media_margin_right"], 10.0)
+
+        # Custom margins survive a profile switch; inherited defaults follow it.
+        self.win.profile_combo.setCurrentIndex(self.win.profile_combo.findData("summa"))
+        app.processEvents()
+        self.assertEqual(cutters.side_margins(self.win.doc["settings"]),
+                         (20.0, 10.0))
+        self.win.doc["settings"]["media_margin_left"] = None
+        self.win.doc["settings"]["media_margin_right"] = None
+        self.win.profile_combo.setCurrentIndex(self.win.profile_combo.findData("lynx_s60"))
+        app.processEvents()
+        self.assertEqual(cutters.side_margins(self.win.doc["settings"]),
+                         (15.0, 15.0))
+
     def test_cutter_preview_feed_direction_points_up(self):
         from plexisign.ui.cutter_preview import CutterPreviewWidget
         widget = CutterPreviewWidget()
@@ -1309,9 +1406,10 @@ class UITestCase(unittest.TestCase):
         app.processEvents()
         dlg = CutterPreviewDialog(self.win, self.win.doc)
         try:
-            for spin in (dlg.media_w_spin, dlg.media_h_spin, dlg.job_x_spin,
-                         dlg.job_y_spin, dlg.job_w_spin, dlg.job_h_spin,
-                         dlg.spacing_x_spin, dlg.spacing_y_spin):
+            for spin in (dlg.media_w_spin, dlg.media_h_spin,
+                         dlg.margin_left_spin, dlg.margin_right_spin,
+                         dlg.job_x_spin, dlg.job_y_spin, dlg.job_w_spin,
+                         dlg.job_h_spin, dlg.spacing_x_spin, dlg.spacing_y_spin):
                 self.assertEqual(spin.suffix(), " in")
             self.assertAlmostEqual(dlg.media_w_spin.value(), 600.0 / 25.4, places=2)
             self.assertAlmostEqual(dlg.values()["job_x"], sb[0], delta=0.1)
@@ -1320,6 +1418,8 @@ class UITestCase(unittest.TestCase):
 
             dlg.media_w_spin.setValue(10.0)
             dlg.media_h_spin.setValue(20.0)
+            dlg.margin_left_spin.setValue(0.5)
+            dlg.margin_right_spin.setValue(0.25)
             dlg.job_x_spin.setValue(1.0)
             dlg.job_y_spin.setValue(0.5)
             dlg.spacing_x_spin.setValue(0.25)
@@ -1328,6 +1428,8 @@ class UITestCase(unittest.TestCase):
             values = dlg.values()
             self.assertAlmostEqual(values["media_w"], 254.0, places=2)
             self.assertAlmostEqual(values["media_h"], 508.0, places=2)
+            self.assertAlmostEqual(values["media_margin_left"], 12.7, places=2)
+            self.assertAlmostEqual(values["media_margin_right"], 6.35, places=2)
             self.assertAlmostEqual(values["job_x"], 25.4, places=2)
             self.assertAlmostEqual(values["job_y"], 12.7, places=2)
             self.assertAlmostEqual(values["copy_spacing_x"], 6.35, places=2)
@@ -1364,6 +1466,7 @@ class UITestCase(unittest.TestCase):
         self.make_rect(50, 50, 150, 100)
         new_values = {
             "media_w": 400.0, "media_h": 300.0,
+            "media_margin_left": 12.0, "media_margin_right": 8.0,
             "job_rotate": 90, "job_mirror_h": True, "job_mirror_v": False,
             "job_scale": 0.5, "job_x": 20.0, "job_y": 30.0,
             "copies": 2, "copy_spacing_x": 5.0, "copy_spacing_y": 0.0,
@@ -1392,6 +1495,7 @@ class UITestCase(unittest.TestCase):
         self.win.undo()
         app.processEvents()
         self.assertIsNone(self.win.doc["settings"].get("media_w"))
+        self.assertIsNone(self.win.doc["settings"].get("media_margin_left"))
         self.assertEqual(self.win.doc["settings"]["copies"], 1)
 
     def test_startup_preferences_persist_across_windows_and_new_documents(self):
@@ -1417,6 +1521,7 @@ class UITestCase(unittest.TestCase):
 
         job_values = {
             "media_w": 400.0, "media_h": 300.0,
+            "media_margin_left": 12.0, "media_margin_right": 8.0,
             "job_rotate": 90, "job_mirror_h": True, "job_mirror_v": False,
             "job_scale": 0.75, "job_x": 20.0, "job_y": 30.0,
             "copies": 2, "copy_spacing_x": 5.0, "copy_spacing_y": 6.0,

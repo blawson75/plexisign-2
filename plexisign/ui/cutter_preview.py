@@ -5,8 +5,8 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen,
-                           QPolygonF)
+from PySide6.QtGui import (QBrush, QColor, QFont, QPainter, QPainterPath,
+                           QPen, QPolygonF)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QMessageBox, QPushButton, QScrollArea,
@@ -72,6 +72,22 @@ class CutterPreviewWidget(QWidget):
     def to_world(self, px, py):
         ox, oy, scale, _, _ = self._layout()
         return (float(px) - ox) / max(scale, 1e-9), (float(py) - oy) / max(scale, 1e-9)
+
+    def margin_rects(self):
+        """Return the left and right roller/track margin bands in widget coords."""
+        data = self.preview_data or {}
+        margins = data.get("margins") or {}
+        ox, oy, scale, mw, mh = self._layout()
+        left_mm = max(0.0, float(margins.get("left", 0.0) or 0.0))
+        right_mm = max(0.0, float(margins.get("right", 0.0) or 0.0))
+        left_mm = min(left_mm, mw)
+        right_mm = min(right_mm, max(0.0, mw - left_mm))
+        left_px = left_mm * scale
+        right_px = right_mm * scale
+        height = mh * scale
+        left_rect = QRectF(ox, oy, left_px, height)
+        right_rect = QRectF(ox + mw * scale - right_px, oy, right_px, height)
+        return left_rect, right_rect
 
     def _feed_arrow_geometry(self):
         """Return the upward feed-direction shaft and arrowhead in widget coords."""
@@ -166,6 +182,28 @@ class CutterPreviewWidget(QWidget):
                 guard += 1
             p.restore()
 
+            # Shade the non-cuttable roller/track margins on both edges.
+            left_rect, right_rect = self.margin_rects()
+            if not left_rect.isEmpty() or not right_rect.isEmpty():
+                p.save()
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(100, 116, 139, 46))
+                for rect in (left_rect, right_rect):
+                    if not rect.isEmpty():
+                        p.drawRect(rect)
+                p.setBrush(QBrush(QColor(100, 116, 139, 90), Qt.BDiagPattern))
+                for rect in (left_rect, right_rect):
+                    if not rect.isEmpty():
+                        p.drawRect(rect)
+                p.setPen(QPen(QColor("#64748b"), 1.0, Qt.DashLine))
+                if not left_rect.isEmpty():
+                    p.drawLine(QPointF(left_rect.right(), oy),
+                               QPointF(left_rect.right(), oy + mh * scale))
+                if not right_rect.isEmpty():
+                    p.drawLine(QPointF(right_rect.left(), oy),
+                               QPointF(right_rect.left(), oy + mh * scale))
+                p.restore()
+
         data = self.preview_data
         contours = []
         if data:
@@ -230,8 +268,11 @@ class CutterPreviewWidget(QWidget):
             f.setBold(True)
             p.setFont(f)
             p.setPen(QColor("#b91c1c"))
+            warning = "Job extends beyond the substrate"
+            if data.get("in_margin") and not data.get("outside_media"):
+                warning = "Job enters the roller / track margin"
             p.drawText(QRectF(ox, oy + 4.0, mw * scale, 20.0),
-                       Qt.AlignCenter, "Job extends beyond the substrate")
+                       Qt.AlignCenter, warning)
 
         # Substrate dimensions and feed direction.
         units = self.units
@@ -243,8 +284,21 @@ class CutterPreviewWidget(QWidget):
         f.setPixelSize(10)
         p.setFont(f)
         p.setPen(QColor("#475569"))
+        margins = (data or {}).get("margins") or {}
+        margin_left = max(0.0, float(margins.get("left", 0.0) or 0.0))
+        margin_right = max(0.0, float(margins.get("right", 0.0) or 0.0))
+        if margin_left > 1e-9 or margin_right > 1e-9:
+            if units is not None:
+                margin_label = (f" · track margins L {units.label(margin_left, 1)}"
+                                f" / R {units.label(margin_right, 1)}")
+            else:
+                margin_label = (f" · track margins L {margin_left:.1f}"
+                                f" / R {margin_right:.1f} mm")
+        else:
+            margin_label = ""
         p.drawText(QRectF(ox, oy + mh * scale + 6.0, mw * scale, 16.0),
-                   Qt.AlignHCenter | Qt.AlignTop, f"Substrate {media_label}")
+                   Qt.AlignHCenter | Qt.AlignTop,
+                   f"Substrate {media_label}{margin_label}")
 
         # Upward feed-direction arrow below the bottom-left of the substrate.
         shaft, head = self._feed_arrow_geometry()
@@ -292,6 +346,9 @@ class CutterPreviewDialog(QDialog):
         base_media_h = self._base_settings.get("media_h")
         media_w = self.page["w"] if base_media_w is None or float(base_media_w) <= 0 else float(base_media_w)
         media_h = self.page["h"] if base_media_h is None or float(base_media_h) <= 0 else float(base_media_h)
+        profile = cutters.get_profile(self._base_settings.get("profile", "hpgl"))
+        self._profile_margins = cutters.profile_margins(profile)
+        margin_left, margin_right = cutters.side_margins(self._base_settings)
         base_job_x = self._base_settings.get("job_x")
         base_job_y = self._base_settings.get("job_y")
         job_x = (raw_bbox[0] if raw_bbox else 0.0) if base_job_x is None else float(base_job_x)
@@ -347,16 +404,39 @@ class CutterPreviewDialog(QDialog):
         mgrid.setVerticalSpacing(6)
         mw_lbl = QLabel("Media width"); mw_lbl.setObjectName("Muted")
         mh_lbl = QLabel("Media height"); mh_lbl.setObjectName("Muted")
+        profile_margin_label = (
+            f"{self._profile_margins[0]:g} / {self._profile_margins[1]:g} mm")
         self.media_w_spin = QDoubleSpinBox()
         self.media_h_spin = QDoubleSpinBox()
         self._units.register(self.media_w_spin, 1.0, 100000.0, 1, 10.0, media_w)
         self._units.register(self.media_h_spin, 1.0, 100000.0, 1, 10.0, media_h)
+        mlgrid_lbl = QLabel("Left margin"); mlgrid_lbl.setObjectName("Muted")
+        mrgrid_lbl = QLabel("Right margin"); mrgrid_lbl.setObjectName("Muted")
+        self.margin_left_spin = QDoubleSpinBox()
+        self.margin_right_spin = QDoubleSpinBox()
+        self._units.register(self.margin_left_spin, 0.0, 100000.0, 1, 1.0, margin_left)
+        self._units.register(self.margin_right_spin, 0.0, 100000.0, 1, 1.0, margin_right)
+        self.margin_left_spin.setToolTip(
+            "Non-cuttable roller/track margin at the left edge of the substrate")
+        self.margin_right_spin.setToolTip(
+            "Non-cuttable roller/track margin at the right edge of the substrate")
         mgrid.addWidget(mw_lbl, 0, 0)
         mgrid.addWidget(self.media_w_spin, 0, 1)
         mgrid.addWidget(mh_lbl, 1, 0)
         mgrid.addWidget(self.media_h_spin, 1, 1)
+        mgrid.addWidget(mlgrid_lbl, 2, 0)
+        mgrid.addWidget(self.margin_left_spin, 2, 1)
+        mgrid.addWidget(mrgrid_lbl, 3, 0)
+        mgrid.addWidget(self.margin_right_spin, 3, 1)
         mgrid.setColumnStretch(1, 1)
         mlay.addLayout(mgrid)
+        self.margin_default_btn = QPushButton("Use cutter margins")
+        self.margin_default_btn.setToolTip(
+            f"Reset roller/track margins to the {profile['name']} defaults "
+            f"({profile_margin_label})")
+        self.margin_default_btn.setCursor(Qt.PointingHandCursor)
+        self.margin_default_btn.clicked.connect(lambda checked=False: self.reset_margins())
+        mlay.addWidget(self.margin_default_btn)
         self.poll_btn = QPushButton("Poll Size from Cutter")
         self.poll_btn.setToolTip("Query the cutter over the configured serial port (HP-GL OH;)")
         self.poll_btn.setCursor(Qt.PointingHandCursor)
@@ -484,7 +564,8 @@ class CutterPreviewDialog(QDialog):
         self.reset_pos_btn.setToolTip("Return the job to its original position on the design page")
         self.reset_pos_btn.clicked.connect(self.reset_position)
         self.center_media_btn = QPushButton("Centre on media")
-        self.center_media_btn.setToolTip("Centre the entire job (including copies) on the substrate")
+        self.center_media_btn.setToolTip(
+            "Centre the entire job (including copies) in the usable cutting area")
         self.center_media_btn.clicked.connect(lambda: self.position_job("c"))
         prow.addWidget(self.reset_pos_btn)
         prow.addWidget(self.center_media_btn)
@@ -548,6 +629,8 @@ class CutterPreviewDialog(QDialog):
         # Signals (connect after initial values so startup does not flicker).
         self.media_w_spin.valueChanged.connect(self._on_media_edited)
         self.media_h_spin.valueChanged.connect(self._on_media_edited)
+        self.margin_left_spin.valueChanged.connect(self._refresh_preview)
+        self.margin_right_spin.valueChanged.connect(self._refresh_preview)
         self.job_x_spin.valueChanged.connect(self._on_job_spin_edited)
         self.job_y_spin.valueChanged.connect(self._on_job_spin_edited)
         self.spacing_x_spin.valueChanged.connect(self._refresh_preview)
@@ -583,6 +666,8 @@ class CutterPreviewDialog(QDialog):
         return {
             "media_w": self._units.mm(self.media_w_spin),
             "media_h": self._units.mm(self.media_h_spin),
+            "media_margin_left": self._units.mm(self.margin_left_spin),
+            "media_margin_right": self._units.mm(self.margin_right_spin),
             "job_x": self._units.mm(self.job_x_spin),
             "job_y": self._units.mm(self.job_y_spin),
             "job_rotate": int(self._rotate),
@@ -630,12 +715,20 @@ class CutterPreviewDialog(QDialog):
         self._units.set_mm(self.job_w_spin, float(job.get("w", 0.0)))
         self._units.set_mm(self.job_h_spin, float(job.get("h", 0.0)))
         fits = bool(data.get("fits", True))
+        margins = data.get("margins") or {}
+        usable = data.get("usable") or {}
         lines = [
             f"Substrate: {units.label(media.get('w', 0.0), 1)} × {units.label(media.get('h', 0.0), 1)}",
+            f"Track margins: L {units.label(margins.get('left', 0.0), 1)}"
+            f"  ·  R {units.label(margins.get('right', 0.0), 1)}"
+            f"  ·  Usable width {units.label(usable.get('w', 0.0), 1)}",
             f"Contours: {stats.get('contours', 0)}  ·  Cut: {units.label(stats.get('cut_length_mm', 0.0), 1)}",
         ]
         if not fits:
-            lines.append("Warning: the job or copies extend beyond the substrate.")
+            if data.get("in_margin") and not data.get("outside_media"):
+                lines.append("Warning: the job or copies enter the roller/track margin.")
+            else:
+                lines.append("Warning: the job or copies extend beyond the substrate.")
         self.info_label.setText("\n".join(lines))
         if not fits:
             self.info_label.setStyleSheet("color: #b91c1c;")
@@ -659,6 +752,16 @@ class CutterPreviewDialog(QDialog):
         try:
             self._units.set_mm(self.media_w_spin, float(w))
             self._units.set_mm(self.media_h_spin, float(h))
+        finally:
+            self._updating = False
+        self._refresh_preview()
+
+    def reset_margins(self):
+        """Restore the selected cutter profile's default left/right margins."""
+        self._updating = True
+        try:
+            self._units.set_mm(self.margin_left_spin, self._profile_margins[0])
+            self._units.set_mm(self.margin_right_spin, self._profile_margins[1])
         finally:
             self._updating = False
         self._refresh_preview()
@@ -728,6 +831,11 @@ class CutterPreviewDialog(QDialog):
         media_h = self._units.mm(self.media_h_spin)
         if media_w <= 0 or media_h <= 0:
             return
+        margin_left = self._units.mm(self.margin_left_spin)
+        margin_right = self._units.mm(self.margin_right_spin)
+        usable_w = media_w - margin_left - margin_right
+        if usable_w <= 1e-9:
+            return
         # Measure the job (including copies/spacing) with the current
         # rotation/mirroring at 100% scale anchored at the substrate origin.
         settings = {**self._base_settings, **self.values(),
@@ -740,7 +848,10 @@ class CutterPreviewDialog(QDialog):
         jh = float(all_bbox[3]) - float(all_bbox[1])
         if jw <= 1e-9 or jh <= 1e-9:
             return
-        factor = min(media_w / jw, media_h / jh)
+        factor = min(usable_w / jw, media_h / jh)
+        # The scale field is shown to 0.1%; round down so fitting cannot creep
+        # past the usable substrate edge into the margin.
+        factor = math.floor(factor * 1000.0) / 1000.0
         factor = max(0.01, min(100.0, factor))
         self._updating = True
         try:
@@ -776,9 +887,15 @@ class CutterPreviewDialog(QDialog):
             return
         mw = float(media.get("w", 0.0))
         mh = float(media.get("h", 0.0))
+        margins = data.get("margins") or {}
+        margin_left = max(0.0, float(margins.get("left", 0.0) or 0.0))
+        margin_right = max(0.0, float(margins.get("right", 0.0) or 0.0))
+        usable_w = max(0.0, mw - margin_left - margin_right)
         bw = all_bbox[2] - all_bbox[0]
         bh = all_bbox[3] - all_bbox[1]
-        x_target = {"l": 0.0, "c": (mw - bw) / 2.0, "r": mw - bw}
+        x_target = {"l": margin_left,
+                    "c": margin_left + (usable_w - bw) / 2.0,
+                    "r": mw - margin_right - bw}
         y_target = {"t": 0.0, "c": (mh - bh) / 2.0, "b": mh - bh}
         col = {"tl": "l", "cl": "l", "bl": "l",
                "tc": "c", "c": "c", "bc": "c",

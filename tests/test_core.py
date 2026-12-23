@@ -243,6 +243,51 @@ class ProductionPreviewTests(unittest.TestCase):
         self.assertFalse(pover["fits"])
         self.assertTrue(pover["overflow"])
 
+    def test_profile_track_margins_and_configurable_side_margins(self):
+        self.assertEqual(cutters.profile_margins("hpgl"), (0.0, 0.0))
+        self.assertEqual(cutters.profile_margins("gcode"), (0.0, 0.0))
+        self.assertEqual(cutters.profile_margins("lynx_s60"), (15.0, 15.0))
+        self.assertEqual(cutters.profile_margins("roland"), (13.0, 13.0))
+        self.assertEqual(cutters.profile_margins("graphtec"), (15.0, 15.0))
+        self.assertEqual(cutters.profile_margins("summa"), (25.0, 25.0))
+
+        doc = new_document(300, 200)
+        doc["shapes"].append(rect_shape(5, 50, 50, 20))
+        lynx = {**doc["settings"], "profile": "lynx_s60"}
+        preview = cutters.build_preview(doc["shapes"], doc["page"], lynx)
+        self.assertEqual(preview["margins"], {"left": 15.0, "right": 15.0})
+        self.assertEqual(preview["usable"], {"x": 15.0, "y": 0.0,
+                                             "w": 270.0, "h": 200.0})
+        self.assertTrue(preview["in_margin"])
+        self.assertFalse(preview["outside_media"])
+        self.assertFalse(preview["fits"])
+        self.assertTrue(preview["overflow"])
+
+        # Explicit side margins override the selected cutter profile.
+        custom = {**lynx, "media_margin_left": 0.0, "media_margin_right": 0.0}
+        preview2 = cutters.build_preview(doc["shapes"], doc["page"], custom)
+        self.assertEqual(preview2["margins"], {"left": 0.0, "right": 0.0})
+        self.assertEqual(preview2["usable"]["w"], 300.0)
+        self.assertTrue(preview2["fits"])
+        self.assertFalse(preview2["overflow"])
+
+        # Asymmetric right margin catches a job inside the media but in the track.
+        doc["shapes"] = [rect_shape(260, 50, 20, 20)]
+        asymmetric = {**lynx, "media_margin_right": 25.0}
+        preview3 = cutters.build_preview(doc["shapes"], doc["page"], asymmetric)
+        self.assertEqual(preview3["margins"], {"left": 15.0, "right": 25.0})
+        self.assertEqual(preview3["usable"]["w"], 260.0)
+        self.assertFalse(preview3["outside_media"])
+        self.assertTrue(preview3["in_margin"])
+        self.assertFalse(preview3["fits"])
+
+        # A generic profile with no documented roller margin leaves edges usable.
+        edge = new_document(100, 100)
+        edge["shapes"].append(rect_shape(0, 0, 10, 10))
+        hpgl = cutters.build_preview(edge["shapes"], edge["page"], edge["settings"])
+        self.assertEqual(hpgl["margins"], {"left": 0.0, "right": 0.0})
+        self.assertTrue(hpgl["fits"])
+
     def test_job_copies_spacing_and_show_me_output(self):
         doc = new_document(200, 200)
         doc["shapes"].append(rect_shape(0, 0, 10, 10))
@@ -283,6 +328,7 @@ class PreferencesTests(unittest.TestCase):
                 "overcut": 0.3, "origin_x": 1.5, "origin_y": -2.0,
                 "sort": False, "unify": False, "by_color": True,
                 "media_w": 609.6, "media_h": 3048.0,
+                "media_margin_left": 12.0, "media_margin_right": 18.0,
                 "job_rotate": 450, "job_mirror_h": True, "job_mirror_v": False,
                 "job_scale": 0.5, "job_x": 12.0, "job_y": 34.0,
                 "copies": 3, "copy_spacing_x": 5.0, "copy_spacing_y": 7.0,
@@ -310,6 +356,8 @@ class PreferencesTests(unittest.TestCase):
             self.assertTrue(settings["by_color"])
             self.assertEqual(settings["media_w"], 609.6)
             self.assertEqual(settings["media_h"], 3048.0)
+            self.assertEqual(settings["media_margin_left"], 12.0)
+            self.assertEqual(settings["media_margin_right"], 18.0)
             self.assertEqual(settings["job_rotate"], 90)
             self.assertTrue(settings["job_mirror_h"])
             self.assertFalse(settings["job_mirror_v"])
@@ -333,6 +381,12 @@ class PreferencesTests(unittest.TestCase):
             })
             self.assertEqual(clean, {"job_rotate": 0})
 
+            self.assertEqual(preferences.sanitize_settings({
+                "media_margin_left": -1, "media_margin_right": "bad",
+            }), {})
+            self.assertEqual(preferences.sanitize_settings({
+                "media_margin_left": 0.0, "media_margin_right": None,
+            }), {"media_margin_left": 0.0, "media_margin_right": None})
             self.assertEqual(preferences.load_preferences(os.path.join(td, "missing.json")), {})
             bad = os.path.join(td, "bad.json")
             with open(bad, "w", encoding="utf-8") as fh:
@@ -759,6 +813,7 @@ class FormatTests(unittest.TestCase):
         doc["shapes"].append(rect_shape(50, 50, 100, 50))
         doc["settings"].update({
             "media_w": 609.6, "media_h": 3048.0,
+            "media_margin_left": 11.0, "media_margin_right": 19.0,
             "job_rotate": 90, "job_mirror_h": True, "job_mirror_v": False,
             "job_scale": 0.75, "job_x": 12.0, "job_y": 34.0,
             "copies": 4, "copy_spacing_x": 5.0, "copy_spacing_y": 7.0,
@@ -767,7 +822,8 @@ class FormatTests(unittest.TestCase):
             p = os.path.join(td, "production.plexisign")
             formats.save_project(doc, p)
             loaded = formats.load_project(p)
-        for key in ("media_w", "media_h", "job_rotate", "job_mirror_h",
+        for key in ("media_w", "media_h", "media_margin_left",
+                    "media_margin_right", "job_rotate", "job_mirror_h",
                     "job_mirror_v", "job_scale", "job_x", "job_y", "copies",
                     "copy_spacing_x", "copy_spacing_y"):
             self.assertEqual(loaded["settings"][key], doc["settings"][key])

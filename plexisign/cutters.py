@@ -26,6 +26,8 @@ PROFILES = {
         "force_range": (1, 8),
         "speed_hint": "cm/s",
         "size_query": "OH;",
+        "margin_left_mm": 0.0,
+        "margin_right_mm": 0.0,
         "note": "Classic HP-GL/2 pen commands (PU/PD), 40 units per mm.",
     },
     "lynx_s60": {
@@ -48,9 +50,13 @@ PROFILES = {
             "stop_bits": 1,
             "flow": "none",
         },
+        "margin_left_mm": 15.0,
+        "margin_right_mm": 15.0,
         "note": ("Exact-model documentation verifies HP-GL/HP-GL/2 over "
                  "RS-232C and 9600/8/N/1/no-handshake defaults. Output uses "
-                 "PlexiSign's conservative generic HP-GL envelope."),
+                 "PlexiSign's conservative generic HP-GL envelope. Default "
+                 "track margin is 15 mm per side (manual: 0.5-15 mm for rolls "
+                 "under 4 m; at least 25 mm for longer rolls)."),
     },
     "roland": {
         "name": "Roland CAMM-1 (RML-1)",
@@ -65,7 +71,12 @@ PROFILES = {
         "force_range": (1, 8),
         "speed_hint": "cm/s",
         "size_query": "OH;",
-        "note": "RML-1 style HP-GL subset; set the blade force on the cutter too.",
+        "margin_left_mm": 13.0,
+        "margin_right_mm": 13.0,
+        "note": ("RML-1 style HP-GL subset; set the blade force on the cutter too. "
+                 "Default track margin is 13 mm per side (CX-24 584 mm max "
+                 "cutting width on 610 mm media; manual notes 1 mm inside the "
+                 "pinch rollers and 25 mm side margins for long rolls)."),
     },
     "graphtec": {
         "name": "Graphtec GP-GL",
@@ -80,7 +91,11 @@ PROFILES = {
         "force_range": (1, 38),
         "speed_hint": "cm/s",
         "size_query": "OH;",
-        "note": "GP-GL commands in 0.025 mm units. Force range 1-38.",
+        "margin_left_mm": 15.0,
+        "margin_right_mm": 15.0,
+        "note": ("GP-GL commands in 0.025 mm units. Force range 1-38. "
+                 "Default track margin is 15 mm per side (CE6000 normal-mode "
+                 "left/right cutting margin)."),
     },
     "summa": {
         "name": "Summa HP-GL",
@@ -95,7 +110,11 @@ PROFILES = {
         "force_range": (1, 8),
         "speed_hint": "cm/s",
         "size_query": "OH;",
-        "note": "Standard HP-GL command set used by Summa cutters.",
+        "margin_left_mm": 25.0,
+        "margin_right_mm": 25.0,
+        "note": ("Standard HP-GL command set used by Summa cutters. Default "
+                 "track margin is 25 mm per side (S Class 2 minimum left/right "
+                 "pinch-roller margin)."),
     },
     "gcode": {
         "name": "G-code (CNC / pen plotter)",
@@ -107,6 +126,8 @@ PROFILES = {
         "force_range": (0, 10),
         "speed_hint": "mm/min",
         "size_query": None,
+        "margin_left_mm": 0.0,
+        "margin_right_mm": 0.0,
         "note": "Metric G21/G90 G-code. Z-0.5 is down, Z3 is up. Speed is feed rate.",
     },
 }
@@ -119,6 +140,8 @@ DEFAULT_SETTINGS = {
     # design page" (or the artwork's bounding-box origin) for compatibility
     # with projects created before the cutter preview existed.
     "media_w": None, "media_h": None,
+    # None inherits the cutter profile's roller/track margin on each side.
+    "media_margin_left": None, "media_margin_right": None,
     "job_rotate": 0, "job_mirror_h": False, "job_mirror_v": False,
     "job_scale": 1.0, "job_x": None, "job_y": None,
     "copies": 1, "copy_spacing_x": 0.0, "copy_spacing_y": 0.0,
@@ -345,6 +368,35 @@ def _finite_float(value, default=None):
     return result if math.isfinite(result) else default
 
 
+def profile_margins(profile):
+    """Return a cutter profile's default (left, right) track margin in mm."""
+    if isinstance(profile, str):
+        profile = get_profile(profile)
+    left = _finite_float(profile.get("margin_left_mm"), 0.0)
+    right = _finite_float(profile.get("margin_right_mm"), left)
+    return max(0.0, float(left or 0.0)), max(0.0, float(right or 0.0))
+
+
+def side_margins(settings=None):
+    """Resolve the left/right roller or track margins for ``settings``.
+
+    A None setting inherits the selected cutter profile's documented margin;
+    any non-negative value overrides it for the current document.
+    """
+    merged = {**DEFAULT_SETTINGS, **(settings or {})}
+    try:
+        left, right = profile_margins(merged.get("profile", "hpgl"))
+    except CutterError:
+        left = right = 0.0
+    override_left = _finite_float(merged.get("media_margin_left"))
+    override_right = _finite_float(merged.get("media_margin_right"))
+    if override_left is not None:
+        left = override_left
+    if override_right is not None:
+        right = override_right
+    return max(0.0, left), max(0.0, right)
+
+
 def _normalize_rotation(angle):
     """Clamp a rotation to the nearest 90-degree interval."""
     value = _finite_float(angle, 0.0)
@@ -406,6 +458,10 @@ def apply_job_transform(toolpath, page, settings=None):
     media_h = _finite_float(settings.get("media_h"))
     media_w = src_w if media_w is None or media_w <= 0 else media_w
     media_h = src_h if media_h is None or media_h <= 0 else media_h
+    margin_left, margin_right = side_margins(settings)
+    usable = {"x": margin_left, "y": 0.0,
+              "w": max(0.0, media_w - margin_left - margin_right),
+              "h": media_h}
 
     rotate = _normalize_rotation(settings.get("job_rotate", 0))
     mirror_h = bool(settings.get("job_mirror_h", False))
@@ -432,6 +488,8 @@ def apply_job_transform(toolpath, page, settings=None):
             "travels": [],
             "page": {"w": media_w, "h": media_h},
             "media": {"w": media_w, "h": media_h},
+            "margins": {"left": margin_left, "right": margin_right},
+            "usable": usable,
             "source_page": {"w": src_w, "h": src_h},
             "stats": stats,
             "job": {"x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0,
@@ -441,6 +499,8 @@ def apply_job_transform(toolpath, page, settings=None):
                     "copies": 1},
             "fits": True,
             "overflow": False,
+            "outside_media": False,
+            "in_margin": False,
             "_job_applied": True,
         })
         return result
@@ -489,7 +549,7 @@ def apply_job_transform(toolpath, page, settings=None):
         step_y = job_h + spacing_y
         cols = 1
         if job_w > 1e-9 and step_x > 1e-9:
-            available = media_w - anchor_x
+            available = media_w - margin_right - anchor_x
             if available > 0:
                 cols = int(math.floor((available + spacing_x + 1e-9) / step_x))
             cols = max(1, min(copies, cols))
@@ -547,11 +607,16 @@ def apply_job_transform(toolpath, page, settings=None):
                   for _, st in sorted(color_stats.items())]
 
     all_bbox = _contours_bbox(final_contours)
-    overflow = False
+    outside_media = False
+    in_margin = False
     if all_bbox is not None:
         eps = 1e-6
-        overflow = (all_bbox[0] < -eps or all_bbox[1] < -eps
-                    or all_bbox[2] > media_w + eps or all_bbox[3] > media_h + eps)
+        outside_media = (all_bbox[0] < -eps or all_bbox[1] < -eps
+                         or all_bbox[2] > media_w + eps
+                         or all_bbox[3] > media_h + eps)
+        in_margin = (all_bbox[0] < margin_left - eps
+                     or all_bbox[2] > media_w - margin_right + eps)
+    overflow = outside_media or in_margin
 
     stats = dict(toolpath.get("stats") or {})
     stats.update({
@@ -571,6 +636,8 @@ def apply_job_transform(toolpath, page, settings=None):
         "travels": travels,
         "page": {"w": media_w, "h": media_h},
         "media": {"w": media_w, "h": media_h},
+        "margins": {"left": margin_left, "right": margin_right},
+        "usable": usable,
         "source_page": {"w": src_w, "h": src_h},
         "stats": stats,
         "job": {
@@ -590,6 +657,8 @@ def apply_job_transform(toolpath, page, settings=None):
         },
         "fits": not overflow,
         "overflow": overflow,
+        "outside_media": outside_media,
+        "in_margin": in_margin,
         "_job_applied": True,
     })
     return result
@@ -600,15 +669,21 @@ def build_preview(shapes, page, settings=None):
     settings = {**DEFAULT_SETTINGS, **(settings or {})}
     raw = build_toolpath(shapes, page, settings)
     toolpath = apply_job_transform(raw, page, settings)
+    media = dict(toolpath.get("media") or {"w": float(page.get("w", 600.0)),
+                                           "h": float(page.get("h", 600.0))})
     return {
         "toolpath": toolpath,
-        "media": dict(toolpath.get("media") or {"w": float(page.get("w", 600.0)),
-                                                "h": float(page.get("h", 600.0))}),
+        "media": media,
+        "margins": dict(toolpath.get("margins") or {"left": 0.0, "right": 0.0}),
+        "usable": dict(toolpath.get("usable") or {
+            "x": 0.0, "y": 0.0, "w": media.get("w", 0.0), "h": media.get("h", 0.0)}),
         "job": dict(toolpath.get("job") or {}),
         "page": dict(toolpath.get("page") or page),
         "stats": toolpath.get("stats") or {},
         "fits": bool(toolpath.get("fits", True)),
         "overflow": bool(toolpath.get("overflow", False)),
+        "outside_media": bool(toolpath.get("outside_media", False)),
+        "in_margin": bool(toolpath.get("in_margin", False)),
     }
 
 

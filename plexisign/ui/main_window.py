@@ -1330,8 +1330,17 @@ class MainWindow(QMainWindow):
             return
         prof = cutters.get_profile(key)
         s = self.doc["settings"]
+        old_prof = cutters.get_profile(s.get("profile", "hpgl"))
+        old_left, old_right = cutters.profile_margins(old_prof)
+        cur_left, cur_right = cutters.side_margins(s)
         self.push_undo()
         s["profile"] = key
+        # Margins left on the previous profile defaults follow the new cutter;
+        # custom left/right margins stay as the user set them.
+        if s.get("media_margin_left") is None or abs(cur_left - old_left) < 1e-9:
+            s["media_margin_left"] = None
+        if s.get("media_margin_right") is None or abs(cur_right - old_right) < 1e-9:
+            s["media_margin_right"] = None
         defaults = {"hpgl": (25.0, 4.0), "roland": (25.0, 4.0), "graphtec": (20.0, 10.0),
                     "summa": (25.0, 4.0), "gcode": (1200.0, 0.0)}
         ds, df = defaults.get(key, (25.0, 4.0))
@@ -2222,7 +2231,12 @@ class MainWindow(QMainWindow):
                                         self.doc["settings"])
         job = preview.get("job") or {}
         media = preview.get("media") or {}
-        fit_txt = "fits" if preview.get("fits", True) else "extends beyond substrate"
+        if preview.get("fits", True):
+            fit_txt = "fits"
+        elif preview.get("in_margin") and not preview.get("outside_media"):
+            fit_txt = "enters roller/track margin"
+        else:
+            fit_txt = "extends beyond substrate"
         self.show_status(
             f"Cutter preview: {job.get('copies', 1)} × "
             f"{self.units.label(job.get('w', 0.0), 1)} × {self.units.label(job.get('h', 0.0), 1)} "

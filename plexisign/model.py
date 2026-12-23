@@ -31,6 +31,8 @@ DEFAULT_SETTINGS = {
     "origin_y": 0.0,
     "media_w": None,
     "media_h": None,
+    "media_margin_left": None,
+    "media_margin_right": None,
     "job_rotate": 0,
     "job_mirror_h": False,
     "job_mirror_v": False,

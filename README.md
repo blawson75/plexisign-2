@@ -61,7 +61,7 @@ cut order, and send plotter output straight to a serial cutter.
   unit switch converts all length controls (page size, shape position/size,
   stroke width, text size and spacing, overcut and origin, the offset,
   simplify and trace dialog distances, and the cutter preview's substrate,
-  job position, job size and copy spacing fields) for display and editing
+  left/right roller margins, job position, job size and copy spacing fields) for display and editing
   while keeping geometry and cutter settings stored in millimetres; speed and
   force are never converted.
 - **Trace Image (bitmap → vectors)** — load PNG, JPEG, BMP, GIF, WebP or TIFF
@@ -74,7 +74,9 @@ cut order, and send plotter output straight to a serial cutter.
 ### Cutter output
 - **Profiles** — Generic HP-GL, Vinyl Express Lynx S-60, Roland CAMM-1
   (RML-1), Graphtec GP-GL, Summa HP-GL and G-code (CNC / pen plotter), each
-  with its own speed/force ranges and units.
+  with its own speed/force ranges, units and default roller/track side
+  margins (Lynx S-60 15 mm, CAMM-1 13 mm, Graphtec 15 mm, Summa 25 mm;
+  generic HP-GL and G-code 0 mm).
 - **Toolpath planner** — hidden/locked shapes skipped, contours flattened to a
   chord tolerance, optional nearest-neighbour ordering to minimise pen-up
   travel, optional direction unification (holes opposite to their outer
@@ -105,8 +107,9 @@ cut order, and send plotter output straight to a serial cutter.
   files, and Save cutter file / Send to cutter use the same transformed job.
 - **Startup preferences** — the cutter profile, speed/force, overcut and origin,
   sorting/colour-pass options, serial port and framing, cutter-preview
-  substrate/job layout, unit system, proportional-resize toggle and
-  cutting-grid choice are saved automatically as you change them. They are
+  substrate/job layout including left/right roller margins, unit system,
+  proportional-resize toggle and cutting-grid choice are saved automatically
+  as you change them. They are
   restored whenever the app starts
   and used as defaults for new documents; opening a saved `.plexisign` project
   still uses that project's own saved settings. Preferences are stored in
@@ -222,9 +225,10 @@ it:
    origin. Switch on **Toolpath preview** to check order and travel, and tick
    **Separate passes by colour** for multi-colour jobs.
 7. Open **Cutter preview / Production Manager…** to choose the loaded vinyl
-   size (or **Poll Size from Cutter**), rotate/mirror/scale the job, position
-   it on the substrate, and add spaced copies. Check the job fits and use
-   **Show Me** for a pen-up outline if you want to align the media.
+   size (or **Poll Size from Cutter**), check or adjust the left/right
+   roller margins, rotate/mirror/scale the job, position it in the usable
+   area, and add spaced copies. Check the job fits and use **Show Me** for a
+   pen-up outline if you want to align the media.
 8. Save the cutter file, or pick a serial port and press **Send to cutter**.
    Both write the same transformed job shown in the cutter preview.
 
@@ -373,8 +377,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
   rotation, node editing, text placement/editing/fonts/curves, booleans,
   outline dialog, break apart, close/reverse/flip/align, layers, property
   panel edits, preview, profiles, colour separation, cutter preview dialog
-  (layout controls, dragging, fit/centre, Metric/Imperial fields, poll/Show
-  Me and applying settings to output/undo), startup preference persistence
+  (layout controls, dragging, fit/centre, roller/track margins and profile
+  defaults, Metric/Imperial fields, poll/Show Me and applying settings to
+  output/undo), startup preference persistence
   across windows/new documents, manual update check/install and save-before-
   restart prompts, SVG import, Trace Image dialog and placement, project
   round-trip, zoom/pan and keyboard shortcuts.

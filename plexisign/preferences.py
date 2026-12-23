@@ -18,7 +18,8 @@ from . import cutters, model
 PERSISTENT_SETTINGS_KEYS = (
     "profile", "speed", "force", "overcut", "sort", "unify", "by_color",
     "origin_x", "origin_y",
-    "media_w", "media_h", "job_rotate", "job_mirror_h", "job_mirror_v",
+    "media_w", "media_h", "media_margin_left", "media_margin_right",
+    "job_rotate", "job_mirror_h", "job_mirror_v",
     "job_scale", "job_x", "job_y", "copies", "copy_spacing_x", "copy_spacing_y",
     "baud", "data_bits", "parity", "stop_bits", "flow", "port",
 )
@@ -80,6 +81,14 @@ def sanitize_settings(raw):
             else:
                 number = _finite(value)
                 if number is not None and number > 0:
+                    clean[key] = number
+            continue
+        if key in ("media_margin_left", "media_margin_right"):
+            if value is None:
+                clean[key] = None
+            else:
+                number = _finite(value)
+                if number is not None and number >= 0:
                     clean[key] = number
             continue
         if key in ("job_x", "job_y"):
