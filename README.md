@@ -97,9 +97,10 @@ cut order, and send plotter output straight to a serial cutter.
   vertically, set scale or output job width/height, fit to media, centre or
   align the job with the nine position presets, drag the job directly in the
   preview, and add copies with X/Y spacing. The preview shows the substrate,
-  job bounding box, feed direction and an overflow warning when the job or
-  copies extend past the media; all length fields follow the selected
-  Metric/Imperial system. **Show Me (outline job)** sends a pen-up bounding
+  job bounding box, an upward-pointing feed direction arrow and an overflow
+  warning when the job or copies extend past the media; all length fields
+  follow the selected Metric/Imperial system. **Show Me (outline job)** sends
+  a pen-up bounding
   box to the cutter for alignment. Preview/job settings are saved in project
   files, and Save cutter file / Send to cutter use the same transformed job.
 - **Startup preferences** — the cutter profile, speed/force, overcut and origin,

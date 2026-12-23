@@ -1279,6 +1279,26 @@ class UITestCase(unittest.TestCase):
             dlg.deleteLater()
             app.processEvents()
 
+    def test_cutter_preview_feed_direction_points_up(self):
+        from plexisign.ui.cutter_preview import CutterPreviewWidget
+        widget = CutterPreviewWidget()
+        try:
+            widget.resize(600, 420)
+            shaft, head = widget._feed_arrow_geometry()
+            tail, tip = shaft
+            self.assertAlmostEqual(tip.x(), tail.x(), places=6)
+            self.assertLess(tip.y(), tail.y())
+            # Arrowhead sits on the shaft tip and widens below it.
+            self.assertAlmostEqual(head[0].x(), tip.x(), places=6)
+            self.assertAlmostEqual(head[0].y(), tip.y(), places=6)
+            self.assertLess(head[1].x(), tip.x())
+            self.assertGreater(head[2].x(), tip.x())
+            self.assertGreater(head[1].y(), tip.y())
+            self.assertLessEqual(max(p.y() for p in head), tail.y())
+        finally:
+            widget.deleteLater()
+            app.processEvents()
+
     def test_cutter_preview_units_poll_show_me_and_failure(self):
         from plexisign.ui.cutter_preview import CutterPreviewDialog
         from plexisign import serial_send

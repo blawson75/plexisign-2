@@ -57,7 +57,7 @@ class CutterPreviewWidget(QWidget):
         left = 46.0
         top = 34.0
         right = 24.0
-        bottom = 46.0
+        bottom = 64.0
         avail_w = max(10.0, self.width() - left - right)
         avail_h = max(10.0, self.height() - top - bottom)
         scale = min(avail_w / mw, avail_h / mh)
@@ -72,6 +72,17 @@ class CutterPreviewWidget(QWidget):
     def to_world(self, px, py):
         ox, oy, scale, _, _ = self._layout()
         return (float(px) - ox) / max(scale, 1e-9), (float(py) - oy) / max(scale, 1e-9)
+
+    def _feed_arrow_geometry(self):
+        """Return the upward feed-direction shaft and arrowhead in widget coords."""
+        ox, oy, scale, _, mh = self._layout()
+        x = ox + 10.0
+        tip_y = oy + mh * scale + 27.0
+        tail_y = oy + mh * scale + 52.0
+        shaft = (QPointF(x, tail_y), QPointF(x, tip_y))
+        head = QPolygonF([QPointF(x, tip_y), QPointF(x - 4.5, tip_y + 8.0),
+                          QPointF(x + 4.5, tip_y + 8.0)])
+        return shaft, head
 
     def _bbox_at(self, event):
         data = self.preview_data or {}
@@ -235,21 +246,16 @@ class CutterPreviewWidget(QWidget):
         p.drawText(QRectF(ox, oy + mh * scale + 6.0, mw * scale, 16.0),
                    Qt.AlignHCenter | Qt.AlignTop, f"Substrate {media_label}")
 
-        # Feed direction arrow at the bottom-left of the substrate.
-        fy = oy + mh * scale + 27.0
-        fx0 = ox + 4.0
-        fx1 = min(ox + mw * scale - 4.0, fx0 + 64.0)
-        if fx1 > fx0 + 8.0:
-            p.setPen(QPen(QColor("#64748b"), 1.2))
-            p.drawLine(QPointF(fx0, fy), QPointF(fx1, fy))
-            arrow = QPolygonF([QPointF(fx1, fy), QPointF(fx1 - 6.0, fy - 3.5),
-                               QPointF(fx1 - 6.0, fy + 3.5)])
-            p.setBrush(QColor("#64748b"))
-            p.setPen(Qt.NoPen)
-            p.drawPolygon(arrow)
-            p.setPen(QColor("#64748b"))
-            p.drawText(QRectF(fx1 + 5.0, fy - 8.0, 120.0, 16.0),
-                       Qt.AlignLeft | Qt.AlignVCenter, "Feed direction")
+        # Upward feed-direction arrow below the bottom-left of the substrate.
+        shaft, head = self._feed_arrow_geometry()
+        p.setPen(QPen(QColor("#64748b"), 1.2))
+        p.drawLine(shaft[0], shaft[1])
+        p.setBrush(QColor("#64748b"))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(head)
+        p.setPen(QColor("#64748b"))
+        p.drawText(QRectF(shaft[1].x() + 10.0, shaft[1].y(), 140.0, 26.0),
+                   Qt.AlignLeft | Qt.AlignVCenter, "Feed direction")
 
         p.end()
 
