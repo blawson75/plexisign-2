@@ -279,8 +279,8 @@ outlines and kerning (via HarfBuzz shaping) are supported.
 
 | Profile | Output | Speed / force range | Typical use |
 | --- | --- | --- | --- |
-| Generic HP-GL plotter | HP-GL `IN;SP1;VS;FS;PU;PD;` (0.025 mm units) | 1–60 cm/s, 1–8 | Most vinyl plotters in HP-GL mode |
-| Vinyl Express Lynx S-60 | Conservative generic HP-GL envelope; serial default 9600/8/N/1/no handshaking | 1–60 cm/s, 1–8 | Lynx S-60 over RS-232C, with cautious hardware validation |
+| Generic HP-GL plotter | HP-GL `IN;PA;SP1;VS;FS;PU;PD;` (0.025 mm units) | 1–60 cm/s, 1–8 | Most vinyl plotters in HP-GL mode |
+| Vinyl Express Lynx S-60 | HP-GL `IN;PA;SP0;VS;FS;PU;PD;` (GCC drag-knife tool 0, force in grams); serial default 9600/8/N/1/no handshaking | 3–60 cm/s, 10–300 g | Lynx S-60 over RS-232C |
 | Roland CAMM-1 (RML-1) | HP-GL command set with Roland-tuned defaults | 1–60 cm/s, 1–8 | Roland desktop cutters switched to HP-GL mode |
 | Graphtec GP-GL | HP-GL command set with Graphtec force range | 1–60 cm/s, 1–38 | Graphtec cutters in HP-GL compatibility mode |
 | Summa HP-GL | HP-GL command set with Summa-tuned defaults | 1–60 cm/s, 1–8 | Summa cutters in HP-GL mode |
@@ -293,12 +293,14 @@ on scrap vinyl before relying on a new profile.
 
 The Lynx S-60 profile is deliberately conservative. Exact-model manufacturer
 material verifies HP-GL/HP-GL/2 over RS-232C and the default serial framing
-**9600 baud, 8 data bits, no parity, 1 stop bit, no handshaking**. It does not
-establish Lynx-specific initialization, terminators, coordinate mode,
-units-per-millimetre, pacing, cable pinout, or special commands. PlexiSign
-therefore uses its existing generic HP-GL envelope and keeps every serial
-setting editable. See [Lynx S-60 protocol research](docs/lynx-s60-research.md)
-for sources and evidence limits.
+**9600 baud, 8 data bits, no parity, 1 stop bit, no handshaking**. PlexiSign
+emits `IN;PA;` so coordinates are absolute, selects the GCC drag-knife tool
+with `SP0;` rather than a pen/tangential tool (`SP1;`), and sends speed in
+cm/s and force in **grams (10–300 g)**. Older settings outside that range are
+clamped at output time so an invalid `FS` value cannot trigger an HP-GL
+command error. Every serial setting remains editable. See
+[Lynx S-60 protocol research](docs/lynx-s60-research.md) for sources and
+evidence limits.
 
 A user-confirmed working setup used 9600/8/N/1 with a generic `Hardware`
 flow-control selection. That label does not establish whether the software used

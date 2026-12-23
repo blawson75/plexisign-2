@@ -152,12 +152,12 @@ class FontTests(unittest.TestCase):
                              tracking=2.0, width=1.2, bold=True,
                              italic=True, underline=True)
         doc["shapes"].append(sh)
-        settings = {"profile": "lynx_s60", "speed": 20, "force": 3}
+        settings = {"profile": "lynx_s60", "speed": 20, "force": 80}
         tp = cutters.build_toolpath(doc["shapes"], doc["page"], settings)
         self.assertGreaterEqual(tp["stats"]["contours"], 4)
         self.assertGreater(tp["stats"]["cut_length_mm"], 50)
         out = cutters.generate_output(tp, doc["page"], settings)
-        self.assertEqual(out.splitlines()[:4], ["IN;", "SP1;", "VS20;", "FS3;"])
+        self.assertEqual(out.splitlines()[:5], ["IN;", "PA;", "SP0;", "VS20;", "FS80;"])
         self.assertIn("PU", out)
         self.assertIn("PD", out)
         self.assertTrue(out.rstrip().endswith("SP0;"))
@@ -681,12 +681,20 @@ class CutterTests(unittest.TestCase):
         })
         doc = new_document(300, 200)
         doc["shapes"].append(rect_shape(10, 20, 100, 50))
-        settings = {"profile": "lynx_s60", "speed": 20, "force": 3}
+        settings = {"profile": "lynx_s60", "speed": 20, "force": 80}
         tp = cutters.build_toolpath(doc["shapes"], doc["page"], settings)
         output = cutters.generate_output(tp, doc["page"], settings)
-        self.assertEqual(output.splitlines()[:4], ["IN;", "SP1;", "VS20;", "FS3;"])
+        self.assertEqual(
+            output.splitlines()[:5],
+            ["IN;", "PA;", "SP0;", "VS20;", "FS80;"])
         self.assertIn("PU400,7200;", output)
         self.assertEqual(output.splitlines()[-2:], ["PU;", "SP0;"])
+        # A legacy/out-of-range force below 10 g is clamped to the valid gram
+        # range instead of emitting a command the cutter may reject.
+        legacy = cutters.generate_output(
+            tp, doc["page"], {"profile": "lynx_s60", "speed": 1, "force": 3})
+        self.assertIn("VS3;", legacy)
+        self.assertIn("FS10;", legacy)
 
     def test_y_flip_and_origin(self):
         tp = {"contours": [{"points": [[0, 0], [10, 0]], "closed": False}], "travels": [], "stats": {}}

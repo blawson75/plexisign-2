@@ -19,7 +19,7 @@ PROFILES = {
         "ext": "plt",
         "unit_mm": 0.025,
         "decimals": 0,
-        "init": ["IN;"],
+        "init": ["IN;", "PA;"],
         "header": ["SP1;", "VS{speed};", "FS{force};"],
         "footer": ["PU;", "SP0;"],
         "speed_range": (1, 60),
@@ -36,12 +36,15 @@ PROFILES = {
         "ext": "plt",
         "unit_mm": 0.025,
         "decimals": 0,
-        "init": ["IN;"],
-        "header": ["SP1;", "VS{speed};", "FS{force};"],
+        "init": ["IN;", "PA;"],
+        # GCC cutters use tool 0 (SP0) for the drag-knife blade and express
+        # force in grams; SP1 selects a pen/tangential tool on some models.
+        "header": ["SP0;", "VS{speed};", "FS{force};"],
         "footer": ["PU;", "SP0;"],
-        "speed_range": (1, 60),
-        "force_range": (1, 8),
+        "speed_range": (3, 60),
+        "force_range": (10, 300),
         "speed_hint": "cm/s",
+        "force_hint": "g",
         "size_query": "OH;",
         # The Lynx reports the distance between its pinch rollers, i.e. the
         # usable cutting width; the preview adds the configured side margins
@@ -57,13 +60,14 @@ PROFILES = {
         "margin_left_mm": 15.0,
         "margin_right_mm": 15.0,
         "note": ("Exact-model documentation verifies HP-GL/HP-GL/2 over "
-                 "RS-232C and 9600/8/N/1/no-handshake defaults. Output uses "
-                 "PlexiSign's conservative generic HP-GL envelope. Default "
-                 "track margin is 15 mm per side (manual: 0.5-15 mm for rolls "
-                 "under 4 m; at least 25 mm for longer rolls). Size polling "
-                 "reports the usable width between the pinch rollers; the "
-                 "preview adds the left/right margins to show the full "
-                 "substrate."),
+                 "RS-232C and 9600/8/N/1/no-handshake defaults. Output sends "
+                 "IN;PA; so coordinates are absolute, selects the GCC drag "
+                 "knife with SP0;, and uses cm/s speed plus force in grams "
+                 "(10-300 g). Default track margin is 15 mm per side (manual: "
+                 "0.5-15 mm for rolls under 4 m; at least 25 mm for longer "
+                 "rolls). Size polling reports the usable width between the "
+                 "pinch rollers; the preview adds the left/right margins to "
+                 "show the full substrate."),
     },
     "roland": {
         "name": "Roland CAMM-1 (RML-1)",
@@ -71,7 +75,7 @@ PROFILES = {
         "ext": "plt",
         "unit_mm": 0.025,
         "decimals": 0,
-        "init": ["IN;"],
+        "init": ["IN;", "PA;"],
         "header": ["SP1;", "VS{speed};", "FS{force};"],
         "footer": ["PU;", "SP0;"],
         "speed_range": (1, 60),
@@ -91,7 +95,7 @@ PROFILES = {
         "ext": "plt",
         "unit_mm": 0.025,
         "decimals": 0,
-        "init": ["IN;"],
+        "init": ["IN;", "PA;"],
         "header": ["SP1;", "VS{speed};", "FS{force};"],
         "footer": ["PU;", "SP0;"],
         "speed_range": (1, 60),
@@ -110,7 +114,7 @@ PROFILES = {
         "ext": "plt",
         "unit_mm": 0.025,
         "decimals": 0,
-        "init": ["IN;"],
+        "init": ["IN;", "PA;"],
         "header": ["SP1;", "VS{speed};", "FS{force};"],
         "footer": ["PU;", "SP0;"],
         "speed_range": (1, 60),
@@ -767,10 +771,17 @@ def extend_overcut(points, closed, overcut):
 # Output generators
 # ---------------------------------------------------------------------------
 
-def _format_cmd(template, settings):
+def _format_cmd(template, settings, prof=None):
+    speed = float(settings.get("speed", 25))
+    force = float(settings.get("force", 4))
+    if prof is not None:
+        sr = prof.get("speed_range") or (speed, speed)
+        fr = prof.get("force_range") or (force, force)
+        speed = min(max(speed, float(sr[0])), float(sr[1]))
+        force = min(max(force, float(fr[0])), float(fr[1]))
     return template.format(
-        speed=_num(settings.get("speed", 25)),
-        force=_num(settings.get("force", 4)),
+        speed=_num(speed),
+        force=_num(force),
     )
 
 
@@ -793,7 +804,7 @@ def generate_hpgl(toolpath, page, settings=None, profile="hpgl"):
     overcut = float(settings.get("overcut", 0.0))
     lines = []
     lines.extend(prof["init"])
-    lines.extend(_format_cmd(t, settings) for t in prof["header"])
+    lines.extend(_format_cmd(t, settings, prof) for t in prof["header"])
     by_color = bool(settings.get("by_color", False))
     passes = int((toolpath.get("stats") or {}).get("passes", 1) or 1)
     cur_pen = 1

@@ -1211,6 +1211,8 @@ class MainWindow(QMainWindow):
             self.speed_spin.setRange(float(sr[0]), float(sr[1]))
             self.force_spin.setRange(float(fr[0]), float(fr[1]))
             self.speed_spin.setSuffix(" " + prof["speed_hint"])
+            force_hint = prof.get("force_hint")
+            self.force_spin.setSuffix((" " + force_hint) if force_hint else "")
             self.speed_spin.setValue(float(s.get("speed", 25)))
             self.force_spin.setValue(float(s.get("force", 4)))
             self.units.set_mm(self.overcut_spin, float(s.get("overcut", 0.0)))
@@ -1359,7 +1361,8 @@ class MainWindow(QMainWindow):
             s["media_margin_left"] = None
         if s.get("media_margin_right") is None or abs(cur_right - old_right) < 1e-9:
             s["media_margin_right"] = None
-        defaults = {"hpgl": (25.0, 4.0), "roland": (25.0, 4.0), "graphtec": (20.0, 10.0),
+        defaults = {"hpgl": (25.0, 4.0), "lynx_s60": (20.0, 80.0),
+                    "roland": (25.0, 4.0), "graphtec": (20.0, 10.0),
                     "summa": (25.0, 4.0), "gcode": (1200.0, 0.0)}
         ds, df = defaults.get(key, (25.0, 4.0))
         sr, fr = prof["speed_range"], prof["force_range"]
