@@ -9,10 +9,12 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QPainter, QPainterPath,
                            QPen, QPolygonF)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QMessageBox, QPushButton, QScrollArea,
-                               QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
+                               QLabel, QMessageBox, QProgressBar, QPushButton,
+                               QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout,
+                               QWidget)
 
 from .. import cutters, model, serial_send
+from .dialogs import SendWorker
 from .rulers import nice_step
 from .theme import make_icon
 from .units import UnitManager
@@ -358,6 +360,9 @@ class CutterPreviewDialog(QDialog):
         self._updating = True
         self.preview_data = None
         self.result = None
+        self.send_worker = None
+        self._send_silent = False
+        self._sending_port = ""
 
         root = QHBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 12)
@@ -618,6 +623,24 @@ class CutterPreviewDialog(QDialog):
         right_panel = QVBoxLayout()
         right_panel.setSpacing(8)
         right_panel.addWidget(side_scroll, 1)
+        self.send_btn = QPushButton("Send to Cutter")
+        self.send_btn.setObjectName("Accent")
+        self.send_btn.setIcon(make_icon("send", color="#ffffff"))
+        self.send_btn.setToolTip(
+            "Send the current preview job (including rotation, scale, position "
+            "and copies) to the cutter over the USB / serial port")
+        self.send_btn.setCursor(Qt.PointingHandCursor)
+        self.send_btn.setMinimumHeight(30)
+        self.send_btn.clicked.connect(lambda checked=False: self.send_to_cutter())
+        right_panel.addWidget(self.send_btn)
+        self.send_progress = QProgressBar()
+        self.send_progress.setVisible(False)
+        right_panel.addWidget(self.send_progress)
+        self.send_status = QLabel(
+            "Uses the USB / serial port and framing from Cut / Output.")
+        self.send_status.setObjectName("Muted")
+        self.send_status.setWordWrap(True)
+        right_panel.addWidget(self.send_status)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.ok_btn = self.buttons.button(QDialogButtonBox.Ok)
         self.ok_btn.setText("Use settings")
@@ -1048,8 +1071,124 @@ class CutterPreviewDialog(QDialog):
         self.action_status.setText(f"Sent pen-up job outline to {params['port']}.")
         return True
 
+    def _preview_settings(self):
+        return {**self._base_settings, **self.values()}
+
+    def send_to_cutter(self, port=None, silent=False):
+        """Send the current preview layout to the cutter over the serial port."""
+        if self.send_worker is not None and self.send_worker.isRunning():
+            return False
+        params = self._serial_params()
+        if port is not None:
+            params["port"] = str(port)
+        if not params["port"]:
+            message = "Choose or type a USB / serial port first (use Scan in the Cut / Output panel)."
+            self.send_status.setStyleSheet("color: #b91c1c;")
+            self.send_status.setText(message)
+            if not silent:
+                QMessageBox.warning(self, "Send to Cutter", message)
+            return False
+        settings = self._preview_settings()
+        try:
+            preview = cutters.build_preview(self.shapes, self.page, settings)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            message = f"Could not prepare the cutter job: {exc}"
+            self.send_status.setStyleSheet("color: #b91c1c;")
+            self.send_status.setText(message)
+            if not silent:
+                QMessageBox.warning(self, "Send to Cutter", message)
+            return False
+        toolpath = preview.get("toolpath") or {}
+        stats = toolpath.get("stats") or {}
+        if int(stats.get("contours", 0) or 0) == 0:
+            message = "There is nothing to cut yet."
+            self.send_status.setStyleSheet("")
+            self.send_status.setText(message)
+            if not silent:
+                QMessageBox.information(self, "Send to Cutter", message)
+            return False
+        output = cutters.generate_output(toolpath, self.page, settings)
+        data = output.encode("ascii", errors="replace")
+        self._sending_port = params["port"]
+        self._send_silent = bool(silent)
+        self.send_btn.setEnabled(False)
+        self.send_btn.setText("Sending…")
+        self.buttons.setEnabled(False)
+        self.send_progress.setRange(0, max(1, len(data)))
+        self.send_progress.setValue(0)
+        self.send_progress.setFormat("%p%")
+        self.send_progress.setVisible(True)
+        self.send_status.setStyleSheet("")
+        self.send_status.setText(
+            f"Sending {len(data):,} bytes ({stats.get('contours', 0)} contours) "
+            f"to {self._sending_port} at {int(params['baud'])} baud…")
+        worker = SendWorker(
+            self._sending_port, data, int(params["baud"]), params["flow"],
+            data_bits=int(params["data_bits"]), parity=params["parity"],
+            stop_bits=float(params["stop_bits"]), parent=self)
+        worker.progress.connect(self._on_send_progress)
+        worker.succeeded.connect(self._on_send_done)
+        worker.failed.connect(self._on_send_failed)
+        worker.finished.connect(self._on_send_finished)
+        self.send_worker = worker
+        worker.start()
+        return True
+
+    def _on_send_progress(self, sent, total):
+        self.send_progress.setValue(min(sent, self.send_progress.maximum()))
+
+    def _on_send_done(self, sent):
+        self.send_status.setStyleSheet("")
+        self.send_status.setText(
+            f"Sent {sent:,} bytes to {self._sending_port}.")
+        if not self._send_silent:
+            QMessageBox.information(
+                self, "Send to Cutter",
+                f"Sent {sent:,} bytes to {self._sending_port}.")
+
+    def _on_send_failed(self, message):
+        self.send_status.setStyleSheet("color: #b91c1c;")
+        self.send_status.setText(f"Send failed: {message}")
+        if not self._send_silent:
+            QMessageBox.warning(
+                self, "Send to Cutter",
+                f"Sending to {self._sending_port} failed:\n\n{message}\n\n"
+                "Check that the correct USB / serial adapter is selected, that "
+                "it is connected, and that no other program is using the port.")
+
+    def _on_send_finished(self):
+        self.send_btn.setEnabled(True)
+        self.send_btn.setText("Send to Cutter")
+        self.buttons.setEnabled(True)
+        self.send_progress.setVisible(False)
+        if self.send_worker is not None:
+            self.send_worker.deleteLater()
+            self.send_worker = None
+
+    def reject(self):
+        if self.send_worker is not None and self.send_worker.isRunning():
+            self.send_status.setStyleSheet("color: #b91c1c;")
+            self.send_status.setText(
+                "Sending in progress — wait for it to finish before closing.")
+            return
+        super().reject()
+
+    def closeEvent(self, event):
+        if self.send_worker is not None and self.send_worker.isRunning():
+            self.send_status.setStyleSheet("color: #b91c1c;")
+            self.send_status.setText(
+                "Sending in progress — wait for it to finish before closing.")
+            event.ignore()
+            return
+        super().closeEvent(event)
+
     def accept(self):
         if self._updating:
+            return
+        if self.send_worker is not None and self.send_worker.isRunning():
+            self.send_status.setStyleSheet("color: #b91c1c;")
+            self.send_status.setText(
+                "Sending in progress — wait for it to finish before closing.")
             return
         self._refresh_preview()
         super().accept()

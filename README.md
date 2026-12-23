@@ -103,8 +103,11 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   warning when the job or copies extend past the media; all length fields
   follow the selected Metric/Imperial system. **Show Me (outline job)** sends
   a pen-up bounding
-  box to the cutter for alignment. Preview/job settings are saved in project
-  files, and Save cutter file / Send to cutter use the same transformed job.
+  box to the cutter for alignment, or press **Send to Cutter** in the preview
+  window to send the current preview layout directly over the USB / serial
+  port with progress and status feedback. Preview/job settings are saved in
+  project files, and Save cutter file / Send to cutter use the same transformed
+  job.
 - **Startup preferences** — the cutter profile, speed/force, overcut and origin,
   sorting/colour-pass options, USB / serial port and framing, cutter-preview
   substrate/job layout including left/right roller margins, unit system,
@@ -236,8 +239,9 @@ it:
 7. Open **Cutter preview / Production Manager…** to choose the loaded vinyl
    size (or **Poll Size from Cutter**), check or adjust the left/right
    roller margins, rotate/mirror/scale the job, position it in the usable
-   area, and add spaced copies. Check the job fits and use **Show Me** for a
-   pen-up outline if you want to align the media.
+   area, and add spaced copies. Check the job fits, use **Show Me** for a
+   pen-up outline if you want to align the media, or click **Send to Cutter**
+   in the preview window to cut the displayed layout.
 8. Save the cutter file, or pick a USB / serial port and press **Send to cutter**.
    Both write the same transformed job shown in the cutter preview.
 

@@ -2218,7 +2218,13 @@ class MainWindow(QMainWindow):
         show_all = (self.show_all_ports_chk.isChecked()
                     if hasattr(self, "show_all_ports_chk") else False)
         ports = all_ports if show_all else [p for p in all_ports if p.get("is_usb")]
+        shown_devices = {p.get("device") for p in ports}
+        hidden_devices = {p.get("device") for p in all_ports} - shown_devices
         hidden = len(all_ports) - len(ports)
+        # Ignore a stale hidden legacy selection (for example /dev/ttyS31
+        # carried over from an earlier scan) when real USB adapters are shown,
+        # so Scan selects the Keyspan/FTDI/etc. adapter instead.
+        stale_hidden = bool(current) and current in hidden_devices
         prev = self.updating
         self.updating = True
         try:
@@ -2231,10 +2237,13 @@ class MainWindow(QMainWindow):
                 if tip:
                     self.port_combo.setItemData(
                         self.port_combo.count() - 1, tip, Qt.ToolTipRole)
-            if current:
+            if current and not stale_hidden:
                 self.port_combo.setEditText(current)
             elif ports:
                 self.port_combo.setCurrentIndex(0)
+            elif current:
+                # No visible replacements: keep a manually used legacy port.
+                self.port_combo.setEditText(current)
             elif self.doc["settings"].get("port"):
                 self.port_combo.setEditText(self.doc["settings"]["port"])
         finally:
@@ -2396,7 +2405,11 @@ class MainWindow(QMainWindow):
 
     def _on_send_failed(self, message):
         self.show_status(f"Send failed: {message}")
-        QMessageBox.warning(self, "Send to cutter", f"Sending to {self._sending_port} failed:\n\n{message}")
+        QMessageBox.warning(
+            self, "Send to cutter",
+            f"Sending to {self._sending_port} failed:\n\n{message}\n\n"
+            "Check that the correct USB / serial adapter is selected, that it "
+            "is connected, and that no other program is using the port.")
 
     def _on_send_finished(self):
         self.send_btn.setEnabled(True)

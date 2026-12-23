@@ -1213,6 +1213,16 @@ class UITestCase(unittest.TestCase):
         tip = self.win.port_combo.itemData(0, Qt.ToolTipRole)
         self.assertIn("Keyspan", tip)
 
+        # A stale hidden legacy port saved from an older scan is replaced by
+        # the visible USB adapter instead of remaining selected accidentally.
+        self.win.port_combo.setEditText("/dev/ttyS31")
+        with mock.patch.object(serial_send, "list_serial_ports",
+                               return_value=[*legacy, keyspan]):
+            self.win.refresh_ports()
+        app.processEvents()
+        self.assertEqual(self.win.port_combo.count(), 1)
+        self.assertEqual(self.win.port_combo.currentText(), "/dev/ttyUSB0")
+
         with mock.patch.object(serial_send, "list_serial_ports",
                                return_value=[*legacy, keyspan]):
             self.win.show_all_ports_chk.setChecked(True)
@@ -1557,6 +1567,61 @@ class UITestCase(unittest.TestCase):
                 self.assertFalse(dlg.poll_size(port="/dev/fake-cutter", silent=True))
             self.assertIn("no reply", dlg.poll_status.text())
             self.assertIn("Could not query", dlg.poll_status.text())
+        finally:
+            dlg.deleteLater()
+            app.processEvents()
+
+    def test_cutter_preview_send_to_cutter_button_sends_current_layout(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        from plexisign import serial_send
+        self.make_rect(50, 50, 150, 100)
+        self.win.port_combo.setEditText("/dev/fake-cutter")
+        dlg = CutterPreviewDialog(self.win, self.win.doc)
+        try:
+            dlg.resize(1120, 720)
+            dlg.show()
+            app.processEvents()
+            self.assertEqual(dlg.send_btn.text(), "Send to Cutter")
+            self.assertTrue(dlg.send_btn.isEnabled())
+            # Sending must use the current preview layout, not stale document
+            # settings (two copies and the edited margin here).
+            dlg.copies_spin.setValue(2)
+            dlg.margin_left_spin.setValue(10.0)
+            app.processEvents()
+            settings = {**dlg._base_settings, **dlg.values()}
+            preview = cutters.build_preview(dlg.shapes, dlg.page, settings)
+            expected = cutters.generate_output(
+                preview["toolpath"], dlg.page, settings).encode("ascii")
+            self.assertGreater(len(expected), 0)
+            with mock.patch.object(serial_send, "send_bytes",
+                                   return_value=len(expected)) as send, \
+                 mock.patch("plexisign.ui.cutter_preview.QMessageBox.information") as info:
+                dlg.send_btn.click()
+                deadline = time.time() + 5.0
+                while dlg.send_worker is not None and time.time() < deadline:
+                    app.processEvents()
+                    QTest.qWait(5)
+                app.processEvents()
+            self.assertIsNone(dlg.send_worker)
+            send.assert_called_once()
+            args, kwargs = send.call_args
+            self.assertEqual(args[0], "/dev/fake-cutter")
+            self.assertEqual(args[1], expected)
+            self.assertEqual(kwargs["baud"], 9600)
+            self.assertTrue(dlg.send_btn.isEnabled())
+            self.assertEqual(dlg.send_btn.text(), "Send to Cutter")
+            self.assertTrue(dlg.buttons.isEnabled())
+            self.assertFalse(dlg.send_progress.isVisible())
+            self.assertIn("Sent", dlg.send_status.text())
+            info.assert_called_once()
+
+            # Without a port the dialog explains what to do instead of sending.
+            self.win.port_combo.setEditText("")
+            dlg._base_settings["port"] = ""
+            with mock.patch("plexisign.ui.cutter_preview.QMessageBox.warning") as warn:
+                self.assertFalse(dlg.send_to_cutter(silent=False))
+            warn.assert_called_once()
+            self.assertIn("USB / serial port", dlg.send_status.text())
         finally:
             dlg.deleteLater()
             app.processEvents()
