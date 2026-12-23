@@ -136,24 +136,44 @@ class UITestCase(unittest.TestCase):
     def test_scale_and_rotate_handles(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_tool("select")
+        # Proportional sizing is on by default, so the 2:1 ratio is preserved.
+        self.assertTrue(self.win.proportional_chk.isChecked())
         bb = self.bbox(sh)
-        # drag the south-east handle
         self.drag(bb[2], bb[3], 200, 130)
-        self.assertBBoxAlmost(self.bbox(self.win.doc["shapes"][0]), (50, 50, 200, 130), delta=1.2)
-        # shrink via north-west handle
-        bb = self.bbox(self.win.doc["shapes"][0])
-        self.drag(bb[0], bb[1], 100, 80)
-        self.assertBBoxAlmost(self.bbox(self.win.doc["shapes"][0]), (100, 80, 200, 130), delta=1.2)
-        # rotate with the rotate handle: from straight up to the right of centre
-        bb = self.bbox(self.win.doc["shapes"][0])
-        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
-        rc = self.c.rotate_handle_point(bb)
+        nb = self.bbox(self.win.doc["shapes"][0])
+        self.assertAlmostEqual(nb[0], 50, delta=0.8)
+        self.assertAlmostEqual(nb[1], 50, delta=0.8)
+        self.assertAlmostEqual(nb[2] - nb[0], 160, delta=1.2)
+        self.assertAlmostEqual(nb[3] - nb[1], 80, delta=1.2)
+        self.assertAlmostEqual((nb[2] - nb[0]) / (nb[3] - nb[1]), 2.0, delta=0.05)
+        # Shrink via north-west handle: ratio stays locked and SE corner stays put.
+        self.drag(nb[0], nb[1], 100, 80)
+        nb2 = self.bbox(self.win.doc["shapes"][0])
+        self.assertAlmostEqual(nb2[2], nb[2], delta=0.8)
+        self.assertAlmostEqual(nb2[3], nb[3], delta=0.8)
+        self.assertAlmostEqual((nb2[2] - nb2[0]) / (nb2[3] - nb2[1]), 2.0, delta=0.05)
+        # Turning Proportional off allows independent width/height resizing.
+        self.win.proportional_chk.setChecked(False)
+        app.processEvents()
+        self.drag(nb2[2], nb2[3], nb2[2] + 40, nb2[3] + 30)
+        nb3 = self.bbox(self.win.doc["shapes"][0])
+        self.assertAlmostEqual(nb3[2] - nb3[0], (nb2[2] - nb2[0]) + 40, delta=1.2)
+        self.assertAlmostEqual(nb3[3] - nb3[1], (nb2[3] - nb2[1]) + 30, delta=1.2)
+        # Shift still constrains proportions while the checkbox is off.
+        ratio3 = (nb3[2] - nb3[0]) / (nb3[3] - nb3[1])
+        self.drag(nb3[2], nb3[3], nb3[2] + 40, nb3[3] + 20, mods=Qt.ShiftModifier)
+        nb4 = self.bbox(self.win.doc["shapes"][0])
+        self.assertAlmostEqual((nb4[2] - nb4[0]) / (nb4[3] - nb4[1]), ratio3, delta=0.05)
+        # Rotate with the rotate handle: from straight up to the right of centre
+        w0, h0 = nb4[2] - nb4[0], nb4[3] - nb4[1]
+        cx, cy = (nb4[0] + nb4[2]) / 2, (nb4[1] + nb4[3]) / 2
+        rc = self.c.rotate_handle_point(nb4)
         self.press(rc[0], rc[1])
         self.move(cx + 80, cy)
         self.release(cx + 80, cy)
         nb = self.bbox(self.win.doc["shapes"][0])
-        self.assertAlmostEqual(nb[2] - nb[0], 50, delta=1.5)   # width/height swapped
-        self.assertAlmostEqual(nb[3] - nb[1], 100, delta=1.5)
+        self.assertAlmostEqual(nb[2] - nb[0], h0, delta=1.5)   # width/height swapped
+        self.assertAlmostEqual(nb[3] - nb[1], w0, delta=1.5)
 
     def test_text_place_edit_font_and_curves(self):
         self.win.set_tool("text")
@@ -722,10 +742,28 @@ class UITestCase(unittest.TestCase):
         self.win.spin_x.setValue(80.0)
         app.processEvents()
         self.assertAlmostEqual(self.bbox(self.win.doc["shapes"][0])[0], 80, delta=0.2)
-        # resize via W field
+        # resize via W field keeps the original aspect ratio by default
+        bb0 = self.bbox(self.win.doc["shapes"][0])
+        ratio0 = (bb0[2] - bb0[0]) / (bb0[3] - bb0[1])
         self.win.spin_w.setValue(200.0)
         app.processEvents()
-        self.assertAlmostEqual(self.bbox(self.win.doc["shapes"][0])[2] - self.bbox(self.win.doc["shapes"][0])[0], 200, delta=0.5)
+        bb = self.bbox(self.win.doc["shapes"][0])
+        self.assertAlmostEqual(bb[2] - bb[0], 200, delta=0.5)
+        self.assertAlmostEqual(bb[3] - bb[1], 200 / ratio0, delta=0.5)
+        # resizing H also scales W while Proportional is checked
+        self.win.spin_h.setValue(40.0)
+        app.processEvents()
+        bb = self.bbox(self.win.doc["shapes"][0])
+        self.assertAlmostEqual(bb[2] - bb[0], 40 * ratio0, delta=0.5)
+        self.assertAlmostEqual(bb[3] - bb[1], 40, delta=0.5)
+        # unchecking allows the W and H fields to resize independently
+        self.win.proportional_chk.setChecked(False)
+        self.win.spin_w.setValue(200.0)
+        self.win.spin_h.setValue(80.0)
+        app.processEvents()
+        bb = self.bbox(self.win.doc["shapes"][0])
+        self.assertAlmostEqual(bb[2] - bb[0], 200, delta=0.5)
+        self.assertAlmostEqual(bb[3] - bb[1], 80, delta=0.5)
         # fill off/on
         self.win.fill_chk.setChecked(False)
         app.processEvents()
@@ -1257,6 +1295,7 @@ class UITestCase(unittest.TestCase):
         self.win.unit_combo.setCurrentIndex(self.win.unit_combo.findData("imperial"))
         app.processEvents()
         self.win.grid_chk.setChecked(False)
+        self.win.proportional_chk.setChecked(False)
         app.processEvents()
 
         win2 = MainWindow()
@@ -1284,6 +1323,7 @@ class UITestCase(unittest.TestCase):
             self.assertEqual(win2.unit_combo.currentData(), "imperial")
             self.assertEqual(win2.page_w.suffix(), " in")
             self.assertFalse(win2.grid_chk.isChecked())
+            self.assertFalse(win2.proportional_chk.isChecked())
 
             # A new document inherits the saved startup options too.
             win2.new_document()

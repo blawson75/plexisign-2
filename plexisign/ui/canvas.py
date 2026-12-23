@@ -817,7 +817,7 @@ class CanvasWidget(QWidget):
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         ax = x0 if "e" in h else (x1 if "w" in h else cx)
         ay = y0 if "s" in h else (y1 if "n" in h else cy)
-        if shift:
+        if shift or mw.proportional_chk.isChecked():
             corner = len(h) == 2
             if corner:
                 s = max(sx, sy)

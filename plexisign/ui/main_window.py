@@ -71,6 +71,7 @@ class MainWindow(QMainWindow):
         self.undo_stack: list[str] = []
         self.redo_stack: list[str] = []
         self.grid_on = preferences.grid_from(self.prefs)
+        self.proportional = preferences.proportional_from(self.prefs)
         self.preview_on = False
         self.toolpath = None
         self.current_path = None
@@ -428,6 +429,11 @@ class MainWindow(QMainWindow):
         geo.setColumnStretch(1, 1)
         geo.setColumnStretch(3, 1)
         vb.addLayout(geo)
+        self.proportional_chk = QCheckBox("Proportional")
+        self.proportional_chk.setChecked(self.proportional)
+        self.proportional_chk.setToolTip(
+            "Keep width and height in proportion when resizing with handles or the W/H fields")
+        vb.addWidget(self.proportional_chk)
         self.sel_size_lbl = QLabel("")
         self.sel_size_lbl.setObjectName("Stat")
         self.sel_size_lbl.setToolTip("Bounding-box size of the current selection")
@@ -839,6 +845,7 @@ class MainWindow(QMainWindow):
         self.page_h.valueChanged.connect(lambda v: self._on_page_changed("h", self.units.mm(self.page_h)))
         self.unit_combo.currentIndexChanged.connect(self._on_units_changed)
         self.grid_chk.toggled.connect(self._on_grid_toggled)
+        self.proportional_chk.toggled.connect(self._on_proportional_toggled)
 
         self.spin_x.valueChanged.connect(lambda v: self._on_geom_edited("x"))
         self.spin_y.valueChanged.connect(lambda v: self._on_geom_edited("y"))
@@ -1239,6 +1246,12 @@ class MainWindow(QMainWindow):
         self.canvas.update()
         self._save_preferences()
 
+    def _on_proportional_toggled(self, checked):
+        if self.updating:
+            return
+        self.proportional = bool(checked)
+        self._save_preferences()
+
     def _on_units_changed(self, idx=None):
         if self.updating:
             return
@@ -1262,7 +1275,9 @@ class MainWindow(QMainWindow):
         settings = dict(self.doc.get("settings") or {})
         if hasattr(self, "port_combo"):
             settings["port"] = self.port_combo.currentText().strip()
-        return preferences.build_preferences(settings, self.units.system, self.grid_on)
+        return preferences.build_preferences(
+            settings, self.units.system, self.grid_on,
+            self.proportional_chk.isChecked())
 
     def _save_preferences(self):
         """Persist current cutter/preview/UI choices as startup defaults."""
@@ -1363,8 +1378,13 @@ class MainWindow(QMainWindow):
                 return
             target = (self.units.mm(self.spin_w) if which == "w"
                       else self.units.mm(self.spin_h))
-            sx = target / old_w if which == "w" else 1.0
-            sy = target / old_h if which == "h" else 1.0
+            proportional = self.proportional_chk.isChecked()
+            if which == "w":
+                sx = target / old_w
+                sy = sx if proportional else 1.0
+            else:
+                sy = target / old_h
+                sx = sy if proportional else 1.0
             if abs(sx - 1.0) < 1e-9 and abs(sy - 1.0) < 1e-9:
                 return
             self.push_undo()

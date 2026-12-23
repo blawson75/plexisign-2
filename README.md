@@ -16,8 +16,9 @@ cut order, and send plotter output straight to a serial cutter.
 
 ### Drawing and vector editing
 - **Select tool** — click, Shift+click to add, rubber-band marquee; drag to
-  move; eight resize handles (Shift = keep proportions); rotate handle
-  (Shift = 15° steps); double-click a shape to jump to node editing,
+  move; eight resize handles (the Shape panel's **Proportional** checkbox,
+  on by default, locks width/height ratio; Shift also locks it); rotate
+  handle (Shift = 15° steps); double-click a shape to jump to node editing,
   double-click text to edit it.
 - **Node tool** — drag anchors and Bezier handles (smooth nodes mirror their
   handles, Alt+drag breaks the pair), Shift+click to add or remove nodes from
@@ -100,8 +101,9 @@ cut order, and send plotter output straight to a serial cutter.
   files, and Save cutter file / Send to cutter use the same transformed job.
 - **Startup preferences** — the cutter profile, speed/force, overcut and origin,
   sorting/colour-pass options, serial port and framing, cutter-preview
-  substrate/job layout, unit system and cutting-grid choice are saved
-  automatically as you change them. They are restored whenever the app starts
+  substrate/job layout, unit system, proportional-resize toggle and
+  cutting-grid choice are saved automatically as you change them. They are
+  restored whenever the app starts
   and used as defaults for new documents; opening a saved `.plexisign` project
   still uses that project's own saved settings. Preferences are stored in
   `~/.config/PlexiSign/preferences.json` on Linux (or the platform config

@@ -180,13 +180,14 @@ def save_preferences(data, path=None):
         return False
 
 
-def build_preferences(settings, units="metric", grid=True):
+def build_preferences(settings, units="metric", grid=True, proportional=True):
     """Create the serializable preferences payload."""
     return {
         "version": 1,
         "settings": sanitize_settings(settings),
         "units": units if units in UNIT_VALUES else "metric",
         "grid": bool(grid),
+        "proportional": bool(proportional),
     }
 
 
@@ -199,3 +200,10 @@ def grid_from(preferences, default=True):
     if not isinstance(preferences, dict) or "grid" not in preferences:
         return bool(default)
     return bool(preferences.get("grid"))
+
+
+def proportional_from(preferences, default=True):
+    if not isinstance(preferences, dict) or "proportional" not in preferences:
+        return bool(default)
+    value = preferences.get("proportional")
+    return bool(value) if isinstance(value, (bool, int)) else bool(default)

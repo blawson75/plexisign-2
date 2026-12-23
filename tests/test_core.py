@@ -288,11 +288,14 @@ class PreferencesTests(unittest.TestCase):
                 "copies": 3, "copy_spacing_x": 5.0, "copy_spacing_y": 7.0,
                 "baud": 19200, "data_bits": 7, "parity": "even",
                 "stop_bits": 2, "flow": "rtscts", "port": "/dev/ttyUSB0",
-            }, units="imperial", grid=False)
+            }, units="imperial", grid=False, proportional=False)
             self.assertTrue(preferences.save_preferences(payload, path))
             loaded = preferences.load_preferences(path)
             self.assertEqual(preferences.units_from(loaded), "imperial")
             self.assertFalse(preferences.grid_from(loaded))
+            self.assertFalse(preferences.proportional_from(loaded))
+            self.assertTrue(preferences.proportional_from({}))
+            self.assertTrue(preferences.proportional_from({"proportional": "bad"}))
 
             settings = dict(model.DEFAULT_SETTINGS)
             preferences.apply_to_settings(settings, loaded.get("settings"))
