@@ -106,6 +106,30 @@ class UITestCase(unittest.TestCase):
         pal = theme.app_palette()
         self.assertEqual(pal.window().color().name(), theme.WORKSPACE)
         self.assertEqual(pal.windowText().color().name(), theme.INK)
+        self.assertEqual(pal.dark().color().name(), "#94a3b8")
+
+    def test_checkbox_indicators_show_checked_state(self):
+        cb = self.win.grid_chk
+        original = cb.isChecked()
+        try:
+            cb.setChecked(True)
+            app.processEvents()
+            im = cb.grab().toImage()
+            checked = {im.pixelColor(x, y).name()
+                       for y in range(min(im.height(), 18))
+                       for x in range(min(im.width(), 18))}
+            self.assertIn("#2563eb", checked)
+            cb.setChecked(False)
+            app.processEvents()
+            im = cb.grab().toImage()
+            unchecked = {im.pixelColor(x, y).name()
+                         for y in range(min(im.height(), 18))
+                         for x in range(min(im.width(), 18))}
+            self.assertNotIn("#2563eb", unchecked)
+            self.assertIn("#ffffff", unchecked)
+        finally:
+            cb.setChecked(original)
+            app.processEvents()
 
     def test_draw_rectangle_and_select(self):
         sh = self.make_rect(50, 50, 150, 100)

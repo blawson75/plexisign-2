@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPainterPath, QPalette,
@@ -20,6 +21,9 @@ HANDLE_FILL = "#ffffff"
 HANDLE_BORDER = "#1d4ed8"
 
 TOOL_COLORS = ["#2563eb", "#dc2626", "#059669", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#65a30d"]
+
+_CHECK_ICON = (Path(__file__).resolve().parent.parent.parent
+               / "assets" / "check.svg").as_posix().replace('"', '\\"')
 
 
 STYLESHEET = """
@@ -51,6 +55,22 @@ QPushButton#Accent:hover { background: #1d4ed8; }
 QPushButton#Accent:disabled { background: #93c5fd; border-color: #93c5fd; color: #eff6ff; }
 QPushButton#Tiny { padding: 3px 2px; font-size: 11px; }
 QPushButton#ColorSwatch { padding: 0px; border: 1px solid #94a3b8; border-radius: 4px; min-width: 44px; max-width: 44px; min-height: 22px; max-height: 22px; }
+QCheckBox { spacing: 6px; color: #0f172a; }
+QCheckBox:disabled { color: #94a3b8; }
+QCheckBox::indicator {
+    width: 14px; height: 14px;
+    border: 1px solid #64748b; border-radius: 3px;
+    background: #ffffff;
+}
+QCheckBox::indicator:hover { border-color: #2563eb; }
+QCheckBox::indicator:unchecked:disabled { border-color: #cbd5e1; background: #f8fafc; }
+QCheckBox::indicator:checked {
+    border: 1px solid #1d4ed8;
+    background: #2563eb;
+    image: url("__CHECK_ICON__");
+}
+QCheckBox::indicator:checked:hover { background: #1d4ed8; }
+QCheckBox::indicator:checked:disabled { border-color: #93c5fd; background: #93c5fd; }
 QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background: #ffffff; border: 1px solid #cbd5e1; border-radius: 5px; padding: 3px 5px;
     min-height: 20px; selection-background-color: #bfdbfe; selection-color: #0f172a;
@@ -81,7 +101,7 @@ QProgressBar::chunk { background: #2563eb; border-radius: 4px; }
 QDialog { background: #f8fafc; }
 QGroupBox { border: 1px solid #d5dde7; border-radius: 6px; margin-top: 8px; padding-top: 8px; }
 QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #475569; font-weight: 600; }
-"""
+""".replace("__CHECK_ICON__", _CHECK_ICON)
 
 
 def app_palette():
@@ -98,6 +118,11 @@ def app_palette():
     pal.setColor(QPalette.WindowText, ink)
     pal.setColor(QPalette.Base, base)
     pal.setColor(QPalette.AlternateBase, QColor("#f1f5f9"))
+    pal.setColor(QPalette.Light, QColor("#ffffff"))
+    pal.setColor(QPalette.Midlight, QColor("#e2e8f0"))
+    pal.setColor(QPalette.Mid, QColor("#cbd5e1"))
+    pal.setColor(QPalette.Dark, QColor("#94a3b8"))
+    pal.setColor(QPalette.Shadow, QColor("#64748b"))
     pal.setColor(QPalette.Text, ink)
     pal.setColor(QPalette.Button, base)
     pal.setColor(QPalette.ButtonText, ink)
