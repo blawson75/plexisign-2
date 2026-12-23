@@ -43,6 +43,10 @@ PROFILES = {
         "force_range": (1, 8),
         "speed_hint": "cm/s",
         "size_query": "OH;",
+        # The Lynx reports the distance between its pinch rollers, i.e. the
+        # usable cutting width; the preview adds the configured side margins
+        # to reconstruct the full substrate width.
+        "size_query_between_rollers": True,
         "serial_defaults": {
             "baud": 9600,
             "data_bits": 8,
@@ -56,7 +60,10 @@ PROFILES = {
                  "RS-232C and 9600/8/N/1/no-handshake defaults. Output uses "
                  "PlexiSign's conservative generic HP-GL envelope. Default "
                  "track margin is 15 mm per side (manual: 0.5-15 mm for rolls "
-                 "under 4 m; at least 25 mm for longer rolls)."),
+                 "under 4 m; at least 25 mm for longer rolls). Size polling "
+                 "reports the usable width between the pinch rollers; the "
+                 "preview adds the left/right margins to show the full "
+                 "substrate."),
     },
     "roland": {
         "name": "Roland CAMM-1 (RML-1)",

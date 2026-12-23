@@ -109,10 +109,13 @@ cut order, and send plotter output straight to a serial cutter.
   sorting/colour-pass options, serial port and framing, cutter-preview
   substrate/job layout including left/right roller margins, unit system,
   proportional-resize toggle and cutting-grid choice are saved automatically
-  as you change them. They are
-  restored whenever the app starts
-  and used as defaults for new documents; opening a saved `.plexisign` project
-  still uses that project's own saved settings. Preferences are stored in
+  as you change them. Tick **Make Default** next to *Cutter / language* to save
+  the selected cutter/language as the startup default; choosing another cutter
+  for a document does not replace that default until you tick it (unticking a
+  non-factory default resets the startup default to Generic HP-GL). Startup
+  defaults are restored whenever the app starts and used for new documents;
+  opening a saved `.plexisign` project still uses that project's own saved
+  settings. Preferences are stored in
   `~/.config/PlexiSign/preferences.json` on Linux (or the platform config
   folder); set `PLEXISIGN_PREFS_PATH` to override the location, or delete the
   file to reset to factory defaults.
@@ -221,9 +224,10 @@ it:
 5. Have a logo only as a bitmap? Press **Trace Image**, choose the file, tune
    threshold / smoothing / simplify / width in the live preview and place the
    traced outlines on the page.
-6. In *Cut / Output* pick the cutter language, speed, force, overcut and
-   origin. Switch on **Toolpath preview** to check order and travel, and tick
-   **Separate passes by colour** for multi-colour jobs.
+6. In *Cut / Output* pick the cutter language (tick **Make Default** to use it
+   for future launches), speed, force, overcut and origin. Switch on
+   **Toolpath preview** to check order and travel, and tick **Separate passes
+   by colour** for multi-colour jobs.
 7. Open **Cutter preview / Production Manager…** to choose the loaded vinyl
    size (or **Poll Size from Cutter**), check or adjust the left/right
    roller margins, rotate/mirror/scale the job, position it in the usable
@@ -309,11 +313,15 @@ mapping has not been verified for this model.
 - **Media size polling** sends the profile's `OH;` query (HP-GL hard-clip
   limits) and parses the returned `Xlow,Ylow,Xhigh,Yhigh` coordinates using
   the profile's plotter-unit size (0.025 mm). It is offered for the HP-GL
-  profiles and is not available for G-code. A cutter that does not support
-  `OH;`, or a serial timeout, leaves the current media size unchanged and
-  shows the error in the dialog. Size polling has not been hardware-verified
-  on the Lynx S-60; confirm the reported width/height against the loaded
-  material before cutting.
+  profiles and is not available for G-code. On the Vinyl Express Lynx S-60 the
+  cutter reports the distance between its pinch rollers, so the polled width is
+  treated as the usable cutting width and the preview adds the configured
+  left/right track margins to reconstruct the full substrate width (the usable
+  area then matches the polled width rather than subtracting margins twice).
+  Other HP-GL profiles treat the reported width as the full substrate width.
+  A cutter that does not support `OH;`, or a serial timeout, leaves the current
+  media size unchanged and shows the error in the dialog. Confirm the reported
+  width/height against the loaded material before cutting.
 - **Show Me** sends only pen-up (`PU`) moves around the job's bounding box;
   it never sends a cutting command (`PD` / `G1`). It still moves the cutter
   head, so keep hands clear and confirm the blade is raised before using it.

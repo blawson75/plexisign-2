@@ -980,16 +980,35 @@ class CutterPreviewDialog(QDialog):
             if not silent:
                 QMessageBox.warning(self, "Poll Size", message)
             return False
+        polled_w = float(width)
+        polled_h = float(height)
+        media_w = polled_w
+        between_rollers = bool(profile.get("size_query_between_rollers", False))
+        if between_rollers:
+            # The cutter answered with the usable width between its pinch
+            # rollers.  Grow the substrate by the configured track margins so
+            # the preview's usable area equals that reported width instead of
+            # subtracting the margins a second time.
+            margin_left = max(0.0, self._units.mm(self.margin_left_spin))
+            margin_right = max(0.0, self._units.mm(self.margin_right_spin))
+            media_w = polled_w + margin_left + margin_right
         self._updating = True
         try:
-            self._units.set_mm(self.media_w_spin, float(width))
-            self._units.set_mm(self.media_h_spin, float(height))
+            self._units.set_mm(self.media_w_spin, media_w)
+            self._units.set_mm(self.media_h_spin, polled_h)
             self.media_preset.setCurrentIndex(0)
         finally:
             self._updating = False
         self.poll_status.setStyleSheet("")
-        self.poll_status.setText(
-            f"Polled from cutter: {self._units.label(width, 1)} × {self._units.label(height, 1)}")
+        if between_rollers:
+            self.poll_status.setText(
+                f"Polled from cutter: {self._units.label(polled_w, 1)} between "
+                f"rollers × {self._units.label(polled_h, 1)}; substrate "
+                f"{self._units.label(media_w, 1)} with track margins.")
+        else:
+            self.poll_status.setText(
+                f"Polled from cutter: {self._units.label(polled_w, 1)} × "
+                f"{self._units.label(polled_h, 1)}")
         self._refresh_preview()
         return True
 

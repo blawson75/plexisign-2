@@ -59,6 +59,7 @@ class MainWindow(QMainWindow):
         self.resize(1440, 900)
         self.updating = True
         self.prefs = preferences.load_preferences()
+        self.default_profile = preferences.profile_from(self.prefs)
         self.units = UnitManager(preferences.units_from(self.prefs))
         self.doc = model.new_document()
         preferences.apply_to_settings(self.doc["settings"], self.prefs.get("settings"))
@@ -675,6 +676,11 @@ class MainWindow(QMainWindow):
         for key, prof in cutters.PROFILES.items():
             self.profile_combo.addItem(prof["name"], key)
         lay.addWidget(self.profile_combo)
+        self.make_default_chk = QCheckBox("Make Default")
+        self.make_default_chk.setToolTip(
+            "Save the selected cutter / language as the startup default for "
+            "new windows and documents")
+        lay.addWidget(self.make_default_chk)
         self.profile_note = self._muted("")
         lay.addWidget(self.profile_note)
 
@@ -875,6 +881,7 @@ class MainWindow(QMainWindow):
         self.layers.itemDoubleClicked.connect(lambda item: self.rename_layer())
 
         self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
+        self.make_default_chk.toggled.connect(self._on_make_default_toggled)
         self.speed_spin.valueChanged.connect(lambda v: self._on_setting_edited("speed", float(v)))
         self.force_spin.valueChanged.connect(lambda v: self._on_setting_edited("force", float(v)))
         self.overcut_spin.valueChanged.connect(
@@ -1191,6 +1198,7 @@ class MainWindow(QMainWindow):
             idx = self.profile_combo.findData(key)
             if idx >= 0:
                 self.profile_combo.setCurrentIndex(idx)
+            self.make_default_chk.setChecked(key == self.default_profile)
             self.profile_note.setText(prof["note"])
             sr, fr = prof["speed_range"], prof["force_range"]
             self.speed_spin.setRange(float(sr[0]), float(sr[1]))
@@ -1275,6 +1283,9 @@ class MainWindow(QMainWindow):
         settings = dict(self.doc.get("settings") or {})
         if hasattr(self, "port_combo"):
             settings["port"] = self.port_combo.currentText().strip()
+        # The startup cutter default changes only when "Make Default" is set,
+        # not merely because a project uses a different cutter.
+        settings["profile"] = self.default_profile
         return preferences.build_preferences(
             settings, self.units.system, self.grid_on,
             self.proportional_chk.isChecked())
@@ -1352,6 +1363,31 @@ class MainWindow(QMainWindow):
         self._settings_changed()
         self._save_preferences()
         self.show_status(f"Cutter profile set to {prof['name']}.")
+
+    def _on_make_default_toggled(self, checked):
+        if self.updating:
+            return
+        key = self.doc["settings"].get("profile", "hpgl")
+        prof = cutters.get_profile(key)
+        if checked:
+            self.default_profile = key
+            self._save_preferences()
+            self.show_status(f"{prof['name']} saved as the default cutter.")
+            return
+        if key == "hpgl":
+            # Generic HP-GL is the built-in factory fallback and cannot be
+            # unset; keep the checkbox reflecting that default.
+            self.updating = True
+            try:
+                self.make_default_chk.setChecked(True)
+            finally:
+                self.updating = False
+            self.show_status("Generic HP-GL is the factory default cutter.")
+            return
+        self.default_profile = "hpgl"
+        self._save_preferences()
+        self.show_status(
+            f"{prof['name']} is no longer the default; reset to Generic HP-GL.")
 
     # ==================================================================
     # shape panel handlers

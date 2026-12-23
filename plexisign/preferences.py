@@ -200,6 +200,15 @@ def build_preferences(settings, units="metric", grid=True, proportional=True):
     }
 
 
+def profile_from(preferences, default="hpgl"):
+    """Return the saved startup cutter profile key, or a safe fallback."""
+    raw = preferences.get("settings") if isinstance(preferences, dict) else None
+    value = raw.get("profile") if isinstance(raw, dict) else None
+    if isinstance(value, str) and value in cutters.PROFILES:
+        return value
+    return default if default in cutters.PROFILES else "hpgl"
+
+
 def units_from(preferences):
     value = preferences.get("units") if isinstance(preferences, dict) else None
     return value if value in UNIT_VALUES else "metric"

@@ -1376,6 +1376,57 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(cutters.side_margins(self.win.doc["settings"]),
                          (15.0, 15.0))
 
+    def test_lynx_poll_size_between_rollers_adds_track_margins_to_preview(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        from plexisign import serial_send
+        self.make_rect(50, 50, 150, 100)
+        self.win.profile_combo.setCurrentIndex(
+            self.win.profile_combo.findData("lynx_s60"))
+        app.processEvents()
+        self.win.doc["settings"]["media_margin_left"] = None
+        self.win.doc["settings"]["media_margin_right"] = None
+        dlg = CutterPreviewDialog(self.win, self.win.doc)
+        try:
+            dlg.resize(1120, 720)
+            dlg.show()
+            app.processEvents()
+            self.assertAlmostEqual(dlg.values()["media_margin_left"], 15.0, places=2)
+            self.assertAlmostEqual(dlg.values()["media_margin_right"], 15.0, places=2)
+            # A 24 in (609.6 mm) roll has 579.6 mm between its pinch rollers;
+            # the 15 mm margins on each side reconstruct the full substrate.
+            with mock.patch.object(serial_send, "query_cutter_size",
+                                   return_value=(579.6, 1524.0)) as query:
+                self.assertTrue(dlg.poll_size(port="/dev/fake-cutter", silent=True))
+            query.assert_called_once()
+            values = dlg.values()
+            self.assertAlmostEqual(values["media_w"], 609.6, places=2)
+            self.assertAlmostEqual(values["media_h"], 1524.0, places=2)
+            data = dlg.preview()
+            self.assertEqual(data["margins"], {"left": 15.0, "right": 15.0})
+            self.assertAlmostEqual(data["usable"]["w"], 579.6, places=2)
+            self.assertAlmostEqual(data["media"]["w"], 609.6, places=2)
+            self.assertIn("between rollers", dlg.poll_status.text())
+            self.assertIn("substrate", dlg.poll_status.text().lower())
+
+            # Custom asymmetrical margins are also added around the polled
+            # usable width, in whichever unit system is active.
+            dlg.margin_left_spin.setValue(10.0)
+            dlg.margin_right_spin.setValue(25.0)
+            app.processEvents()
+            self.win.unit_combo.setCurrentIndex(self.win.unit_combo.findData("imperial"))
+            app.processEvents()
+            with mock.patch.object(serial_send, "query_cutter_size",
+                                   return_value=(500.0, 1000.0)):
+                self.assertTrue(dlg.poll_size(port="/dev/fake-cutter", silent=True))
+            values = dlg.values()
+            self.assertAlmostEqual(values["media_w"], 535.0, places=2)
+            self.assertAlmostEqual(values["media_margin_left"], 10.0, places=2)
+            self.assertAlmostEqual(values["media_margin_right"], 25.0, places=2)
+            self.assertAlmostEqual(dlg.preview()["usable"]["w"], 500.0, places=2)
+        finally:
+            dlg.deleteLater()
+            app.processEvents()
+
     def test_cutter_preview_feed_direction_points_up(self):
         from plexisign.ui.cutter_preview import CutterPreviewWidget
         widget = CutterPreviewWidget()
@@ -1498,12 +1549,101 @@ class UITestCase(unittest.TestCase):
         self.assertIsNone(self.win.doc["settings"].get("media_margin_left"))
         self.assertEqual(self.win.doc["settings"]["copies"], 1)
 
+    def test_make_default_checkbox_saves_selected_cutter_as_startup_default(self):
+        from plexisign import preferences
+        # Generic HP-GL is the factory fallback and starts marked as default.
+        self.assertTrue(self.win.make_default_chk.isChecked())
+        self.assertEqual(self.win.default_profile, "hpgl")
+        self.assertEqual(self.win.make_default_chk.text(), "Make Default")
+
+        # Selecting another cutter does not silently replace the saved default.
+        idx = self.win.profile_combo.findData("lynx_s60")
+        self.win.profile_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.assertEqual(self.win.doc["settings"]["profile"], "lynx_s60")
+        self.assertFalse(self.win.make_default_chk.isChecked())
+        self.assertEqual(preferences.profile_from(preferences.load_preferences()), "hpgl")
+        self.assertEqual(self.win.default_profile, "hpgl")
+
+        # Ticking Make Default persists this cutter as the startup default.
+        self.win.make_default_chk.setChecked(True)
+        app.processEvents()
+        self.assertTrue(self.win.make_default_chk.isChecked())
+        self.assertEqual(self.win.default_profile, "lynx_s60")
+        self.assertEqual(preferences.profile_from(preferences.load_preferences()), "lynx_s60")
+        self.assertIn("Lynx S-60", self.win.hint_label.text())
+        self.assertIn("default cutter", self.win.hint_label.text())
+
+        # Switching away unticks it and leaves the saved default unchanged;
+        # selecting the saved cutter again ticks it automatically.
+        idx2 = self.win.profile_combo.findData("graphtec")
+        self.win.profile_combo.setCurrentIndex(idx2)
+        app.processEvents()
+        self.assertFalse(self.win.make_default_chk.isChecked())
+        self.assertEqual(preferences.profile_from(preferences.load_preferences()), "lynx_s60")
+        self.win.profile_combo.setCurrentIndex(idx)
+        app.processEvents()
+        self.assertTrue(self.win.make_default_chk.isChecked())
+
+        # A new window starts on the marked default, including the checkbox.
+        win2 = MainWindow()
+        win2.show()
+        app.processEvents()
+        try:
+            self.assertEqual(win2.doc["settings"]["profile"], "lynx_s60")
+            self.assertEqual(win2.default_profile, "lynx_s60")
+            self.assertTrue(win2.make_default_chk.isChecked())
+
+            # Opening a project with another profile keeps that project's
+            # cutter, shows the box unticked, and does not overwrite the default.
+            with tempfile.TemporaryDirectory() as td:
+                proj = os.path.join(td, "other.plexisign")
+                doc = model.new_document(300, 200)
+                doc["settings"]["profile"] = "hpgl"
+                from plexisign import formats
+                formats.save_project(doc, proj)
+                self.assertTrue(win2.open_path(proj))
+                app.processEvents()
+                self.assertEqual(win2.doc["settings"]["profile"], "hpgl")
+                self.assertFalse(win2.make_default_chk.isChecked())
+                self.assertEqual(preferences.profile_from(preferences.load_preferences()),
+                                 "lynx_s60")
+                win2.new_document()
+                app.processEvents()
+                self.assertEqual(win2.doc["settings"]["profile"], "lynx_s60")
+                self.assertTrue(win2.make_default_chk.isChecked())
+
+            # Unticking the saved default resets the startup default to HP-GL;
+            # the current document's selection is left alone.
+            win2.profile_combo.setCurrentIndex(win2.profile_combo.findData("graphtec"))
+            app.processEvents()
+            win2.make_default_chk.setChecked(True)
+            app.processEvents()
+            self.assertEqual(win2.default_profile, "graphtec")
+            win2.make_default_chk.setChecked(False)
+            app.processEvents()
+            self.assertFalse(win2.make_default_chk.isChecked())
+            self.assertEqual(win2.default_profile, "hpgl")
+            self.assertEqual(win2.doc["settings"]["profile"], "graphtec")
+            self.assertEqual(preferences.profile_from(preferences.load_preferences()), "hpgl")
+            self.assertIn("no longer the default", win2.hint_label.text())
+        finally:
+            win2.dirty = False
+            win2.close()
+            win2.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            app.processEvents()
+
     def test_startup_preferences_persist_across_windows_and_new_documents(self):
         from plexisign.ui.cutter_preview import CutterPreviewDialog
         self.make_rect(50, 50, 150, 100)
         idx = self.win.profile_combo.findData("lynx_s60")
         self.win.profile_combo.setCurrentIndex(idx)
         app.processEvents()
+        self.assertFalse(self.win.make_default_chk.isChecked())
+        self.win.make_default_chk.setChecked(True)
+        app.processEvents()
+        self.assertTrue(self.win.make_default_chk.isChecked())
         self.win.speed_spin.setValue(33.0)
         self.win.force_spin.setValue(5.0)
         self.win.overcut_spin.setValue(0.4)
@@ -1542,6 +1682,7 @@ class UITestCase(unittest.TestCase):
         try:
             s = win2.doc["settings"]
             self.assertEqual(s["profile"], "lynx_s60")
+            self.assertTrue(win2.make_default_chk.isChecked())
             self.assertEqual(s["speed"], 33.0)
             self.assertEqual(s["force"], 5.0)
             self.assertAlmostEqual(s["overcut"], 0.4)

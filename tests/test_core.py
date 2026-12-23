@@ -247,6 +247,8 @@ class ProductionPreviewTests(unittest.TestCase):
         self.assertEqual(cutters.profile_margins("hpgl"), (0.0, 0.0))
         self.assertEqual(cutters.profile_margins("gcode"), (0.0, 0.0))
         self.assertEqual(cutters.profile_margins("lynx_s60"), (15.0, 15.0))
+        self.assertTrue(cutters.get_profile("lynx_s60").get("size_query_between_rollers"))
+        self.assertFalse(cutters.get_profile("hpgl").get("size_query_between_rollers"))
         self.assertEqual(cutters.profile_margins("roland"), (13.0, 13.0))
         self.assertEqual(cutters.profile_margins("graphtec"), (15.0, 15.0))
         self.assertEqual(cutters.profile_margins("summa"), (25.0, 25.0))
@@ -342,6 +344,9 @@ class PreferencesTests(unittest.TestCase):
             self.assertFalse(preferences.proportional_from(loaded))
             self.assertTrue(preferences.proportional_from({}))
             self.assertTrue(preferences.proportional_from({"proportional": "bad"}))
+            self.assertEqual(preferences.profile_from(loaded), "gcode")
+            self.assertEqual(preferences.profile_from({}), "hpgl")
+            self.assertEqual(preferences.profile_from({"settings": {"profile": "bad"}}), "hpgl")
 
             settings = dict(model.DEFAULT_SETTINGS)
             preferences.apply_to_settings(settings, loaded.get("settings"))
