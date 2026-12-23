@@ -387,6 +387,13 @@ class DesktopEntryTests(unittest.TestCase):
                       encoding="utf-8") as fh:
                 mask = fh.read()
             self.assertIn("Hidden=true", mask)
+            self.assertIn("NoDisplay=true", mask)
+            # The local override must itself be a valid desktop entry so menu
+            # implementations cannot discard it and fall back to the system
+            # launcher with the same desktop ID.
+            self.assertIn("Type=Application", mask)
+            self.assertIn("Exec=", mask)
+            self.assertIn("Terminal=false", mask)
             self.assertFalse(os.path.exists(os.path.join(apps, "other.desktop")))
             self.assertIn(os.path.join(apps, desktop.LEGACY_DESKTOP_ID),
                           paths["masked"])

@@ -71,6 +71,8 @@ def _default_search_dirs(applications_dir):
         data_home,
         os.path.join(data_home, "flatpak", "exports", "share"),
         "/var/lib/flatpak/exports/share",
+        "/var/lib/snapd/desktop",
+        "/run/current-system/sw/share",
         *data_dirs,
         "/usr/local/share",
         "/usr/share",
@@ -126,10 +128,17 @@ def _is_visible_plexisign_entry(path, fields):
 
 
 def _mask_text():
+    # Keep the override a complete Desktop Entry (including Type, Exec and
+    # Terminal).  Some menu implementations discard incomplete local files
+    # instead of honouring Hidden=true, which leaves the system entry visible.
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
+        "Version=1.0",
         "Name=PlexiSign (hidden duplicate)",
+        "Comment=Hidden local override for a competing PlexiSign menu entry",
+        "Exec=/bin/true",
+        "Terminal=false",
         "Hidden=true",
         "NoDisplay=true",
         f"{MASK_MARKER}=true",
