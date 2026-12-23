@@ -17,8 +17,9 @@ cut order, and send plotter output straight to a serial cutter.
 ### Drawing and vector editing
 - **Select tool** — click, Shift+click to add, rubber-band marquee; drag to
   move; eight resize handles (the Shape panel's **Proportional** checkbox,
-  on by default, locks width/height ratio; Shift also locks it); rotate
-  handle (Shift = 15° steps); double-click a shape to jump to node editing,
+  on by default, locks width/height ratio; holding Shift also locks it on
+  any side or corner handle even when the checkbox is off); rotate handle
+  (Shift = 15° steps); double-click a shape to jump to node editing,
   double-click text to edit it.
 - **Node tool** — drag anchors and Bezier handles (smooth nodes mirror their
   handles, Alt+drag breaks the pair), Shift+click to add or remove nodes from

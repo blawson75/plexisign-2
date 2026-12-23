@@ -8,7 +8,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QPainter, QPainterPath,
                            QPainterPathStroker, QPen, QPolygonF, QTransform)
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from .. import cutters, fonts, geometry, model
 from ..model import (ellipse_subpaths, flatten_cubic, iter_segments, line_subpaths, node,
@@ -60,6 +60,7 @@ class CanvasWidget(QWidget):
         self.drag = None
         self.pen = None
         self.space_down = False
+        self._shift_key_down = False
         self._cursor_shape = Qt.ArrowCursor
 
     # ------------------------------------------------------------------
@@ -572,8 +573,14 @@ class CanvasWidget(QWidget):
         mw.focus_text_edit(select_all=True)
         mw.show_status("Text placed — type to replace it, then pick a font, size and tracking in the Shape panel.")
 
+    def _shift_active(self, mods=Qt.NoModifier):
+        """True while Shift is held, even if a move event omits the modifier."""
+        if mods & Qt.ShiftModifier or self._shift_key_down:
+            return True
+        return bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
+
     def _press_select(self, w, mods):
-        shift = bool(mods & Qt.ShiftModifier)
+        shift = self._shift_active(mods)
         mw = self.mw
         bb = self.selection_bbox()
         if bb is not None:
@@ -758,9 +765,9 @@ class CanvasWidget(QWidget):
         elif kind == "move":
             self._move_selected(w)
         elif kind == "scale":
-            self._scale_selected(w, bool(mods & Qt.ShiftModifier))
+            self._scale_selected(w, self._shift_active(mods))
         elif kind == "rotate":
-            self._rotate_selected(w, bool(mods & Qt.ShiftModifier))
+            self._rotate_selected(w, self._shift_active(mods))
         elif kind == "node-move":
             self._move_nodes(w)
         elif kind == "node-handle":
@@ -1243,6 +1250,8 @@ class CanvasWidget(QWidget):
         key = event.key()
         mods = event.modifiers()
         mw = self.mw
+        if key == Qt.Key_Shift:
+            self._shift_key_down = True
         if event.isAutoRepeat() and key == Qt.Key_Space:
             return
         if key == Qt.Key_Space:
@@ -1304,11 +1313,18 @@ class CanvasWidget(QWidget):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key_Shift and not event.isAutoRepeat():
+            self._shift_key_down = False
         if event.key() == Qt.Key_Space and not event.isAutoRepeat():
             self.space_down = False
             self._update_hover_cursor(self._last_world())
         else:
             super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event):
+        self._shift_key_down = False
+        self.space_down = False
+        super().focusOutEvent(event)
 
     def _last_world(self):
         pos = self.mapFromGlobal(QCursor.pos())

@@ -175,6 +175,45 @@ class UITestCase(unittest.TestCase):
         self.assertAlmostEqual(nb[2] - nb[0], h0, delta=1.5)   # width/height swapped
         self.assertAlmostEqual(nb[3] - nb[1], w0, delta=1.5)
 
+    def test_shift_resizes_sides_and_corners_proportionally(self):
+        sh = self.make_rect(50, 50, 150, 100)
+        self.win.set_tool("select")
+        self.win.set_selection([sh["id"]])
+        self.win.proportional_chk.setChecked(False)
+        app.processEvents()
+        QTest.keyPress(self.c, Qt.Key_Shift)
+        app.processEvents()
+        try:
+            # East side handle: width follows the pointer, height scales to match.
+            bb = self.bbox(sh)
+            ratio = (bb[2] - bb[0]) / (bb[3] - bb[1])
+            self.drag(bb[2], (bb[1] + bb[3]) / 2, bb[2] + 30, (bb[1] + bb[3]) / 2 + 12)
+            nb = self.bbox(sh)
+            self.assertAlmostEqual((nb[2] - nb[0]) / (nb[3] - nb[1]), ratio, delta=0.05)
+            self.assertAlmostEqual(nb[0], bb[0], delta=0.8)
+            # South side handle: height follows the pointer, width scales to match.
+            ratio = (nb[2] - nb[0]) / (nb[3] - nb[1])
+            self.drag((nb[0] + nb[2]) / 2, nb[3], (nb[0] + nb[2]) / 2 + 8, nb[3] + 25)
+            nb2 = self.bbox(sh)
+            self.assertAlmostEqual((nb2[2] - nb2[0]) / (nb2[3] - nb2[1]), ratio, delta=0.05)
+            self.assertAlmostEqual(nb2[1], nb[1], delta=0.8)
+            # Corner handle keeps the ratio anchored at the opposite corner.
+            ratio = (nb2[2] - nb2[0]) / (nb2[3] - nb2[1])
+            self.drag(nb2[2], nb2[3], nb2[2] + 25, nb2[3] + 10)
+            nb3 = self.bbox(sh)
+            self.assertAlmostEqual((nb3[2] - nb3[0]) / (nb3[3] - nb3[1]), ratio, delta=0.05)
+            self.assertAlmostEqual(nb3[0], nb2[0], delta=0.8)
+            self.assertAlmostEqual(nb3[1], nb2[1], delta=0.8)
+        finally:
+            QTest.keyRelease(self.c, Qt.Key_Shift)
+            app.processEvents()
+        # Releasing Shift returns to free resizing.
+        bb = self.bbox(sh)
+        ratio = (bb[2] - bb[0]) / (bb[3] - bb[1])
+        self.drag(bb[2], bb[3], bb[2] + 45, bb[3] + 10)
+        nb = self.bbox(sh)
+        self.assertNotAlmostEqual((nb[2] - nb[0]) / (nb[3] - nb[1]), ratio, delta=0.05)
+
     def test_text_place_edit_font_and_curves(self):
         self.win.set_tool("text")
         self.click(100, 100)
