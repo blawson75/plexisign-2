@@ -23,19 +23,51 @@ class SerialSendError(Exception):
     pass
 
 
+def _looks_like_usb_serial(device, description="", hwid=""):
+    """Return True when pyserial metadata looks like a USB serial adapter."""
+    dev = str(device or "").strip().lower()
+    desc = str(description or "").strip().lower()
+    hw = str(hwid or "").strip().lower()
+    if dev.startswith(("/dev/ttyusb", "/dev/ttyacm", "/dev/cu.usb",
+                       "/dev/cu.slab", "/dev/cu.wch", "/dev/cu.keyspan",
+                       "/dev/serial/by-id/usb")):
+        return True
+    if any(token in hw for token in ("vid:p", "usb\\", "usb vid", "usb vid_")):
+        return True
+    if hw.startswith("usb") and "vid" in hw:
+        return True
+    adapter_terms = (
+        "keyspan", "ftdi", "ft232", "prolific", "pl2303", "ch340",
+        "ch341", "cp210", "silicon labs", "usb serial", "usb-serial",
+        "usb to serial", "usb uart", "usb-serial adapter",
+    )
+    return any(term in desc for term in adapter_terms)
+
+
 def list_serial_ports():
     if list_ports is None:
         return []
     out = []
     try:
         for p in list_ports.comports():
+            device = str(p.device or "")
+            description = str(p.description or "")
+            hwid = str(p.hwid or "")
             out.append({
-                "device": p.device,
-                "description": p.description or "",
-                "hwid": p.hwid or "",
+                "device": device,
+                "description": description,
+                "hwid": hwid,
+                "is_usb": _looks_like_usb_serial(device, description, hwid),
             })
     except Exception:
         pass
+    # Put USB adapters first (Keyspan/FTDI/etc. usually enumerate as
+    # /dev/ttyUSB* or a USB VID:PID), then other ports in path order.
+    out.sort(key=lambda p: (
+        0 if p["is_usb"] else 1,
+        0 if p["device"].lower().startswith(("/dev/ttyusb", "/dev/ttyacm")) else 1,
+        p["device"].lower(),
+    ))
     return out
 
 

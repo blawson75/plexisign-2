@@ -121,9 +121,14 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   file to reset to factory defaults.
 - **Save cutter file** — `.plt` / `.gcode` with a suggested filename.
 - **Direct USB / serial send** — scan USB / serial ports; choose baud rate,
-  data bits, parity, stop bits and flow control (none / XON-XOFF / RTS-CTS / DSR-DTR); then send
-  on a background thread with a progress bar. Ports may also be typed manually
-  (e.g. `/dev/ttyUSB0`, `COM3`, or a pseudo-terminal for testing).
+  data bits, parity, stop bits and flow control (none / XON-XOFF / RTS-CTS /
+  DSR-DTR); then send on a background thread with a progress bar. Scanning
+  shows USB serial adapters first (Keyspan, FTDI, Prolific, CH340, CP210x,
+  `/dev/ttyUSB*`, `/dev/ttyACM*`, USB `COM` ports and similar) and hides
+  built-in/legacy `ttyS*` and `COM1`-style ports unless **Show all ports** is
+  ticked; the adapter description appears in the port tooltip and scan status.
+  Ports may also be typed manually (e.g. `/dev/ttyUSB0`, `COM3`, or a
+  pseudo-terminal for testing).
 - **Automatic updates** — PlexiSign checks for updates each time it starts and
   installs any new revision automatically; click **Updates** in the top bar
   to check manually at any time. Git checkouts are updated by a clean

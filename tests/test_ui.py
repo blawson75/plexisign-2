@@ -1191,6 +1191,55 @@ class UITestCase(unittest.TestCase):
             os.close(slave)
 
 
+    def test_port_scan_filters_legacy_ports_and_surfaces_keyspan_adapter(self):
+        from plexisign import serial_send
+        legacy = [
+            {"device": f"/dev/ttyS{i}", "description": "n/a",
+             "hwid": "PNP0501", "is_usb": False}
+            for i in range(32)
+        ]
+        keyspan = {"device": "/dev/ttyUSB0",
+                   "description": "Keyspan USB Serial Adapter",
+                   "hwid": "USB VID:PID=06cd:0118", "is_usb": True}
+        with mock.patch.object(serial_send, "list_serial_ports",
+                               return_value=[*legacy, keyspan]):
+            self.win.refresh_ports()
+        app.processEvents()
+        self.assertFalse(self.win.show_all_ports_chk.isChecked())
+        self.assertEqual(self.win.port_combo.count(), 1)
+        self.assertEqual(self.win.port_combo.currentText(), "/dev/ttyUSB0")
+        self.assertIn("Keyspan USB Serial Adapter", self.win.hint_label.text())
+        self.assertIn("32 other port(s) hidden", self.win.hint_label.text())
+        tip = self.win.port_combo.itemData(0, Qt.ToolTipRole)
+        self.assertIn("Keyspan", tip)
+
+        with mock.patch.object(serial_send, "list_serial_ports",
+                               return_value=[*legacy, keyspan]):
+            self.win.show_all_ports_chk.setChecked(True)
+        app.processEvents()
+        self.assertEqual(self.win.port_combo.count(), 33)
+        self.assertEqual(self.win.port_combo.currentText(), "/dev/ttyUSB0")
+        self.assertIn("Found 33 USB / serial port(s)", self.win.hint_label.text())
+        self.assertFalse(self.win.show_all_ports_chk.toolTip() == "")
+
+        # A manually typed device path survives rescans and filtering.
+        self.win.port_combo.setEditText("/dev/custom-adapter")
+        with mock.patch.object(serial_send, "list_serial_ports",
+                               return_value=[*legacy, keyspan]):
+            self.win.show_all_ports_chk.setChecked(False)
+        app.processEvents()
+        self.assertEqual(self.win.port_combo.count(), 1)
+        self.assertEqual(self.win.port_combo.currentText(), "/dev/custom-adapter")
+
+        # With no USB adapters found, the message points to Show all ports.
+        with mock.patch.object(serial_send, "list_serial_ports",
+                               return_value=legacy):
+            self.win.refresh_ports()
+        app.processEvents()
+        self.assertEqual(self.win.port_combo.count(), 0)
+        self.assertIn("No USB serial adapters detected", self.win.hint_label.text())
+        self.assertIn("Show all ports", self.win.hint_label.text())
+
     def test_cutter_preview_dialog_layout_transforms_and_position(self):
         from plexisign.ui.cutter_preview import CutterPreviewDialog
         self.make_rect(50, 50, 150, 100)

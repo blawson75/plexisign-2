@@ -1046,6 +1046,32 @@ class TraceTests(unittest.TestCase):
 
 
 class SerialTests(unittest.TestCase):
+    def test_list_serial_ports_marks_and_sorts_usb_serial_adapters(self):
+        from plexisign import serial_send
+
+        class FakePort:
+            def __init__(self, device, description, hwid):
+                self.device = device
+                self.description = description
+                self.hwid = hwid
+
+        raw = [
+            FakePort("/dev/ttyS0", "n/a", "PNP0501"),
+            FakePort("/dev/ttyS1", "n/a", "PNP0501"),
+            FakePort("COM1", "Communications Port", "ACPI\\PNP0501"),
+            FakePort("COM4", "USB Serial Port", "USB VID:PID=0403:6001"),
+            FakePort("/dev/ttyUSB0", "Keyspan USB Serial Adapter",
+                     "USB VID:PID=06cd:0118"),
+        ]
+        with mock.patch.object(serial_send.list_ports, "comports", return_value=raw):
+            listed = serial_send.list_serial_ports()
+        self.assertEqual([p["device"] for p in listed],
+                         ["/dev/ttyUSB0", "COM4", "/dev/ttyS0", "/dev/ttyS1", "COM1"])
+        self.assertEqual([p["is_usb"] for p in listed],
+                         [True, True, False, False, False])
+        self.assertIn("Keyspan", listed[0]["description"])
+        self.assertEqual(listed[0]["hwid"], "USB VID:PID=06cd:0118")
+
     def test_parse_size_response_and_query_cutter_size(self):
         from plexisign import serial_send
         w, h = serial_send.parse_size_response(b"0,0,24000,24000\r\n")

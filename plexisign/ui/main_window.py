@@ -773,6 +773,13 @@ class MainWindow(QMainWindow):
         self._no_focus(self.scan_btn)
         port_row.addWidget(self.scan_btn)
         lay.addLayout(port_row)
+        self.show_all_ports_chk = QCheckBox("Show all ports")
+        self.show_all_ports_chk.setToolTip(
+            "Include built-in and legacy serial ports (for example COM1 or "
+            "/dev/ttyS0) in the list. USB adapters such as Keyspan, FTDI, "
+            "Prolific or CH340 are always shown first.")
+        self.show_all_ports_chk.toggled.connect(lambda checked: self.refresh_ports())
+        lay.addWidget(self.show_all_ports_chk)
 
         sg = QGridLayout()
         sg.setHorizontalSpacing(6)
@@ -2207,7 +2214,11 @@ class MainWindow(QMainWindow):
 
     def refresh_ports(self, initial=False):
         current = self.port_combo.currentText().strip()
-        ports = serial_send.list_serial_ports()
+        all_ports = serial_send.list_serial_ports()
+        show_all = (self.show_all_ports_chk.isChecked()
+                    if hasattr(self, "show_all_ports_chk") else False)
+        ports = all_ports if show_all else [p for p in all_ports if p.get("is_usb")]
+        hidden = len(all_ports) - len(ports)
         prev = self.updating
         self.updating = True
         try:
@@ -2215,8 +2226,11 @@ class MainWindow(QMainWindow):
             for p in ports:
                 self.port_combo.addItem(p["device"], p["device"])
                 desc = p.get("description") or ""
-                if desc:
-                    self.port_combo.setItemData(self.port_combo.count() - 1, desc, Qt.ToolTipRole)
+                hwid = p.get("hwid") or ""
+                tip = " · ".join(part for part in (desc, hwid) if part)
+                if tip:
+                    self.port_combo.setItemData(
+                        self.port_combo.count() - 1, tip, Qt.ToolTipRole)
             if current:
                 self.port_combo.setEditText(current)
             elif ports:
@@ -2227,7 +2241,22 @@ class MainWindow(QMainWindow):
             self.updating = prev
         if not initial:
             if ports:
-                self.show_status(f"Found {len(ports)} USB / serial port(s): " + ", ".join(p["device"] for p in ports))
+                labels = []
+                for p in ports:
+                    desc = (p.get("description") or "").strip()
+                    if desc and desc.lower() not in ("n/a", "none"):
+                        labels.append(f"{p['device']} ({desc})")
+                    else:
+                        labels.append(p["device"])
+                suffix = (f" · {hidden} other port(s) hidden — tick Show all ports"
+                          if hidden > 0 else "")
+                self.show_status(
+                    f"Found {len(ports)} USB / serial port(s): "
+                    + ", ".join(labels) + suffix)
+            elif hidden > 0:
+                self.show_status(
+                    f"No USB serial adapters detected ({hidden} legacy port(s) "
+                    "hidden — tick Show all ports, or type its device path).")
             else:
                 self.show_status("No USB / serial ports detected. Connect the cutter and press Scan, or type its device path.")
 
