@@ -29,8 +29,11 @@ def _quote_exec(value):
     return f'"{escaped}"'
 
 
-def desktop_entry_text(launcher_path, icon_path, name=APP_NAME, comment=COMMENT):
+def desktop_entry_text(launcher_path, icon_path, name=APP_NAME, comment=COMMENT,
+                       working_dir=None):
     """Return the text of a freedesktop .desktop launcher."""
+    if working_dir is None:
+        working_dir = os.path.dirname(os.path.abspath(launcher_path))
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
@@ -38,6 +41,7 @@ def desktop_entry_text(launcher_path, icon_path, name=APP_NAME, comment=COMMENT)
         f"Name={name}",
         f"Comment={comment}",
         f"Exec={_quote_exec(launcher_path)} %F",
+        f"Path={os.path.abspath(working_dir)}",
         f"Icon={os.path.abspath(icon_path)}",
         "Terminal=false",
         "Categories=Graphics;VectorGraphics;",
@@ -78,7 +82,7 @@ def install_desktop_entry(root=None, applications_dir=None, icons_dir=None,
     shutil.copyfile(icon_source, icon_dest)
 
     desktop_path = os.path.join(applications_dir, DESKTOP_ID)
-    text = desktop_entry_text(launcher, icon_dest, name=name)
+    text = desktop_entry_text(launcher, icon_dest, name=name, working_dir=root)
     tmp_path = desktop_path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as fh:
         fh.write(text)

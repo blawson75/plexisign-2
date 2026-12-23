@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPainterPath, QPalette,
+                           QPen, QPixmap, QPolygonF)
 
 # palette -------------------------------------------------------------------
 INK = "#0f172a"
@@ -81,6 +82,38 @@ QDialog { background: #f8fafc; }
 QGroupBox { border: 1px solid #d5dde7; border-radius: 6px; margin-top: 8px; padding-top: 8px; }
 QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #475569; font-weight: 600; }
 """
+
+
+def app_palette():
+    """Return the fixed light palette used regardless of desktop theme.
+
+    PlexiSign paints its own light workspace, panels and rainbow-coloured
+    tool icons, so a dark system palette leaking through on launcher-started
+    processes would otherwise make unstyled widgets and dialogs illegible.
+    """
+    pal = QPalette()
+    ink = QColor(INK)
+    base = QColor("#ffffff")
+    pal.setColor(QPalette.Window, QColor(WORKSPACE))
+    pal.setColor(QPalette.WindowText, ink)
+    pal.setColor(QPalette.Base, base)
+    pal.setColor(QPalette.AlternateBase, QColor("#f1f5f9"))
+    pal.setColor(QPalette.Text, ink)
+    pal.setColor(QPalette.Button, base)
+    pal.setColor(QPalette.ButtonText, ink)
+    pal.setColor(QPalette.ToolTipBase, ink)
+    pal.setColor(QPalette.ToolTipText, QColor("#f8fafc"))
+    pal.setColor(QPalette.PlaceholderText, QColor("#94a3b8"))
+    pal.setColor(QPalette.Highlight, QColor(ACCENT))
+    pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    pal.setColor(QPalette.BrightText, QColor("#ffffff"))
+    pal.setColor(QPalette.Link, QColor(ACCENT))
+    pal.setColor(QPalette.LinkVisited, QColor("#7c3aed"))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        pal.setColor(QPalette.Disabled, role, QColor("#94a3b8"))
+    pal.setColor(QPalette.Disabled, QPalette.Base, QColor("#f8fafc"))
+    pal.setColor(QPalette.Disabled, QPalette.Button, QColor("#f8fafc"))
+    return pal
 
 
 def _pen(color, width=1.8):

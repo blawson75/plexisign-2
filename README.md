@@ -180,9 +180,16 @@ To add PlexiSign to the Linux application menu (no root access required):
 ```
 
 This installs `~/.local/share/applications/plexisign.desktop` and the app
-icon under `~/.local/share/icons/hicolor/scalable/apps/`. PlexiSign should
-then appear in your desktop's applications menu and can also be launched by
-opening `.plexisign` or `.svg` files from the file manager. To remove it:
+icon under `~/.local/share/icons/hicolor/scalable/apps/`. The menu entry sets
+the project folder as its working directory. PlexiSign should then appear in
+your desktop's applications menu and can also be launched by opening
+`.plexisign` or `.svg` files from the file manager. Re-run the installer
+after updating if you installed the menu entry before this change (the
+launcher itself also remains valid if you do not). On Linux sessions with
+Wayland and XWayland both available, PlexiSign runs through XWayland (X11)
+for consistent rendering whether it is started from the menu or a terminal;
+set `PLEXISIGN_NATIVE_WAYLAND=1` to keep the native Wayland backend. To remove
+it:
 
 ```bash
 .venv/bin/python scripts/install_desktop_entry.py --uninstall

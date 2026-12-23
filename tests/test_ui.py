@@ -99,6 +99,13 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.win.doc["shapes"], [])
         self.assertEqual(self.win.tool, "select")
         self.assertEqual(len(self.win.fonts) > 0, True)
+        self.assertTrue(self.win.h_ruler.isVisible())
+        self.assertTrue(self.win.v_ruler.isVisible())
+        self.assertGreaterEqual(self.win.canvas.width(), 120)
+        self.assertGreaterEqual(self.win.canvas.height(), 120)
+        pal = theme.app_palette()
+        self.assertEqual(pal.window().color().name(), theme.WORKSPACE)
+        self.assertEqual(pal.windowText().color().name(), theme.INK)
 
     def test_draw_rectangle_and_select(self):
         sh = self.make_rect(50, 50, 150, 100)

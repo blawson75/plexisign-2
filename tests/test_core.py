@@ -360,6 +360,8 @@ class DesktopEntryTests(unittest.TestCase):
             self.assertIn("Type=Application", text)
             self.assertIn("Name=PlexiSign", text)
             self.assertIn("Icon=" + paths["icon"], text)
+            self.assertIn("Path=" + os.path.abspath(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__)))), text)
             self.assertIn("Categories=Graphics;VectorGraphics;", text)
             exec_line = next(line for line in text.splitlines() if line.startswith("Exec="))
             self.assertTrue(exec_line.endswith('" %F'))
@@ -376,6 +378,26 @@ class DesktopEntryTests(unittest.TestCase):
         self.assertIn(r"%%", quoted)
         self.assertIn(r"\"", quoted)
         self.assertIn(r"\`", quoted)
+
+    def test_desktop_launch_prefers_consistent_x11_backend(self):
+        from plexisign import app as app_module
+        both = {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}
+        with mock.patch.object(app_module.os.path, "exists", return_value=True):
+            self.assertEqual(
+                app_module.preferred_qt_platform(both, ["run.py"], "linux"), "xcb")
+            self.assertIsNone(app_module.preferred_qt_platform(
+                {"WAYLAND_DISPLAY": "wayland-0"}, ["run.py"], "linux"))
+            self.assertIsNone(app_module.preferred_qt_platform(
+                {**both, "QT_QPA_PLATFORM": "wayland"}, ["run.py"], "linux"))
+            self.assertIsNone(app_module.preferred_qt_platform(
+                both, ["run.py", "-platform", "wayland"], "linux"))
+            self.assertIsNone(app_module.preferred_qt_platform(
+                {**both, "PLEXISIGN_NATIVE_WAYLAND": "1"}, ["run.py"], "linux"))
+            self.assertIsNone(app_module.preferred_qt_platform(
+                both, ["run.py"], "win32"))
+        with mock.patch.object(app_module.os.path, "exists", return_value=False):
+            self.assertIsNone(app_module.preferred_qt_platform(
+                both, ["run.py"], "linux"))
 
 
 class UpdaterTests(unittest.TestCase):

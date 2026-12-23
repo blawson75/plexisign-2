@@ -107,7 +107,7 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._update_undo_buttons()
         self._update_sel_label()
-        QTimer.singleShot(0, self.fit_view)
+        QTimer.singleShot(0, self._finish_initial_fit)
 
     # ==================================================================
     # UI construction
@@ -2365,9 +2365,20 @@ class MainWindow(QMainWindow):
         self.pan_y = pos.y() - world_y * self.zoom
         self.canvas_view_changed()
 
+    def _finish_initial_fit(self):
+        """Fit the page once the window and canvas have their real layout."""
+        if not self._fit_pending or not self.isVisible():
+            return
+        if not self.canvas.isVisible() or self.canvas.width() < 120 or self.canvas.height() < 120:
+            QTimer.singleShot(25, self._finish_initial_fit)
+            return
+        self._fit_pending = False
+        self.fit_view()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self._fit_pending:
+            QTimer.singleShot(0, self._finish_initial_fit)
             return
         # keep the page in view proportionally on resize
         self.canvas.update()
@@ -2375,8 +2386,7 @@ class MainWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         if self._fit_pending:
-            self._fit_pending = False
-            QTimer.singleShot(0, self.fit_view)
+            QTimer.singleShot(0, self._finish_initial_fit)
 
     # ==================================================================
     # file actions
