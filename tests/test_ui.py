@@ -245,6 +245,49 @@ class UITestCase(unittest.TestCase):
         nb = self.bbox(sh)
         self.assertNotAlmostEqual((nb[2] - nb[0]) / (nb[3] - nb[1]), ratio, delta=0.05)
 
+    def test_text_tool_click_existing_text_edits_in_panel(self):
+        self.win.set_tool("text")
+        self.click(100, 100)
+        sh = self.win.doc["shapes"][0]
+        self.win.text_edit.setPlainText("CUT")
+        self.win.text_timer.stop()
+        self.win._apply_text_edit()
+        app.processEvents()
+        bb = self.bbox(sh)
+
+        # Clicking off with the Select tool clears the selection and panel.
+        self.win.set_tool("select")
+        self.click(400, 300)
+        self.assertEqual(self.win.selection, [])
+        self.assertFalse(self.win.shape_box.isVisible())
+
+        # With the Text tool active, clicking existing text edits it instead
+        # of placing another text object.
+        self.win.set_tool("text")
+        self.click((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+        app.processEvents()
+        self.assertEqual(len(self.win.doc["shapes"]), 1)
+        self.assertEqual(self.win.selection, [sh["id"]])
+        self.assertEqual(self.win.tool, "text")
+        self.assertTrue(self.win.text_box.isVisible())
+        self.assertTrue(self.win.text_edit.hasFocus())
+        self.assertEqual(self.win.text_edit.toPlainText(), "CUT")
+
+        # Wording and spacing controls update the selected text object.
+        self.win.text_edit.setPlainText("CUT ")
+        self.win.text_timer.stop()
+        self.win._apply_text_edit()
+        self.win.tracking_spin.setValue(3.0)
+        app.processEvents()
+        edited = self.win.shape_by_id(sh["id"])
+        self.assertEqual(edited["text"], "CUT ")
+        self.assertAlmostEqual(edited["tracking"], 3.0)
+
+        # Blank canvas clicks with the Text tool still place new text.
+        self.click(400, 300)
+        app.processEvents()
+        self.assertEqual(len(self.win.doc["shapes"]), 2)
+
     def test_text_place_edit_font_and_curves(self):
         self.win.set_tool("text")
         self.click(100, 100)

@@ -538,7 +538,19 @@ class CanvasWidget(QWidget):
             self.drag = {"kind": "create", "start": (w.x(), w.y()), "cur": (w.x(), w.y()), "tool": tool}
             self.update()
         elif tool == "text":
-            self._place_text(w)
+            self._press_text(w)
+
+    def _press_text(self, w):
+        """Edit an existing text object, otherwise place a new one."""
+        mw = self.mw
+        hit = self.hit_shape(w)
+        sh = mw.shape_by_id(hit) if hit is not None else None
+        if sh is not None and sh.get("type") == "text":
+            mw.set_selection([hit])
+            mw.focus_text_edit()
+            mw.show_status("Text selected — edit the wording, font, size or spacing in the Shape panel.")
+            return
+        self._place_text(w)
 
     def _place_text(self, w):
         mw = self.mw

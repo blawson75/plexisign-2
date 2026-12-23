@@ -32,7 +32,9 @@ cut order, and send plotter output straight to a serial cutter.
   constraints; drag in any direction.
 - **Text tool** — click to place live text, type in the Shape panel, pick any
   installed TTF/OTF font, size, character spacing (tracking) and character
-  width, and toggle **Bold**, **Italic** and **Underline**. Formatting is
+  width, and toggle **Bold**, **Italic** and **Underline**; with the Text
+  tool active, click existing text to reopen its settings and edit its
+  wording or spacing. Formatting is
   generated as real outline geometry so every styled text object cuts
   correctly; text is shaped with HarfBuzz (kerning/advances) and outlined with
   fontTools. Scaling, rotating or flipping a text object bakes it to curves
@@ -429,7 +431,7 @@ docs/screenshots/        rendered application screenshots
   cutter answering HP-GL `OH;` with hard-clip coordinates and is unverified on
   the Lynx S-60.
 - There is no on-canvas text typing overlay (text is typed in the Shape panel,
-  which focuses automatically when you place text or double-click a text
-  object).
+  which focuses automatically when you place text, double-click a text object,
+  or click existing text with the Text tool).
 - `.plexisign` is this application's own project format and is not intended
   to be read by other software.

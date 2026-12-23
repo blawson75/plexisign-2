@@ -43,7 +43,7 @@ TOOL_HINTS = {
     "rect": "Rectangle: drag to draw · hold Shift for a square",
     "ellipse": "Ellipse: drag to draw · hold Shift for a circle",
     "line": "Line: drag to draw · hold Shift to snap to 45°",
-    "text": "Text: click on the page to place a text object, then type in the Shape panel",
+    "text": "Text: click the page to place text · click existing text to edit its wording or spacing in the Shape panel",
 }
 
 FLOW_LABELS = [("none", "None"), ("xonxoff", "XON/XOFF"), ("rtscts", "RTS/CTS"), ("dsrdtr", "DSR/DTR")]
