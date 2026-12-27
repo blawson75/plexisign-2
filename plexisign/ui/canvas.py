@@ -459,6 +459,14 @@ class CanvasWidget(QWidget):
                         p.drawRect(QRectF(nd["x"] - hs, nd["y"] - hs, 2 * hs, 2 * hs))
             return
 
+        if tool == "pen":
+            for sh in shapes:
+                p.setPen(pen)
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(subpaths_to_qpath(sh["subpaths"]))
+            self._paint_pen_handles(p, pen, accent)
+            return
+
         for sh in shapes:
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
@@ -535,6 +543,66 @@ class CanvasWidget(QWidget):
             if stroker.createStroke(path).contains(w):
                 return shape["id"]
         return None
+
+    def _pen_edit_shapes(self):
+        """Shapes whose nodes/handles are editable with the Pen tool."""
+        if self.mw.tool != "pen":
+            return []
+        if self.pen is not None:
+            sh = self.mw.shape_by_id(self.pen["sid"])
+            return [sh] if sh is not None else []
+        shapes = self.mw.selected_shapes()
+        if len(shapes) == 1 and shapes[0].get("type") != "text":
+            return [shapes[0]]
+        return []
+
+    def _pen_handle_at(self, w):
+        tol = self._n(6)
+        independent = getattr(self.mw, "handle_mode", "default") == "independent"
+        for sh in self._pen_edit_shapes():
+            for si, sub in enumerate(sh.get("subpaths", [])):
+                for ni, nd in enumerate(sub.get("nodes", [])):
+                    for which in ("out", "in"):
+                        hx, hy = (nd["ox"], nd["oy"]) if which == "out" else (nd["ix"], nd["iy"])
+                        # In independent mode, both handles are always reachable
+                        if not independent:
+                            # In default mode, skip the "in" handle if "s" is True
+                            # (mirrored/smooth nodes have a single center handle concept)
+                            if which == "in" and nd.get("s"):
+                                continue
+                        if abs(hx - nd["x"]) < 1e-9 and abs(hy - nd["y"]) < 1e-9:
+                            continue
+                        if abs(w.x() - hx) <= tol and abs(w.y() - hy) <= tol:
+                            return sh, si, ni, which
+        return None
+
+    def _paint_pen_handles(self, p, pen, accent):
+        """Show anchors and curve point handles while the Pen tool is active."""
+        shapes = self._pen_edit_shapes()
+        if not shapes:
+            return
+        hs = self._n(3.2)
+        hp = QPen(QColor("#64748b"))
+        hp.setCosmetic(True)
+        hp.setWidthF(1.1)
+        for sh in shapes:
+            for si, sub in enumerate(sh.get("subpaths", [])):
+                nodes = sub.get("nodes", [])
+                for nd in nodes:
+                    for hx, hy in ((nd["ix"], nd["iy"]), (nd["ox"], nd["oy"])):
+                        if abs(hx - nd["x"]) < 1e-9 and abs(hy - nd["y"]) < 1e-9:
+                            continue
+                        p.setPen(hp)
+                        p.drawLine(QPointF(nd["x"], nd["y"]), QPointF(hx, hy))
+                        p.setBrush(QColor("#ffffff"))
+                        p.setPen(pen)
+                        p.drawEllipse(QPointF(hx, hy), hs, hs)
+                for ni, nd in enumerate(nodes):
+                    p.setPen(pen)
+                    active = (self.pen is not None and sh["id"] == self.pen["sid"]
+                              and si == self.pen["si"] and ni == len(nodes) - 1)
+                    p.setBrush(accent if active else QColor("#ffffff"))
+                    p.drawRect(QRectF(nd["x"] - hs, nd["y"] - hs, 2 * hs, 2 * hs))
 
     def hit_handle(self, w, bb):
         tol = self._n(8)
@@ -802,6 +870,13 @@ class CanvasWidget(QWidget):
     def _press_pen(self, w, mods):
         mw = self.mw
         z = self.z
+        handle_hit = self._pen_handle_at(w)
+        if handle_hit is not None:
+            sh, si, ni, which = handle_hit
+            self.drag = {"kind": "node-handle", "sid": sh["id"], "si": si, "ni": ni,
+                         "which": which, "undo": False, "moved": False,
+                         "orig": copy.deepcopy(sh["subpaths"])}
+            return
         if self.pen is None:
             sh = model.make_shape(subpaths=[{"nodes": [node(w.x(), w.y())], "closed": False}],
                                   name="Curve", fill=None, stroke="#0f172a", stroke_width=0.3)
@@ -810,7 +885,7 @@ class CanvasWidget(QWidget):
             mw.set_selection([sh["id"]])
             self.pen = {"sid": sh["id"], "si": 0}
             self.drag = {"kind": "pen-handle", "index": 0, "start": (w.x(), w.y()),
-                         "moved": False}
+                         "moved": False, "independent": getattr(mw, "handle_mode", "default") == "independent"}
             mw.on_live_change()
             mw.show_status("Pen: click to add corner nodes, click-drag for smooth nodes, click the first node to close, Enter to finish.")
             return
@@ -832,7 +907,7 @@ class CanvasWidget(QWidget):
         mw.push_undo()
         nodes.append(node(w.x(), w.y()))
         self.drag = {"kind": "pen-handle", "index": len(nodes) - 1, "start": (w.x(), w.y()),
-                     "moved": False}
+                     "moved": False, "independent": getattr(mw, "handle_mode", "default") == "independent"}
         mw.on_live_change()
 
     def finish_pen(self, cancel=False):
@@ -1078,20 +1153,21 @@ class CanvasWidget(QWidget):
         hx, hy = (nd["ox"], nd["oy"]) if d["which"] == "out" else (nd["ix"], nd["iy"])
         if abs(w.x() - hx) < 1e-9 and abs(w.y() - hy) < 1e-9 and not d["moved"]:
             return
+        independent = bool(alt) or getattr(mw, "handle_mode", "default") == "independent"
         self._ensure_undo(d)
         d["moved"] = True
         if d["which"] == "out":
             nd["ox"], nd["oy"] = w.x(), w.y()
-            if nd.get("s") and not alt:
+            if nd.get("s") and not independent:
                 nd["ix"], nd["iy"] = 2 * nd["x"] - w.x(), 2 * nd["y"] - w.y()
             else:
-                nd["s"] = False if alt else nd.get("s", False)
+                nd["s"] = False if independent else nd.get("s", False)
         else:
             nd["ix"], nd["iy"] = w.x(), w.y()
-            if nd.get("s") and not alt:
+            if nd.get("s") and not independent:
                 nd["ox"], nd["oy"] = 2 * nd["x"] - w.x(), 2 * nd["y"] - w.y()
             else:
-                nd["s"] = False if alt else nd.get("s", False)
+                nd["s"] = False if independent else nd.get("s", False)
         mw.on_live_change()
 
     def _drag_pen_handle(self, w):
@@ -1112,7 +1188,9 @@ class CanvasWidget(QWidget):
             return
         d["moved"] = True
         nd["ox"], nd["oy"] = w.x(), w.y()
-        nd["ix"], nd["iy"] = nd["x"] - dx, nd["y"] - dy
+        independent = getattr(mw, "handle_mode", "default") == "independent"
+        if not independent:
+            nd["ix"], nd["iy"] = nd["x"] - dx, nd["y"] - dy
         nd["s"] = True
         mw.on_live_change()
 
@@ -1291,8 +1369,10 @@ class CanvasWidget(QWidget):
                         mw.push_undo()
                         if nd.get("s"):
                             nd["s"] = False
+                            mw._sync_handle_mode_buttons("independent")
                         else:
                             self._auto_smooth_node(sub, ni)
+                            mw._sync_handle_mode_buttons("default")
                         mw.doc_changed()
                         return
         # segment hit -> insert node
@@ -1556,7 +1636,10 @@ class CanvasWidget(QWidget):
             self._set_cursor(Qt.CrossCursor)
             return
         if tool == "pen":
-            self._set_cursor(Qt.CrossCursor)
+            if self._pen_handle_at(w) is not None:
+                self._set_cursor(Qt.PointingHandCursor)
+            else:
+                self._set_cursor(Qt.CrossCursor)
             return
         if tool == "select":
             if self._corner_handle_at(w) is not None:
