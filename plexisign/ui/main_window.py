@@ -39,10 +39,10 @@ TOOL_DEFS = [
     ("text", "Text", "Place text (T)"),
 ]
 
-SHAPE_TOOLS = ("rect", "ellipse", "polygon", "star", "line")
+SHAPE_TOOLS = ("rect", "ellipse", "polygon", "star")
 SHAPE_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in SHAPE_TOOLS]
 TOOL_LABELS = {key: label for key, label, _tip in TOOL_DEFS}
-SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S", "line": "L"}
+SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S"}
 
 TOOL_HINTS = {
     "select": "Select: click to pick · Shift+click to add · drag to move · handles resize/rotate · double-click edits nodes or text",
@@ -90,6 +90,7 @@ class MainWindow(QMainWindow):
         self.sel_nodes: set = set()
         self.tool = "select"
         self._shape_tool = "rect"
+        self._last_corner_radius = 5.0
         self.zoom = 1.0
         self.pan_x = 0.0
         self.pan_y = 0.0
@@ -506,13 +507,15 @@ class MainWindow(QMainWindow):
         rtb.setContentsMargins(0, 0, 0, 0)
         rtb.setHorizontalSpacing(6)
         rtb.setVerticalSpacing(6)
-        rlbl = QLabel("Corner radius")
-        rlbl.setObjectName("Muted")
-        self.rect_radius_spin = self._mm_spin(0, 100000, 2, 0.5, value=0.0)
-        self.units.register(self.rect_radius_spin, 0, 100000, 2, 0.5, 0.0)
+        self.rect_radius_chk = QCheckBox("Corner radius")
+        self.rect_radius_chk.setToolTip(
+            "Round the corners of newly drawn rectangles and squares")
+        self.rect_radius_spin = self._mm_spin(0, 100000, 2, 0.5, value=5.0)
+        self.units.register(self.rect_radius_spin, 0, 100000, 2, 0.5, 5.0)
         self.rect_radius_spin.setToolTip(
-            "Corner radius for newly drawn rectangles and squares (0 = sharp)")
-        rtb.addWidget(rlbl, 0, 0)
+            "Corner radius for newly drawn rectangles and squares")
+        self.rect_radius_spin.setEnabled(False)
+        rtb.addWidget(self.rect_radius_chk, 0, 0)
         rtb.addWidget(self.rect_radius_spin, 0, 1)
         rtb.setColumnStretch(1, 1)
         tob.addWidget(self.rect_tool_box)
@@ -593,14 +596,16 @@ class MainWindow(QMainWindow):
         cb = QHBoxLayout(self.corner_box)
         cb.setContentsMargins(0, 0, 0, 0)
         cb.setSpacing(6)
-        corner_lbl = QLabel("Corner radius")
-        corner_lbl.setObjectName("Muted")
-        self.corner_radius_spin = self._mm_spin(0, 100000, 2, 0.5, value=0.0)
-        self.units.register(self.corner_radius_spin, 0, 100000, 2, 0.5, 0.0)
+        self.corner_radius_chk = QCheckBox("Corner radius")
+        self.corner_radius_chk.setToolTip(
+            "Turn rounded corners on or off for the selected rectangle")
+        self.corner_radius_spin = self._mm_spin(0, 100000, 2, 0.5, value=5.0)
+        self.units.register(self.corner_radius_spin, 0, 100000, 2, 0.5, 5.0)
         self.corner_radius_spin.setToolTip(
-            "Round the selected rectangle's corners (0 = sharp corners; "
-            "maximum is half the shorter side)")
-        cb.addWidget(corner_lbl)
+            "Corner radius (maximum is half the shorter side); "
+            "drag the corner dots on the canvas to adjust interactively")
+        self.corner_radius_spin.setEnabled(False)
+        cb.addWidget(self.corner_radius_chk)
         cb.addStretch(1)
         cb.addWidget(self.corner_radius_spin)
         vb.addWidget(self.corner_box)
@@ -1065,6 +1070,8 @@ class MainWindow(QMainWindow):
         self.spin_y.valueChanged.connect(lambda v: self._on_geom_edited("y"))
         self.spin_w.valueChanged.connect(lambda v: self._on_geom_edited("w"))
         self.spin_h.valueChanged.connect(lambda v: self._on_geom_edited("h"))
+        self.rect_radius_chk.toggled.connect(self._on_rect_rounding_toggled)
+        self.corner_radius_chk.toggled.connect(self._on_corner_rounding_toggled)
         self.corner_radius_spin.valueChanged.connect(lambda v: self._on_corner_radius_edited())
         self.poly_count_spin.valueChanged.connect(lambda v: self._on_poly_shape_changed())
         self.poly_ratio_spin.valueChanged.connect(lambda v: self._on_poly_shape_changed())
@@ -1348,9 +1355,17 @@ class MainWindow(QMainWindow):
                        and model.rect_corners(single.get("subpaths", [])) is not None)
             self.corner_box.setVisible(is_rect)
             if is_rect:
-                self.units.set_mm(
-                    self.corner_radius_spin,
-                    model.rect_corner_radius(single.get("subpaths", [])))
+                radius = model.rect_corner_radius(single.get("subpaths", []))
+                rounded = radius > 1e-6
+                if rounded:
+                    self._last_corner_radius = radius
+                    self.units.set_mm(self.corner_radius_spin, radius)
+                else:
+                    fallback = self._last_corner_radius
+                    self.units.set_mm(self.corner_radius_spin,
+                                      fallback if fallback > 1e-6 else 5.0)
+                self.corner_radius_chk.setChecked(rounded)
+                self.corner_radius_spin.setEnabled(rounded)
             kind = single.get("shape_kind") if single is not None else None
             is_poly_shape = kind in ("polygon", "star")
             self.poly_box.setVisible(is_poly_shape)
@@ -1687,7 +1702,14 @@ class MainWindow(QMainWindow):
                 self.show_status("Text was converted to curves so it can be scaled freely.") \
                     if any(s.get("name", "").endswith("(curves)") for s in shapes) else None
 
+    def _on_rect_rounding_toggled(self, checked):
+        self.rect_radius_spin.setEnabled(bool(checked))
+        if checked and self.units.mm(self.rect_radius_spin) <= 1e-9:
+            self.units.set_mm(self.rect_radius_spin, 5.0)
+
     def rect_default_radius(self):
+        if not self.rect_radius_chk.isChecked():
+            return 0.0
         return max(0.0, self.units.mm(self.rect_radius_spin))
 
     def polygon_default_sides(self):
@@ -1699,6 +1721,62 @@ class MainWindow(QMainWindow):
     def star_default_inner_ratio(self):
         return float(self.star_inner_spin.value()) / 100.0
 
+    @staticmethod
+    def _rect_max_radius(corners):
+        edge_lengths = [
+            math.hypot(corners[(i + 1) % 4][0] - corners[i][0],
+                       corners[(i + 1) % 4][1] - corners[i][1])
+            for i in range(4)
+        ]
+        return min(edge_lengths) / 2.0
+
+    def _apply_selected_corner_radius(self, sh, radius):
+        corners = model.rect_corners(sh.get("subpaths", []))
+        if corners is None:
+            return False
+        r = max(0.0, min(float(radius), self._rect_max_radius(corners)))
+        current = model.rect_corner_radius(sh.get("subpaths", []))
+        if abs(r - current) < 1e-9:
+            return False
+        self.push_undo()
+        sh["subpaths"] = model.rounded_rect_from_corners(corners, r)
+        sh["corner_radius"] = r
+        self.doc_changed()
+        return True
+
+    def _set_corner_rounding_enabled(self, enabled):
+        shapes = self.selected_shapes()
+        if len(shapes) != 1:
+            return
+        sh = shapes[0]
+        corners = model.rect_corners(sh.get("subpaths", []))
+        if corners is None:
+            return
+        if enabled:
+            r = self.units.mm(self.corner_radius_spin)
+            if r <= 1e-9:
+                r = self._last_corner_radius if self._last_corner_radius > 1e-6 else 5.0
+                self.units.set_mm(self.corner_radius_spin, r)
+            if self._apply_selected_corner_radius(sh, r):
+                self.show_status(
+                    f"Corner radius set to {self.units.label(
+                        model.rect_corner_radius(sh['subpaths']), 1)}.")
+            else:
+                self._sync_shape_panel()
+        else:
+            self._apply_selected_corner_radius(sh, 0.0)
+            self.show_status("Corner rounding turned off.")
+        self.canvas.update()
+
+    def _on_corner_rounding_toggled(self, checked):
+        if self.updating:
+            return
+        self.corner_radius_spin.setEnabled(bool(checked))
+        if checked:
+            self._set_corner_rounding_enabled(True)
+        else:
+            self._set_corner_rounding_enabled(False)
+
     def _on_corner_radius_edited(self, *_):
         if self.updating:
             return
@@ -1709,26 +1787,16 @@ class MainWindow(QMainWindow):
         corners = model.rect_corners(sh.get("subpaths", []))
         if corners is None:
             return
-        edge_lengths = [
-            math.hypot(corners[(i + 1) % 4][0] - corners[i][0],
-                       corners[(i + 1) % 4][1] - corners[i][1])
-            for i in range(4)
-        ]
-        max_r = min(edge_lengths) / 2.0
-        r = max(0.0, min(self.units.mm(self.corner_radius_spin), max_r))
-        current = model.rect_corner_radius(sh.get("subpaths", []))
-        if abs(r - current) < 1e-9:
-            if abs(self.units.mm(self.corner_radius_spin) - r) > 1e-9:
-                self.units.set_mm(self.corner_radius_spin, r)
+        if not self.corner_radius_chk.isChecked():
             return
-        new_subpaths = model.round_rect_subpaths(sh.get("subpaths", []), r)
-        if not new_subpaths:
-            return
-        self.push_undo()
-        sh["subpaths"] = new_subpaths
-        sh["corner_radius"] = r
-        self.doc_changed()
-        self.show_status(f"Corner radius set to {self.units.label(r, 1)}.")
+        r = max(0.0, min(self.units.mm(self.corner_radius_spin),
+                         self._rect_max_radius(corners)))
+        if r > 1e-9:
+            self._last_corner_radius = r
+        if self._apply_selected_corner_radius(sh, r):
+            self.show_status(f"Corner radius set to {self.units.label(r, 1)}.")
+        else:
+            self._sync_shape_panel()
 
     @staticmethod
     def _polygon_frame(shape):

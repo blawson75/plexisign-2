@@ -487,8 +487,23 @@ class CanvasWidget(QWidget):
         hs = self._n(4.2)
         p.setBrush(QColor("#ffffff"))
         p.setPen(pen)
-        for hx, hy in self.handle_points(bb).values():
+        corner_overlay = self._corner_handle_info()
+        for name, (hx, hy) in self.handle_points(bb).items():
+            if corner_overlay is not None and name in ("nw", "ne", "se", "sw"):
+                continue
             p.drawRect(QRectF(hx - hs, hy - hs, 2 * hs, 2 * hs))
+        if corner_overlay is not None:
+            # Corner-radius dots sit on the rectangle apexes; drag one to
+            # make the rounded corner larger or smaller.
+            r = self._n(4.6)
+            rd = self._n(1.8)
+            for cx, cy in corner_overlay["corners"]:
+                p.setPen(pen)
+                p.setBrush(QColor("#ffffff"))
+                p.drawEllipse(QPointF(cx, cy), r, r)
+                p.setPen(Qt.NoPen)
+                p.setBrush(accent)
+                p.drawEllipse(QPointF(cx, cy), rd, rd)
 
     # ------------------------------------------------------------------
     # hit testing
@@ -530,6 +545,43 @@ class CanvasWidget(QWidget):
             if abs(w.x() - hx) <= tol and abs(w.y() - hy) <= tol:
                 return name
         return None
+
+    def _corner_handle_info(self):
+        """Return corner-radius handle data for the selected rounded rect."""
+        if self.mw.tool != "select":
+            return None
+        shapes = self.mw.selected_shapes()
+        if len(shapes) != 1:
+            return None
+        sh = shapes[0]
+        if sh.get("type") == "text":
+            return None
+        d = self.drag
+        if d is not None and d.get("kind") == "corner-radius":
+            return {"shape": sh, "corners": d["corners"]}
+        subpaths = sh.get("subpaths", [])
+        if model.rect_corner_radius(subpaths) <= 1e-6:
+            return None
+        corners = model.rect_corners(subpaths)
+        if corners is None:
+            return None
+        return {"shape": sh, "corners": corners}
+
+    def _corner_handle_at(self, w):
+        info = self._corner_handle_info()
+        if info is None:
+            return None
+        tol = self._n(8)
+        best = None
+        best_dist = tol + 1e-12
+        for idx, (cx, cy) in enumerate(info["corners"]):
+            dist = math.hypot(w.x() - cx, w.y() - cy)
+            if dist <= best_dist:
+                best_dist = dist
+                best = idx
+        if best is None:
+            return None
+        return best, info
 
     def _snapshot_selected(self):
         return {sh["id"]: copy.deepcopy(sh) for sh in self.mw.selected_shapes()}
@@ -618,6 +670,34 @@ class CanvasWidget(QWidget):
     def _press_select(self, w, mods):
         shift = self._shift_active(mods)
         mw = self.mw
+        corner_hit = self._corner_handle_at(w)
+        if corner_hit is not None:
+            idx, info = corner_hit
+            sh = info["shape"]
+            corners = info["corners"]
+            cur = corners[idx]
+            prev = corners[(idx - 1) % 4]
+            nxt = corners[(idx + 1) % 4]
+            v1 = (prev[0] - cur[0], prev[1] - cur[1])
+            v2 = (nxt[0] - cur[0], nxt[1] - cur[1])
+            l1 = math.hypot(*v1) or 1.0
+            l2 = math.hypot(*v2) or 1.0
+            bx, by = v1[0] / l1 + v2[0] / l2, v1[1] / l1 + v2[1] / l2
+            bl = math.hypot(bx, by) or 1.0
+            edge_lengths = [math.hypot(corners[(i + 1) % 4][0] - corners[i][0],
+                                       corners[(i + 1) % 4][1] - corners[i][1])
+                            for i in range(4)]
+            self.drag = {
+                "kind": "corner-radius", "sid": sh["id"], "corner": idx,
+                "corners": corners, "start": (w.x(), w.y()),
+                "bx": bx / bl, "by": by / bl,
+                "start_radius": model.rect_corner_radius(sh.get("subpaths", [])),
+                "max_r": min(edge_lengths) / 2.0,
+                "orig_subpaths": copy.deepcopy(sh.get("subpaths", [])),
+                "orig_radius": sh.get("corner_radius"),
+                "undo": False, "moved": False,
+            }
+            return
         bb = self.selection_bbox()
         if bb is not None:
             handle = self.hit_handle(w, bb)
@@ -804,6 +884,8 @@ class CanvasWidget(QWidget):
             self._scale_selected(w, self._shift_active(mods))
         elif kind == "rotate":
             self._rotate_selected(w, self._shift_active(mods))
+        elif kind == "corner-radius":
+            self._drag_corner_radius(w)
         elif kind == "node-move":
             self._move_nodes(w)
         elif kind == "node-handle":
@@ -934,6 +1016,27 @@ class CanvasWidget(QWidget):
         mw.on_live_change()
         mw.set_status_override(f"Rotate  {delta:.1f}°")
 
+    def _drag_corner_radius(self, w):
+        d = self.drag
+        mw = self.mw
+        sh = mw.shape_by_id(d["sid"])
+        if sh is None:
+            return
+        dx = w.x() - d["start"][0]
+        dy = w.y() - d["start"][1]
+        delta = dx * d["bx"] + dy * d["by"]
+        new_r = max(0.0, min(d["start_radius"] + delta, d["max_r"]))
+        if abs(new_r - d.get("last_r", d["start_radius"])) < 1e-9:
+            return
+        self._ensure_undo(d)
+        d["moved"] = True
+        d["last_r"] = new_r
+        sh["subpaths"] = model.rounded_rect_from_corners(d["corners"], new_r)
+        sh["corner_radius"] = new_r
+        mw.on_live_change()
+        mw.set_status_override(
+            f"Corner radius  {mw.units.label(new_r, 1)}")
+
     def _move_nodes(self, w):
         d = self.drag
         mw = self.mw
@@ -1058,7 +1161,7 @@ class CanvasWidget(QWidget):
                 mw.set_selection([d["collapse"]])
             self.update()
             return
-        if kind in ("scale", "rotate"):
+        if kind in ("scale", "rotate", "corner-radius"):
             self.drag = None
             mw.set_status_override(None)
             if d["moved"]:
@@ -1402,10 +1505,16 @@ class CanvasWidget(QWidget):
             return
         kind = d.get("kind")
         mw = self.mw
-        if kind == "node-handle":
+        if kind in ("node-handle", "corner-radius"):
             sh = mw.shape_by_id(d["sid"])
             if sh is not None:
-                sh["subpaths"] = copy.deepcopy(d["orig"])
+                sh["subpaths"] = copy.deepcopy(d["orig"] if kind == "node-handle"
+                                                else d["orig_subpaths"])
+                if kind == "corner-radius":
+                    if d.get("orig_radius") is None:
+                        sh.pop("corner_radius", None)
+                    else:
+                        sh["corner_radius"] = d["orig_radius"]
             if d.get("undo") and mw.undo_stack:
                 mw.undo_stack.pop()
         elif kind in ("move", "scale", "rotate", "node-move"):
@@ -1450,6 +1559,9 @@ class CanvasWidget(QWidget):
             self._set_cursor(Qt.CrossCursor)
             return
         if tool == "select":
+            if self._corner_handle_at(w) is not None:
+                self._set_cursor(Qt.PointingHandCursor)
+                return
             bb = self.selection_bbox()
             if bb is not None:
                 h = self.hit_handle(w, bb)

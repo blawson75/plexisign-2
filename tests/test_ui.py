@@ -1,5 +1,6 @@
 """Offscreen UI tests: drive the real canvas with synthetic mouse/key events."""
 
+import math
 import os
 import tempfile
 import time
@@ -142,6 +143,10 @@ class UITestCase(unittest.TestCase):
 
     def test_rounded_rectangle_tool_and_corner_radius_panel(self):
         self.win.set_tool("rect")
+        self.assertFalse(self.win.rect_radius_chk.isChecked())
+        self.assertFalse(self.win.rect_radius_spin.isEnabled())
+        self.win.rect_radius_chk.setChecked(True)
+        self.assertTrue(self.win.rect_radius_spin.isEnabled())
         self.win.rect_radius_spin.setValue(12.0)
         self.drag(50, 50, 150, 110)
         sh = self.win.doc["shapes"][-1]
@@ -150,6 +155,8 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(len(sh["subpaths"][0]["nodes"]), 8)
         self.assertAlmostEqual(model.rect_corner_radius(sh["subpaths"]), 12, delta=0.6)
         self.assertTrue(self.win.corner_box.isVisible())
+        self.assertTrue(self.win.corner_radius_chk.isChecked())
+        self.assertTrue(self.win.corner_radius_spin.isEnabled())
         # Adjusting the panel value re-rounds the shape and is undoable.
         self.win.corner_radius_spin.setValue(20.0)
         app.processEvents()
@@ -159,23 +166,108 @@ class UITestCase(unittest.TestCase):
         app.processEvents()
         self.assertAlmostEqual(model.rect_corner_radius(
             self.win.doc["shapes"][-1]["subpaths"]), 12, delta=0.6)
-        # Radius is clamped to half the shorter side.
         self.win.set_selection([self.win.doc["shapes"][-1]["id"]])
+        # Radius is clamped to half the shorter side.
         self.win.corner_radius_spin.setValue(500.0)
         app.processEvents()
         self.assertAlmostEqual(model.rect_corner_radius(
             self.win.doc["shapes"][-1]["subpaths"]), 30, delta=0.5)
-        # Sharp rectangles show the control and can be rounded after creation.
+        # Unchecking turns rounding off, makes the corners sharp and grays out
+        # the radius field; re-checking rounds again with the stored radius.
+        self.win.corner_radius_chk.setChecked(False)
+        app.processEvents()
+        sharpened = self.win.doc["shapes"][-1]
+        self.assertEqual(len(sharpened["subpaths"][0]["nodes"]), 4)
+        self.assertFalse(self.win.corner_radius_spin.isEnabled())
+        self.assertAlmostEqual(self.win.corner_radius_spin.value(), 30, delta=0.5)
+        self.assertIsNone(self.win.canvas._corner_handle_info())
+        self.win.corner_radius_chk.setChecked(True)
+        app.processEvents()
+        rounded_again = self.win.doc["shapes"][-1]
+        self.assertEqual(len(rounded_again["subpaths"][0]["nodes"]), 8)
+        self.assertAlmostEqual(model.rect_corner_radius(rounded_again["subpaths"]), 30, delta=0.5)
+        self.assertTrue(self.win.corner_radius_spin.isEnabled())
+        # Sharp rectangles created with the checkbox off can be rounded after
+        # selection via the Shape panel checkbox.
         self.win.doc["shapes"].clear()
         self.win.set_tool("rect")
-        self.win.rect_radius_spin.setValue(0.0)
+        self.win.rect_radius_chk.setChecked(False)
+        self.assertEqual(self.win.rect_default_radius(), 0.0)
         self.drag(50, 50, 150, 110)
         sharp = self.win.doc["shapes"][-1]
         self.assertEqual(len(sharp["subpaths"][0]["nodes"]), 4)
-        self.win.corner_radius_spin.setValue(10.0)
+        self.assertFalse(self.win.corner_radius_chk.isChecked())
+        self.assertFalse(self.win.corner_radius_spin.isEnabled())
+        self.win.corner_radius_chk.setChecked(True)
         app.processEvents()
         self.assertEqual(len(sharp["subpaths"][0]["nodes"]), 8)
+        self.assertTrue(self.win.corner_radius_spin.isEnabled())
+        self.win.corner_radius_spin.setValue(10.0)
+        app.processEvents()
         self.assertAlmostEqual(model.rect_corner_radius(sharp["subpaths"]), 10, delta=0.2)
+
+    def test_corner_radius_apex_handle_drag(self):
+        self.win.set_tool("rect")
+        self.win.rect_radius_chk.setChecked(True)
+        self.win.rect_radius_spin.setValue(12.0)
+        self.drag(50, 50, 150, 110)
+        sh = self.win.doc["shapes"][-1]
+        sid = sh["id"]
+        self.assertAlmostEqual(model.rect_corner_radius(sh["subpaths"]), 12, delta=0.6)
+        self.win.set_tool("select")
+        self.win.set_selection([sid])
+        app.processEvents()
+        info = self.win.canvas._corner_handle_info()
+        self.assertIsNotNone(info)
+        self.assertEqual(len(info["corners"]), 4)
+        # Drag the top-left apex inward along the corner bisector: radius
+        # increases and the shape stays a rounded rectangle.
+        self.drag(50, 50, 56, 56)
+        sh = self.win.shape_by_id(sid)
+        radius = model.rect_corner_radius(sh["subpaths"])
+        self.assertAlmostEqual(radius, 12 + 6 * math.sqrt(2), delta=1.5)
+        self.assertEqual(len(sh["subpaths"][0]["nodes"]), 8)
+        self.assertAlmostEqual(sh.get("corner_radius"), radius, delta=0.2)
+        # The drag is a single undo step.
+        self.win.undo()
+        app.processEvents()
+        sh = self.win.shape_by_id(self.win.doc["shapes"][-1]["id"])
+        self.assertAlmostEqual(model.rect_corner_radius(sh["subpaths"]), 12, delta=0.6)
+        # Dragging outward toward the apex shrinks the radius.
+        self.win.set_tool("select")
+        self.win.set_selection([sh["id"]])
+        app.processEvents()
+        self.drag(50, 50, 45, 45)
+        sh = self.win.shape_by_id(sh["id"])
+        self.assertAlmostEqual(model.rect_corner_radius(sh["subpaths"]),
+                               12 - 5 * math.sqrt(2), delta=1.5)
+        # Dragging far inward clamps at half the shorter side.
+        self.win.set_tool("select")
+        self.win.set_selection([sh["id"]])
+        app.processEvents()
+        self.drag(50, 50, 130, 130)
+        sh = self.win.shape_by_id(sh["id"])
+        self.assertAlmostEqual(model.rect_corner_radius(sh["subpaths"]), 30, delta=0.6)
+        # A rotated rounded rectangle's apex handles still work.
+        rounded12 = model.rounded_rect_from_corners(
+            model.rect_corners(sh["subpaths"]), 12)
+        sh["subpaths"] = model.rotate_subpaths(rounded12, 30, 100, 80)
+        self.win.doc_changed()
+        self.win.set_tool("select")
+        self.win.set_selection([sh["id"]])
+        app.processEvents()
+        info = self.win.canvas._corner_handle_info()
+        self.assertIsNotNone(info)
+        apex = info["corners"][0]
+        cx = sum(p[0] for p in info["corners"]) / 4.0
+        cy = sum(p[1] for p in info["corners"]) / 4.0
+        vx, vy = cx - apex[0], cy - apex[1]
+        length = math.hypot(vx, vy)
+        move = 5.0
+        self.drag(apex[0], apex[1], apex[0] + vx / length * move,
+                  apex[1] + vy / length * move)
+        sh = self.win.shape_by_id(sh["id"])
+        self.assertAlmostEqual(model.rect_corner_radius(sh["subpaths"]), 17, delta=1.6)
 
     def test_polygon_and_star_tools_and_adjustment(self):
         self.win.set_tool("polygon")
@@ -224,11 +316,12 @@ class UITestCase(unittest.TestCase):
     def test_shapes_dropdown_shows_current_shape_icon(self):
         btn = self.win.shape_tool_btn
         actions = self.win.shape_actions
-        self.assertEqual(list(actions), ["rect", "ellipse", "polygon", "star", "line"])
+        self.assertEqual(list(actions), ["rect", "ellipse", "polygon", "star"])
         self.assertEqual([a.text().split("\t")[0] for a in actions.values()],
-                         ["Rectangle", "Ellipse", "Polygon", "Star", "Line"])
-        # The individual shape tools are grouped in the dropdown, not separate buttons.
-        self.assertEqual(set(self.win.tool_buttons), {"select", "node", "pen", "text"})
+                         ["Rectangle", "Ellipse", "Polygon", "Star"])
+        # The individual shape tools are grouped in the dropdown; line and
+        # text are their own tools.
+        self.assertEqual(set(self.win.tool_buttons), {"select", "node", "pen", "line", "text"})
         self.assertFalse(btn.isChecked())
         self.assertIn("Shapes: Rectangle", btn.toolTip())
         for key, action in actions.items():
@@ -242,14 +335,19 @@ class UITestCase(unittest.TestCase):
                 theme.checked_icon(key).pixmap(22, 22).toImage())
             for other, act in actions.items():
                 self.assertEqual(act.isChecked(), other == key)
-        # Switching to a non-shape tool unchecks the dropdown but keeps the
-        # last chosen shape as its icon and as the tool used on click.
-        self.win.set_tool("select")
+        # Switching to a non-shape tool (including the separate Line tool)
+        # unchecks the dropdown but keeps the last chosen shape as its icon.
+        self.win.set_tool("line")
+        self.assertEqual(self.win.tool, "line")
+        self.assertTrue(self.win.tool_buttons["line"].isChecked())
         self.assertFalse(btn.isChecked())
-        self.assertIn("Shapes: Line", btn.toolTip())
+        self.assertIn("Shapes: Star", btn.toolTip())
         self.assertEqual(
             btn.icon().pixmap(22, 22).toImage(),
-            theme.checked_icon("line").pixmap(22, 22).toImage())
+            theme.checked_icon("star").pixmap(22, 22).toImage())
+        self.win.set_tool("select")
+        self.assertFalse(btn.isChecked())
+        self.assertIn("Shapes: Star", btn.toolTip())
         # Keyboard shortcuts also update the dropdown icon.
         QTest.keyClick(self.c, Qt.Key_E)
         self.assertEqual(self.win.tool, "ellipse")

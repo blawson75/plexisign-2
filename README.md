@@ -29,15 +29,18 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   points, click the first node to close, Enter/double-click to finish an open
   path, Esc to cancel.
 - **Primitives** — the **Shapes** dropdown in the left rail holds Rectangle
-  (R), Ellipse (E), Polygon (G), Star (S) and Line (L); its button shows the
-  icon of the currently selected shape. Shift constrains while drawing in
-  any direction, and the current shape stays active until you pick another
-  from the dropdown. Rectangles and
-  squares support rounded corners: set a Corner radius in Tool options
-  before drawing, or adjust it on any selected rectangle in the Shape panel
-  (clamped to half the shorter side). Polygons and stars can be resized by
-  side count / point count and inner radius from Tool options or the Shape
-  panel after creation.
+  (R), Ellipse (E), Polygon (G) and Star (S); its button shows the icon of
+  the currently selected shape. Line (L) is its own separate tool. Shift
+  constrains while drawing in any direction, and the current shape stays
+  active until you pick another from the dropdown. Rectangles and squares
+  support rounded corners: tick the **Corner radius** check box in Tool
+  options before drawing, or on any selected rectangle in the Shape panel
+  (the radius field is disabled when unchecked, and the radius is clamped
+  to half the shorter side). When rounding is on, drag the circular dots at
+  the rectangle's corner apexes on the canvas to adjust the radius
+  interactively. Polygons and stars can be resized by side count / point
+  count and inner radius from Tool options or the Shape panel after
+  creation.
 - **Text tool** — click to place live text, type in the Shape panel, pick any
   installed TTF/OTF font, size, character spacing (tracking) and character
   width, and toggle **Bold**, **Italic** and **Underline**; with the Text
@@ -225,11 +228,13 @@ it:
 ## Quick tour
 
 1. Pick a shape from the **Shapes** dropdown in the left rail (Rectangle,
-   Ellipse, Polygon, Star, Line — or press `R`, `E`, `G`, `S`, `L`), or
-   choose **Pen** or **Text** (or press `P`, `T`), and draw on the page.
-   Use Tool options first to set a rectangle's corner
-   radius, a polygon's side count or a star's points and inner radius; the
-   same properties can be changed after creation in the Shape panel.
+   Ellipse, Polygon, Star — or press `R`, `E`, `G`, `S`), choose the separate
+   **Line** (`L`), **Pen** (`P`) or **Text** (`T`) tool, and draw on the page.
+   Use Tool options first to tick Corner radius and set the radius for
+   rectangles, or set a polygon's side count or star's points and inner
+   radius; the same properties can be changed after creation in the Shape
+   panel. With a rounded rectangle selected, drag its corner dots to adjust
+   the radius.
 2. Switch to **Select** (`V`) to move/scale/rotate, or **Nodes** (`A`) to
    edit anchors and Bezier handles. In the Shape panel set fill, stroke,
    width, position and size; the selection's actual W × H size is shown there

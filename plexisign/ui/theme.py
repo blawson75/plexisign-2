@@ -191,14 +191,23 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
     if name == "select":
         poly([(6, 3), (6, 19.5), (10.6, 15.2), (13.8, 21.5), (16.4, 20.2), (13.2, 14.2), (19.5, 14.0)], fill=True)
     elif name == "node":
+        # Hollow pointer arrow for selecting and editing nodes.
         path = QPainterPath()
-        path.moveTo(4, 18)
-        path.cubicTo(8, 5, 16, 5, 20, 18)
+        for i, (x, y) in enumerate(((5.5, 3),
+                                    (5.5, 19.2),
+                                    (9.9, 15.1),
+                                    (12.9, 21.2),
+                                    (15.4, 20.0),
+                                    (12.4, 13.9),
+                                    (18.4, 13.7))):
+            if i == 0:
+                path.moveTo(x, y)
+            else:
+                path.lineTo(x, y)
+        path.closeSubpath()
+        p.setBrush(Qt.NoBrush)
+        p.setPen(_pen(color, 1.6))
         p.drawPath(path)
-        p.setBrush(QColor(color))
-        for x, y in ((4, 18), (20, 18)):
-            p.drawRect(QRectF(x - 2.2, y - 2.2, 4.4, 4.4))
-        p.drawEllipse(QPointF(12, 8.6), 2.0, 2.0)
     elif name == "pen":
         poly([(12, 2.5), (18.5, 9), (15, 21), (12, 16.5), (9, 21), (5.5, 9)])
         line(12, 10, 12, 16.5)
