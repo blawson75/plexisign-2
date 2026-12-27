@@ -9,7 +9,7 @@ import os
 import subprocess
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColorDialog,
                                QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget,
@@ -38,6 +38,11 @@ TOOL_DEFS = [
     ("line", "Line", "Draw lines (L)"),
     ("text", "Text", "Place text (T)"),
 ]
+
+SHAPE_TOOLS = ("rect", "ellipse", "polygon", "star", "line")
+SHAPE_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in SHAPE_TOOLS]
+TOOL_LABELS = {key: label for key, label, _tip in TOOL_DEFS}
+SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S", "line": "L"}
 
 TOOL_HINTS = {
     "select": "Select: click to pick · Shift+click to add · drag to move · handles resize/rotate · double-click edits nodes or text",
@@ -84,6 +89,7 @@ class MainWindow(QMainWindow):
         self.selection: list[str] = []
         self.sel_nodes: set = set()
         self.tool = "select"
+        self._shape_tool = "rect"
         self.zoom = 1.0
         self.pan_x = 0.0
         self.pan_y = 0.0
@@ -315,7 +321,14 @@ class MainWindow(QMainWindow):
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
         self.tool_buttons = {}
+        self.shape_actions = {}
+        shapes_added = False
         for key, label, tip in TOOL_DEFS:
+            if key in SHAPE_TOOLS:
+                if not shapes_added:
+                    self._build_shapes_tool(lay)
+                    shapes_added = True
+                continue
             b = QToolButton()
             b.setObjectName("Tool")
             b.setCheckable(True)
@@ -329,8 +342,64 @@ class MainWindow(QMainWindow):
             self.tool_group.addButton(b)
             self.tool_buttons[key] = b
             lay.addWidget(b)
+        self._sync_tool_buttons()
         lay.addStretch(1)
         return rail
+
+    def _build_shapes_tool(self, lay):
+        """Build the Shapes dropdown tool button and its menu."""
+        btn = QToolButton()
+        btn.setObjectName("ShapesTool")
+        btn.setCheckable(True)
+        btn.setIconSize(QSize(22, 22))
+        btn.setFixedSize(42, 42)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFocusPolicy(Qt.NoFocus)
+        btn.setAutoRaise(False)
+        menu = QMenu(btn)
+        menu.setObjectName("ShapesMenu")
+        menu.setToolTipsVisible(True)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for key, label, tip in SHAPE_TOOL_DEFS:
+            act = QAction(make_icon(key), f"{label}\t{SHAPE_SHORTCUTS[key]}", menu)
+            act.setCheckable(True)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda checked=False, k=key: self._choose_shape_tool(k))
+            group.addAction(act)
+            menu.addAction(act)
+            self.shape_actions[key] = act
+        btn.setMenu(menu)
+        btn.clicked.connect(lambda checked=False: self._choose_shape_tool(self._shape_tool))
+        self.shape_menu = menu
+        self.shape_tool_btn = btn
+        self.tool_group.addButton(btn)
+        lay.addWidget(btn)
+
+    def _choose_shape_tool(self, key):
+        if key not in SHAPE_TOOLS:
+            return
+        self._shape_tool = key
+        self.set_tool(key)
+
+    def _sync_tool_buttons(self):
+        if not hasattr(self, "shape_tool_btn"):
+            return
+        is_shape = self.tool in SHAPE_TOOLS
+        if is_shape:
+            self.shape_tool_btn.setChecked(True)
+        for key, btn in self.tool_buttons.items():
+            btn.setChecked(key == self.tool)
+        self.shape_tool_btn.setChecked(is_shape)
+        label = TOOL_LABELS.get(self._shape_tool, "Rectangle")
+        shortcut = SHAPE_SHORTCUTS.get(self._shape_tool, "")
+        self.shape_tool_btn.setIcon(checked_icon(self._shape_tool))
+        self.shape_tool_btn.setToolTip(
+            f"Shapes: {label} ({shortcut}) — click to draw; "
+            "use the arrow to choose another shape")
+        for key, act in self.shape_actions.items():
+            act.setChecked(key == self._shape_tool)
 
     # ------------------------------------------------------------------
     # sidebar cards
@@ -1084,17 +1153,17 @@ class MainWindow(QMainWindow):
         self.cursor_label.setText("X —   Y —")
 
     def set_tool(self, tool):
+        if tool in SHAPE_TOOLS:
+            self._shape_tool = tool
         if tool == self.tool:
-            for k, b in self.tool_buttons.items():
-                b.setChecked(k == tool)
+            self._sync_tool_buttons()
             return
         if self.tool == "pen" and self.canvas.pen is not None:
             self.canvas.finish_pen()
         self.tool = tool
         if tool != "node":
             self.sel_nodes = set()
-        for k, b in self.tool_buttons.items():
-            b.setChecked(k == tool)
+        self._sync_tool_buttons()
         self._status_override = None
         self.hint_label.setText(TOOL_HINTS.get(tool, ""))
         self._sync_shape_panel()

@@ -28,8 +28,11 @@ cut order, and send plotter output straight to a cutter over USB or serial.
 - **Pen tool** — click for corner points, click-drag for smooth Bezier
   points, click the first node to close, Enter/double-click to finish an open
   path, Esc to cancel.
-- **Primitives** — rectangle (R), ellipse (E), polygon (G), star (S) and
-  line (L) with Shift constraints; drag in any direction. Rectangles and
+- **Primitives** — the **Shapes** dropdown in the left rail holds Rectangle
+  (R), Ellipse (E), Polygon (G), Star (S) and Line (L); its button shows the
+  icon of the currently selected shape. Shift constrains while drawing in
+  any direction, and the current shape stays active until you pick another
+  from the dropdown. Rectangles and
   squares support rounded corners: set a Corner radius in Tool options
   before drawing, or adjust it on any selected rectangle in the Shape panel
   (clamped to half the shorter side). Polygons and stars can be resized by
@@ -221,9 +224,10 @@ it:
 
 ## Quick tour
 
-1. Choose **Rectangle**, **Ellipse**, **Polygon**, **Star**, **Line**, **Pen**
-   or **Text** on the left rail (or press `R`, `E`, `G`, `S`, `L`, `P`, `T`)
-   and draw on the page. Use Tool options first to set a rectangle's corner
+1. Pick a shape from the **Shapes** dropdown in the left rail (Rectangle,
+   Ellipse, Polygon, Star, Line — or press `R`, `E`, `G`, `S`, `L`), or
+   choose **Pen** or **Text** (or press `P`, `T`), and draw on the page.
+   Use Tool options first to set a rectangle's corner
    radius, a polygon's side count or a star's points and inner radius; the
    same properties can be changed after creation in the Shape panel.
 2. Switch to **Select** (`V`) to move/scale/rotate, or **Nodes** (`A`) to

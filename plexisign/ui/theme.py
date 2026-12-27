@@ -45,6 +45,11 @@ QToolButton:pressed { background: #dbe4ee; }
 QToolButton:checked { background: #dbeafe; border-color: #93c5fd; }
 QToolButton#Tool { padding: 7px; border-radius: 8px; }
 QToolButton#Tool:checked { background: #2563eb; border-color: #1d4ed8; }
+QToolButton#ShapesTool { padding: 7px; border-radius: 8px; }
+QToolButton#ShapesTool:hover { background: #eef2f7; }
+QToolButton#ShapesTool:pressed { background: #dbe4ee; }
+QToolButton#ShapesTool:checked { background: #2563eb; border-color: #1d4ed8; }
+QToolButton#ShapesTool::menu-button { width: 12px; border: none; }
 QPushButton { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 5px 8px; }
 QPushButton:hover { background: #f1f5f9; border-color: #94a3b8; }
 QPushButton:pressed { background: #e2e8f0; }

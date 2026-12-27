@@ -17,7 +17,7 @@ app = QApplication.instance() or QApplication([])
 
 from plexisign import cutters, model, updater  # noqa: E402
 from plexisign.ui import theme  # noqa: E402
-from plexisign.ui.main_window import MainWindow  # noqa: E402
+from plexisign.ui.main_window import MainWindow, TOOL_LABELS  # noqa: E402
 
 
 class UITestCase(unittest.TestCase):
@@ -220,6 +220,50 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.win.tool, "polygon")
         QTest.keyClick(self.c, Qt.Key_S)
         self.assertEqual(self.win.tool, "star")
+
+    def test_shapes_dropdown_shows_current_shape_icon(self):
+        btn = self.win.shape_tool_btn
+        actions = self.win.shape_actions
+        self.assertEqual(list(actions), ["rect", "ellipse", "polygon", "star", "line"])
+        self.assertEqual([a.text().split("\t")[0] for a in actions.values()],
+                         ["Rectangle", "Ellipse", "Polygon", "Star", "Line"])
+        # The individual shape tools are grouped in the dropdown, not separate buttons.
+        self.assertEqual(set(self.win.tool_buttons), {"select", "node", "pen", "text"})
+        self.assertFalse(btn.isChecked())
+        self.assertIn("Shapes: Rectangle", btn.toolTip())
+        for key, action in actions.items():
+            action.trigger()
+            app.processEvents()
+            self.assertEqual(self.win.tool, key)
+            self.assertTrue(btn.isChecked())
+            self.assertIn(TOOL_LABELS[key], btn.toolTip())
+            self.assertEqual(
+                btn.icon().pixmap(22, 22).toImage(),
+                theme.checked_icon(key).pixmap(22, 22).toImage())
+            for other, act in actions.items():
+                self.assertEqual(act.isChecked(), other == key)
+        # Switching to a non-shape tool unchecks the dropdown but keeps the
+        # last chosen shape as its icon and as the tool used on click.
+        self.win.set_tool("select")
+        self.assertFalse(btn.isChecked())
+        self.assertIn("Shapes: Line", btn.toolTip())
+        self.assertEqual(
+            btn.icon().pixmap(22, 22).toImage(),
+            theme.checked_icon("line").pixmap(22, 22).toImage())
+        # Keyboard shortcuts also update the dropdown icon.
+        QTest.keyClick(self.c, Qt.Key_E)
+        self.assertEqual(self.win.tool, "ellipse")
+        self.assertTrue(btn.isChecked())
+        self.assertIn("Shapes: Ellipse", btn.toolTip())
+        self.assertTrue(actions["ellipse"].isChecked())
+        self.assertEqual(
+            btn.icon().pixmap(22, 22).toImage(),
+            theme.checked_icon("ellipse").pixmap(22, 22).toImage())
+        # Clicking the main button activates the current shape tool.
+        self.win.set_tool("select")
+        btn.click()
+        app.processEvents()
+        self.assertEqual(self.win.tool, "ellipse")
 
     def test_draw_ellipse_square_line(self):
         self.win.set_tool("ellipse")
