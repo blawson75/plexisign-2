@@ -12,7 +12,7 @@ from PySide6.QtGui import QAction, QColor, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColorDialog,
                                QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy,
                                QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
@@ -49,6 +49,19 @@ TOOL_HINTS = {
 FLOW_LABELS = [("none", "None"), ("xonxoff", "XON/XOFF"), ("rtscts", "RTS/CTS"), ("dsrdtr", "DSR/DTR")]
 PARITY_LABELS = [("none", "None"), ("even", "Even"), ("odd", "Odd"),
                  ("mark", "Mark"), ("space", "Space")]
+
+# File formats offered by the Save dialog. The first entry is the native
+# project format; the rest export the current design without changing it.
+SAVE_FORMAT_FILTERS = [
+    ("PlexiSign project (*.plexisign)", ".plexisign"),
+    ("SVG artwork (*.svg)", ".svg"),
+    ("DXF cut paths (*.dxf)", ".dxf"),
+    ("PNG image (*.png)", ".png"),
+    ("WebP image (*.webp)", ".webp"),
+    ("PDF document (*.pdf)", ".pdf"),
+    ("EPS vector file (*.eps)", ".eps"),
+    ("Adobe Illustrator (*.ai)", ".ai"),
+]
 
 
 class MainWindow(QMainWindow):
@@ -226,17 +239,13 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._toolbar_button("Open", "Open project (Ctrl+O)", self.open_project))
         lay.addWidget(self._toolbar_button("Import SVG", "Import vector artwork from an SVG file", self.import_svg))
         lay.addWidget(self._toolbar_button("Trace Image", "Convert a bitmap (PNG, JPG…) into cut outlines", self.trace_image_dialog))
-        lay.addWidget(self._toolbar_button("Save", "Save project (Ctrl+S)", self.save_project))
-        lay.addSpacing(4)
-        lay.addWidget(self._vsep())
-        lay.addSpacing(4)
-        lay.addWidget(self._toolbar_button("Export SVG", "Export the design as SVG artwork", self.export_svg))
-        lay.addWidget(self._toolbar_button("Export DXF", "Export cut paths as DXF for CAD", self.export_dxf))
-        lay.addWidget(self._toolbar_button("Export PNG", "Export the design as a PNG image", self.export_png))
-        lay.addWidget(self._toolbar_button("Export WebP", "Export the design as a WebP image", self.export_webp))
-        lay.addWidget(self._toolbar_button("Export PDF", "Export the design as a vector PDF", self.export_pdf))
-        lay.addWidget(self._toolbar_button("Export EPS", "Export the design as an EPS vector file", self.export_eps))
-        lay.addWidget(self._toolbar_button("Export AI", "Export an Illustrator-compatible .ai file", self.export_ai))
+        save_btn = self._toolbar_button(
+            "Save", "Save project or choose the file format (Ctrl+S)", self.save_project)
+        save_menu = QMenu(save_btn)
+        save_as_act = save_menu.addAction("Save As / Export…")
+        save_as_act.triggered.connect(lambda: self.save_project(save_as=True))
+        save_btn.setMenu(save_menu)
+        lay.addWidget(save_btn)
         lay.addSpacing(4)
         lay.addWidget(self._vsep())
         lay.addSpacing(2)
@@ -2564,17 +2573,72 @@ class MainWindow(QMainWindow):
         self.show_status(f"Opened {path} — {len(doc['shapes'])} shape(s).")
         return True
 
+    def _normalise_save_path(self, path, selected_filter=""):
+        """Resolve the format from the chosen filter and typed extension."""
+        ext = os.path.splitext(path)[1].lower()
+        filter_ext = None
+        for label, suffix in SAVE_FORMAT_FILTERS:
+            if selected_filter == label:
+                filter_ext = suffix
+                break
+        if not ext:
+            path += filter_ext or ".plexisign"
+            ext = filter_ext or ".plexisign"
+        elif ext == ".plexisign" and filter_ext and filter_ext != ".plexisign":
+            path = os.path.splitext(path)[0] + filter_ext
+            ext = filter_ext
+        return path, ext
+
+    def _export_to(self, path, ext):
+        """Write the current design in the format implied by ``ext``."""
+        try:
+            if ext == ".svg":
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(formats.export_svg(self.doc))
+                label = "SVG artwork"
+            elif ext == ".dxf":
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(formats.export_dxf(self.doc))
+                label = "DXF cut paths"
+            elif ext == ".png":
+                formats.export_png(self.doc, path)
+                label = "PNG image"
+            elif ext == ".webp":
+                formats.export_webp(self.doc, path)
+                label = "WebP image"
+            elif ext == ".pdf":
+                formats.export_pdf(self.doc, path)
+                label = "PDF artwork"
+            elif ext == ".eps":
+                formats.export_eps(self.doc, path)
+                label = "EPS artwork"
+            elif ext == ".ai":
+                formats.export_ai(self.doc, path)
+                label = "AI artwork"
+            else:
+                QMessageBox.critical(self, "Export failed",
+                                     f"Unsupported file format: {ext or '(none)'}")
+                return False
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
+            return False
+        self.show_status(f"Exported {label} to {path}.")
+        return True
+
     def save_project(self, save_as=False):
         path = self.current_path
         if save_as or not path:
             base_dir = os.path.dirname(path) if path else os.path.expanduser("~")
             default = path if path else os.path.join(base_dir, "untitled.plexisign")
-            path, _ = QFileDialog.getSaveFileName(self, "Save project", default,
-                                                  f"{APP_NAME} projects (*.plexisign);;All files (*)")
+            filters = ";;".join(label for label, _ in SAVE_FORMAT_FILTERS)
+            filters += ";;All files (*)"
+            path, selected = QFileDialog.getSaveFileName(
+                self, "Save As / Export", default, filters)
             if not path:
                 return False
-            if not os.path.splitext(path)[1]:
-                path += ".plexisign"
+            path, ext = self._normalise_save_path(path, selected)
+            if ext != ".plexisign":
+                return self._export_to(path, ext)
         try:
             formats.save_project(self.doc, path)
         except OSError as exc:
@@ -2676,36 +2740,18 @@ class MainWindow(QMainWindow):
         return True
 
     def export_svg(self):
-        base_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
-        default = os.path.join(base_dir, "plexisign-artwork.svg")
-        path, _ = QFileDialog.getSaveFileName(self, "Export SVG", default, "SVG files (*.svg);;All files (*)")
-        if not path:
-            return
-        if not os.path.splitext(path)[1]:
-            path += ".svg"
-        try:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(formats.export_svg(self.doc))
-        except OSError as exc:
-            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
-            return
-        self.show_status(f"Exported SVG artwork to {path}.")
+        path = self._choose_export_path(
+            "Export SVG", "plexisign-artwork.svg", ".svg",
+            "SVG files (*.svg);;All files (*)")
+        if path:
+            self._export_to(path, ".svg")
 
     def export_dxf(self):
-        base_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
-        default = os.path.join(base_dir, "plexisign-cut.dxf")
-        path, _ = QFileDialog.getSaveFileName(self, "Export DXF", default, "DXF files (*.dxf);;All files (*)")
-        if not path:
-            return
-        if not os.path.splitext(path)[1]:
-            path += ".dxf"
-        try:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(formats.export_dxf(self.doc))
-        except OSError as exc:
-            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
-            return
-        self.show_status(f"Exported DXF cut paths to {path}.")
+        path = self._choose_export_path(
+            "Export DXF", "plexisign-cut.dxf", ".dxf",
+            "DXF files (*.dxf);;All files (*)")
+        if path:
+            self._export_to(path, ".dxf")
 
     def _choose_export_path(self, title, default_name, ext, file_filter):
         base_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
@@ -2721,66 +2767,36 @@ class MainWindow(QMainWindow):
         path = self._choose_export_path(
             "Export PNG", "plexisign-artwork.png", ".png",
             "PNG images (*.png);;All files (*)")
-        if not path:
-            return
-        try:
-            formats.export_png(self.doc, path)
-        except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
-            return
-        self.show_status(f"Exported PNG image to {path}.")
+        if path:
+            self._export_to(path, ".png")
 
     def export_webp(self):
         path = self._choose_export_path(
             "Export WebP", "plexisign-artwork.webp", ".webp",
             "WebP images (*.webp);;All files (*)")
-        if not path:
-            return
-        try:
-            formats.export_webp(self.doc, path)
-        except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
-            return
-        self.show_status(f"Exported WebP image to {path}.")
+        if path:
+            self._export_to(path, ".webp")
 
     def export_pdf(self):
         path = self._choose_export_path(
             "Export PDF", "plexisign-artwork.pdf", ".pdf",
             "PDF documents (*.pdf);;All files (*)")
-        if not path:
-            return
-        try:
-            formats.export_pdf(self.doc, path)
-        except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
-            return
-        self.show_status(f"Exported PDF artwork to {path}.")
+        if path:
+            self._export_to(path, ".pdf")
 
     def export_eps(self):
         path = self._choose_export_path(
             "Export EPS", "plexisign-artwork.eps", ".eps",
             "EPS files (*.eps);;All files (*)")
-        if not path:
-            return
-        try:
-            formats.export_eps(self.doc, path)
-        except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
-            return
-        self.show_status(f"Exported EPS artwork to {path}.")
+        if path:
+            self._export_to(path, ".eps")
 
     def export_ai(self):
         path = self._choose_export_path(
             "Export AI", "plexisign-artwork.ai", ".ai",
             "Adobe Illustrator files (*.ai);;All files (*)")
-        if not path:
-            return
-        try:
-            formats.export_ai(self.doc, path)
-        except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
-            return
-        self.show_status(f"Exported AI artwork to {path}.")
+        if path:
+            self._export_to(path, ".ai")
 
     # ==================================================================
     # updates
