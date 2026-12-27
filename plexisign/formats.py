@@ -10,8 +10,9 @@ import math
 import re
 import xml.etree.ElementTree as ET
 
-from .model import (DEFAULT_SETTINGS, dedupe_points, flatten_subpath, map_subpaths,
-                    make_shape, new_document, node, rect_subpaths, subpaths_bbox)
+from .model import (DEFAULT_SETTINGS, dedupe_points, flatten_subpath, iter_segments,
+                    map_subpaths, make_shape, new_document, node, rect_subpaths,
+                    subpaths_bbox)
 
 PX_TO_MM = 25.4 / 96.0
 
@@ -108,6 +109,289 @@ def export_dxf(doc):
             lines += ["0", "SEQEND"]
     lines += ["0", "ENDSEC", "0", "EOF"]
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Raster and vector export (PNG, WebP, PDF, EPS, AI)
+# ---------------------------------------------------------------------------
+
+def _subpaths_to_qpath(subpaths):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPainterPath
+    path = QPainterPath()
+    path.setFillRule(Qt.OddEvenFill)
+    for sub in subpaths:
+        nodes = sub.get("nodes") or []
+        if not nodes:
+            continue
+        path.moveTo(nodes[0]["x"], nodes[0]["y"])
+        for p0, p1, p2, p3, is_line in iter_segments(sub):
+            if is_line:
+                path.lineTo(*p3)
+            else:
+                path.cubicTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1])
+        if sub.get("closed"):
+            path.closeSubpath()
+    return path
+
+
+def _paint_document(painter, doc):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QPen
+    for shape in doc.get("shapes", []):
+        if not shape.get("visible", True):
+            continue
+        path = _subpaths_to_qpath(shape.get("subpaths", []))
+        if path.isEmpty():
+            continue
+        fill = shape.get("fill")
+        stroke = shape.get("stroke")
+        sw = float(shape.get("stroke_width") or 0.0)
+        has_fill = bool(fill) and fill != "none"
+        has_stroke = bool(stroke) and stroke != "none" and sw > 0
+        if has_fill:
+            color = QColor(fill)
+            if not color.isValid():
+                color = QColor("#64748b")
+            painter.setBrush(color)
+            painter.setPen(Qt.NoPen)
+            painter.drawPath(path)
+        if has_stroke:
+            color = QColor(stroke)
+            if not color.isValid():
+                color = QColor("#0f172a")
+            pen = QPen(color, sw, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(pen)
+            painter.drawPath(path)
+        if not has_fill and not has_stroke:
+            pen = QPen(QColor("#94a3b8"))
+            pen.setStyle(Qt.DashLine)
+            pen.setWidthF(max(sw, 0.1))
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(pen)
+            painter.drawPath(path)
+
+
+def render_document_image(doc, dpi=300.0, background="#ffffff"):
+    """Render the document model to a QImage at the requested DPI."""
+    from PySide6.QtGui import QColor, QImage, QPainter
+    page = doc.get("page", {"w": 600, "h": 600})
+    w_mm, h_mm = float(page.get("w", 600.0)), float(page.get("h", 600.0))
+    scale = float(dpi) / 25.4
+    width = max(1, int(math.ceil(w_mm * scale)))
+    height = max(1, int(math.ceil(h_mm * scale)))
+    image = QImage(width, height, QImage.Format_ARGB32_Premultiplied)
+    if background in (None, "none", "transparent"):
+        image.fill(QColor(0, 0, 0, 0))
+    else:
+        image.fill(QColor(background))
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.TextAntialiasing, True)
+    painter.scale(scale, scale)
+    _paint_document(painter, doc)
+    painter.end()
+    return image
+
+
+def _encode_image(image, fmt, quality=None):
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.WriteOnly)
+    if quality is None:
+        ok = image.save(buf, fmt)
+    else:
+        ok = image.save(buf, fmt, int(quality))
+    buf.close()
+    if not ok:
+        raise OSError(f"Failed to encode {fmt} image")
+    return bytes(data)
+
+
+def export_png(doc, path=None, dpi=300.0, background="#ffffff"):
+    """Export the document as a PNG image. Returns the PNG bytes."""
+    image = render_document_image(doc, dpi=dpi, background=background)
+    data = _encode_image(image, "PNG")
+    if path:
+        with open(path, "wb") as fh:
+            fh.write(data)
+    return data
+
+
+def export_webp(doc, path=None, dpi=300.0, quality=90, background="#ffffff"):
+    """Export the document as a lossy WebP image. Returns the WebP bytes."""
+    image = render_document_image(doc, dpi=dpi, background=background)
+    data = _encode_image(image, "WEBP", quality=quality)
+    if path:
+        with open(path, "wb") as fh:
+            fh.write(data)
+    return data
+
+
+def export_pdf(doc, path=None, dpi=300.0, title="PlexiSign artwork", creator="PlexiSign"):
+    """Export the document as a vector PDF. Returns the PDF bytes."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMarginsF, QSizeF
+    from PySide6.QtGui import QPageLayout, QPageSize, QPainter, QPdfWriter
+    page = doc.get("page", {"w": 600, "h": 600})
+    w_mm, h_mm = float(page.get("w", 600.0)), float(page.get("h", 600.0))
+
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.WriteOnly)
+    writer = QPdfWriter(buf)
+    writer.setResolution(max(72, int(round(float(dpi)))))
+    writer.setPageSize(QPageSize(QSizeF(w_mm, h_mm), QPageSize.Millimeter))
+    writer.setPageMargins(QMarginsF(0.0, 0.0, 0.0, 0.0), QPageLayout.Millimeter)
+    writer.setTitle(title)
+    writer.setCreator(creator)
+    painter = QPainter(writer)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    scale = float(writer.resolution()) / 25.4
+    painter.scale(scale, scale)
+    _paint_document(painter, doc)
+    painter.end()
+    del writer
+    buf.close()
+    out = bytes(data)
+    if path:
+        with open(path, "wb") as fh:
+            fh.write(out)
+    return out
+
+
+def export_ai(doc, path=None, dpi=300.0, title="PlexiSign artwork"):
+    """Export a PDF-compatible Adobe Illustrator (.ai) document.
+
+    Modern Illustrator files are PDF-based, so a vector PDF with an .ai
+    extension opens directly in Illustrator, Inkscape and other vector editors.
+    Returns the AI/PDF bytes.
+    """
+    data = export_pdf(doc, None, dpi=dpi, title=title,
+                      creator="PlexiSign (Adobe Illustrator compatible)")
+    if path:
+        with open(path, "wb") as fh:
+            fh.write(data)
+    return data
+
+
+_NAMED_COLORS = {
+    "black": (0.0, 0.0, 0.0),
+    "white": (1.0, 1.0, 1.0),
+    "red": (1.0, 0.0, 0.0),
+    "green": (0.0, 0.5, 0.0),
+    "blue": (0.0, 0.0, 1.0),
+    "yellow": (1.0, 1.0, 0.0),
+    "gray": (0.5, 0.5, 0.5),
+    "grey": (0.5, 0.5, 0.5),
+}
+
+
+def _color_to_rgb(value):
+    if not value:
+        return None
+    text = str(value).strip().lower()
+    if text in ("none", "transparent"):
+        return None
+    if text in _NAMED_COLORS:
+        return _NAMED_COLORS[text]
+    if text.startswith("#"):
+        hexs = text[1:]
+        if len(hexs) == 3:
+            try:
+                return tuple(int(ch * 2, 16) / 255.0 for ch in hexs)
+            except ValueError:
+                return (0.0, 0.0, 0.0)
+        if len(hexs) >= 6:
+            try:
+                return tuple(int(hexs[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+            except ValueError:
+                return (0.0, 0.0, 0.0)
+    return (0.0, 0.0, 0.0)
+
+
+def _ps_path_ops(subpaths):
+    ops = []
+    for sub in subpaths:
+        nodes = sub.get("nodes") or []
+        if not nodes:
+            continue
+        ops.append(f"{_fmt(nodes[0]['x'])} {_fmt(nodes[0]['y'])} moveto")
+        for p0, p1, p2, p3, is_line in iter_segments(sub):
+            if is_line:
+                ops.append(f"{_fmt(p3[0])} {_fmt(p3[1])} lineto")
+            else:
+                ops.append(f"{_fmt(p1[0])} {_fmt(p1[1])} {_fmt(p2[0])} {_fmt(p2[1])} "
+                           f"{_fmt(p3[0])} {_fmt(p3[1])} curveto")
+        if sub.get("closed"):
+            ops.append("closepath")
+    return ops
+
+
+def export_eps(doc, path=None, title="PlexiSign artwork"):
+    """Export the document as Encapsulated PostScript. Returns the EPS text."""
+    page = doc.get("page", {"w": 600, "h": 600})
+    w_mm, h_mm = float(page.get("w", 600.0)), float(page.get("h", 600.0))
+    pt_per_mm = 72.0 / 25.4
+    w_pt, h_pt = w_mm * pt_per_mm, h_mm * pt_per_mm
+
+    lines = [
+        "%!PS-Adobe-3.0 EPSF-3.0",
+        "%%Creator: PlexiSign",
+        f"%%Title: {title}",
+        f"%%BoundingBox: 0 0 {int(math.ceil(w_pt))} {int(math.ceil(h_pt))}",
+        f"%%HiResBoundingBox: 0 0 {_fmt(w_pt, 3)} {_fmt(h_pt, 3)}",
+        "%%EndComments",
+        "%%BeginProlog",
+        "/PlexiSignDict 4 dict def",
+        "PlexiSignDict begin",
+        "%%EndProlog",
+        "gsave",
+        f"[{_fmt(pt_per_mm, 6)} 0 0 -{_fmt(pt_per_mm, 6)} 0 {_fmt(h_pt, 4)}] concat",
+        "1 setlinejoin",
+        "1 setlinecap",
+    ]
+    for shape in doc.get("shapes", []):
+        if not shape.get("visible", True):
+            continue
+        subpaths = shape.get("subpaths", [])
+        ops = _ps_path_ops(subpaths)
+        if not ops:
+            continue
+        fill_rgb = _color_to_rgb(shape.get("fill"))
+        stroke_rgb = _color_to_rgb(shape.get("stroke"))
+        sw = float(shape.get("stroke_width") or 0.0)
+        has_stroke = stroke_rgb is not None and sw > 0
+        if fill_rgb is not None:
+            lines.append(f"{_fmt(fill_rgb[0])} {_fmt(fill_rgb[1])} {_fmt(fill_rgb[2])} setrgbcolor")
+            lines.append("newpath")
+            lines.extend(ops)
+            lines.append("eofill")
+        if has_stroke:
+            lines.append(f"{_fmt(stroke_rgb[0])} {_fmt(stroke_rgb[1])} {_fmt(stroke_rgb[2])} setrgbcolor")
+            lines.append(f"{_fmt(sw)} setlinewidth")
+            lines.append("newpath")
+            lines.extend(ops)
+            lines.append("stroke")
+        if fill_rgb is None and not has_stroke:
+            lines.append("0.58 0.64 0.72 setrgbcolor")
+            lines.append(f"{_fmt(max(sw, 0.1))} setlinewidth")
+            lines.append("[3 2] 0 setdash")
+            lines.append("newpath")
+            lines.extend(ops)
+            lines.append("stroke")
+            lines.append("[] 0 setdash")
+    lines += [
+        "grestore",
+        "%%Trailer",
+        "%%EOF",
+    ]
+    out = "\n".join(lines) + "\n"
+    if path:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(out)
+    return out
 
 
 # ---------------------------------------------------------------------------

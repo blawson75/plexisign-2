@@ -232,6 +232,11 @@ class MainWindow(QMainWindow):
         lay.addSpacing(4)
         lay.addWidget(self._toolbar_button("Export SVG", "Export the design as SVG artwork", self.export_svg))
         lay.addWidget(self._toolbar_button("Export DXF", "Export cut paths as DXF for CAD", self.export_dxf))
+        lay.addWidget(self._toolbar_button("Export PNG", "Export the design as a PNG image", self.export_png))
+        lay.addWidget(self._toolbar_button("Export WebP", "Export the design as a WebP image", self.export_webp))
+        lay.addWidget(self._toolbar_button("Export PDF", "Export the design as a vector PDF", self.export_pdf))
+        lay.addWidget(self._toolbar_button("Export EPS", "Export the design as an EPS vector file", self.export_eps))
+        lay.addWidget(self._toolbar_button("Export AI", "Export an Illustrator-compatible .ai file", self.export_ai))
         lay.addSpacing(4)
         lay.addWidget(self._vsep())
         lay.addSpacing(2)
@@ -2701,6 +2706,81 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
             return
         self.show_status(f"Exported DXF cut paths to {path}.")
+
+    def _choose_export_path(self, title, default_name, ext, file_filter):
+        base_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
+        default = os.path.join(base_dir, default_name)
+        path, _ = QFileDialog.getSaveFileName(self, title, default, file_filter)
+        if not path:
+            return None
+        if not os.path.splitext(path)[1]:
+            path += ext
+        return path
+
+    def export_png(self):
+        path = self._choose_export_path(
+            "Export PNG", "plexisign-artwork.png", ".png",
+            "PNG images (*.png);;All files (*)")
+        if not path:
+            return
+        try:
+            formats.export_png(self.doc, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
+            return
+        self.show_status(f"Exported PNG image to {path}.")
+
+    def export_webp(self):
+        path = self._choose_export_path(
+            "Export WebP", "plexisign-artwork.webp", ".webp",
+            "WebP images (*.webp);;All files (*)")
+        if not path:
+            return
+        try:
+            formats.export_webp(self.doc, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
+            return
+        self.show_status(f"Exported WebP image to {path}.")
+
+    def export_pdf(self):
+        path = self._choose_export_path(
+            "Export PDF", "plexisign-artwork.pdf", ".pdf",
+            "PDF documents (*.pdf);;All files (*)")
+        if not path:
+            return
+        try:
+            formats.export_pdf(self.doc, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
+            return
+        self.show_status(f"Exported PDF artwork to {path}.")
+
+    def export_eps(self):
+        path = self._choose_export_path(
+            "Export EPS", "plexisign-artwork.eps", ".eps",
+            "EPS files (*.eps);;All files (*)")
+        if not path:
+            return
+        try:
+            formats.export_eps(self.doc, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
+            return
+        self.show_status(f"Exported EPS artwork to {path}.")
+
+    def export_ai(self):
+        path = self._choose_export_path(
+            "Export AI", "plexisign-artwork.ai", ".ai",
+            "Adobe Illustrator files (*.ai);;All files (*)")
+        if not path:
+            return
+        try:
+            formats.export_ai(self.doc, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export failed", f"Could not write {path}:\n{exc}")
+            return
+        self.show_status(f"Exported AI artwork to {path}.")
 
     # ==================================================================
     # updates
