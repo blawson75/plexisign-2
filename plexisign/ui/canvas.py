@@ -640,8 +640,9 @@ class CanvasWidget(QWidget):
                 cur = corners[i]
                 prev = corners[(i - 1) % n]
                 nxt = corners[(i + 1) % n]
-                # incoming edge: prev -> cur, outgoing edge: cur -> nxt
-                v1x, v1y = cur[0] - prev[0], cur[1] - prev[1]
+                # incoming edge: cur -> prev (reversed to point into the corner),
+                # outgoing edge: cur -> nxt
+                v1x, v1y = prev[0] - cur[0], prev[1] - cur[1]  # reversed: points into corner
                 v2x, v2y = nxt[0] - cur[0], nxt[1] - cur[1]
                 l1 = math.hypot(v1x, v1y) or 1.0
                 l2 = math.hypot(v2x, v2y) or 1.0
@@ -667,7 +668,9 @@ class CanvasWidget(QWidget):
             cur = corners[i]
             prev = corners[(i - 1) % n]
             nxt = corners[(i + 1) % n]
-            v1x, v1y = cur[0] - prev[0], cur[1] - prev[1]
+            # incoming edge: cur -> prev (reversed to point into the corner),
+            # outgoing edge: cur -> nxt
+            v1x, v1y = prev[0] - cur[0], prev[1] - cur[1]  # reversed: points into corner
             v2x, v2y = nxt[0] - cur[0], nxt[1] - cur[1]
             l1 = math.hypot(v1x, v1y) or 1.0
             l2 = math.hypot(v2x, v2y) or 1.0

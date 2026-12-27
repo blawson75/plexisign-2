@@ -1058,7 +1058,7 @@ class UITestCase(unittest.TestCase):
         self.win.handle_independent_btn.click()
         app.processEvents()
         self.assertEqual(self.win.handle_mode, "independent")
-        self.win.click(150, 100)
+        self.click(150, 100)
         nd = sh["subpaths"][0]["nodes"][0]
         old_in = (nd["ix"], nd["iy"])
         self.drag(nd["ox"], nd["oy"], nd["ox"] + 9, nd["oy"] + 5)
