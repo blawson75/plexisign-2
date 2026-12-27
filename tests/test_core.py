@@ -23,6 +23,48 @@ class GeometryTests(unittest.TestCase):
         for got, want in zip(bb, (50, 80, 150, 120)):
             self.assertAlmostEqual(got, want, places=3)
 
+    def test_rounded_rect_geometry_and_clamp(self):
+        subs = model.rounded_rect_subpaths(10, 20, 100, 60, 10)
+        self.assertEqual(len(subs[0]["nodes"]), 8)
+        bb = subpaths_bbox(subs)
+        for got, want in zip(bb, (10, 20, 110, 80)):
+            self.assertAlmostEqual(got, want, places=6)
+        self.assertAlmostEqual(model.rect_corner_radius(subs), 10, places=6)
+        corners = model.rect_corners(subs)
+        self.assertIsNotNone(corners)
+        self.assertAlmostEqual(corners[0][0], 10, places=6)
+        self.assertAlmostEqual(corners[0][1], 20, places=6)
+        # Adjusting radius from an already rounded rectangle works.
+        again = model.round_rect_subpaths(subs, 20)
+        self.assertAlmostEqual(model.rect_corner_radius(again), 20, places=6)
+        # Radius clamps to half the shorter side.
+        clamped = model.rounded_rect_subpaths(0, 0, 40, 20, 100)
+        self.assertAlmostEqual(model.rect_corner_radius(clamped), 10, places=6)
+        # Sharp rectangles remain 4-node paths.
+        sharp = rect_subpaths(0, 0, 40, 20)
+        self.assertEqual(len(sharp[0]["nodes"]), 4)
+        self.assertIsNotNone(model.rect_corners(sharp))
+        # A rotated rounded rectangle is still detected and adjustable.
+        rot = model.round_rect_subpaths(
+            model.rotate_subpaths(rect_subpaths(10, 10, 100, 60), 25, 60, 40), 8)
+        self.assertIsNotNone(model.rect_corners(rot))
+        self.assertAlmostEqual(model.rect_corner_radius(rot), 8, places=6)
+        # Exported SVG uses cubic curves for the rounded corners.
+        doc = new_document(200, 100)
+        doc["shapes"].append(make_shape(subpaths=subs))
+        self.assertIn(" C ", formats.export_svg(doc))
+
+    def test_polygon_and_star_subpaths(self):
+        poly = model.polygon_subpaths(50, 50, 30, 6)
+        self.assertEqual(len(poly[0]["nodes"]), 6)
+        self.assertTrue(poly[0]["closed"])
+        star = model.star_subpaths(50, 50, 40, 5, inner_ratio=0.5)
+        self.assertEqual(len(star[0]["nodes"]), 10)
+        outer = star[0]["nodes"][0]
+        inner = star[0]["nodes"][1]
+        self.assertAlmostEqual(math.hypot(outer["x"] - 50, outer["y"] - 50), 40, places=6)
+        self.assertAlmostEqual(math.hypot(inner["x"] - 50, inner["y"] - 50), 20, places=6)
+
     def test_weld_overlapping(self):
         a = rect_subpaths(0, 0, 20, 20)
         b = rect_subpaths(10, 0, 20, 20)

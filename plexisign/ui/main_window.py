@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import subprocess
 
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColo
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-                               QStatusBar, QToolButton, QVBoxLayout, QWidget)
+                               QSpinBox, QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, preferences, serial_send, updater
 from . import theme
@@ -32,6 +33,8 @@ TOOL_DEFS = [
     ("pen", "Pen", "Draw Bezier paths (P)"),
     ("rect", "Rectangle", "Draw rectangles (R)"),
     ("ellipse", "Ellipse", "Draw ellipses (E)"),
+    ("polygon", "Polygon", "Draw a regular polygon (G)"),
+    ("star", "Star", "Draw a star (S)"),
     ("line", "Line", "Draw lines (L)"),
     ("text", "Text", "Place text (T)"),
 ]
@@ -40,8 +43,10 @@ TOOL_HINTS = {
     "select": "Select: click to pick · Shift+click to add · drag to move · handles resize/rotate · double-click edits nodes or text",
     "node": "Nodes: drag anchors and handles · Shift+click adds nodes · double-click a segment to insert a node · Alt+drag breaks a handle",
     "pen": "Pen: click for corners, click-drag for curves · click the first node to close · Enter or double-click finishes · Esc cancels",
-    "rect": "Rectangle: drag to draw · hold Shift for a square",
+    "rect": "Rectangle: drag to draw · Shift for a square · set Corner radius in Tool options before drawing or in the Shape panel after",
     "ellipse": "Ellipse: drag to draw · hold Shift for a circle",
+    "polygon": "Polygon: drag out the size · set sides in Tool options before drawing or in the Shape panel after",
+    "star": "Star: drag out the size · set points and inner radius in Tool options or the Shape panel",
     "line": "Line: drag to draw · hold Shift to snap to 45°",
     "text": "Text: click the page to place text · click existing text to edit its wording or spacing in the Shape panel",
 }
@@ -419,6 +424,76 @@ class MainWindow(QMainWindow):
         self.shape_empty_lbl = self._muted("Nothing selected.\nPick a shape on the canvas, or choose a drawing tool on the left to create one.")
         lay.addWidget(self.shape_empty_lbl)
 
+        self.tool_options_box = QWidget()
+        tob = QVBoxLayout(self.tool_options_box)
+        tob.setContentsMargins(0, 0, 0, 0)
+        tob.setSpacing(6)
+        tolbl = QLabel("TOOL OPTIONS")
+        tolbl.setObjectName("SectionTitle")
+        tob.addWidget(tolbl)
+
+        self.rect_tool_box = QWidget()
+        rtb = QGridLayout(self.rect_tool_box)
+        rtb.setContentsMargins(0, 0, 0, 0)
+        rtb.setHorizontalSpacing(6)
+        rtb.setVerticalSpacing(6)
+        rlbl = QLabel("Corner radius")
+        rlbl.setObjectName("Muted")
+        self.rect_radius_spin = self._mm_spin(0, 100000, 2, 0.5, value=0.0)
+        self.units.register(self.rect_radius_spin, 0, 100000, 2, 0.5, 0.0)
+        self.rect_radius_spin.setToolTip(
+            "Corner radius for newly drawn rectangles and squares (0 = sharp)")
+        rtb.addWidget(rlbl, 0, 0)
+        rtb.addWidget(self.rect_radius_spin, 0, 1)
+        rtb.setColumnStretch(1, 1)
+        tob.addWidget(self.rect_tool_box)
+
+        self.polygon_tool_box = QWidget()
+        ptb = QGridLayout(self.polygon_tool_box)
+        ptb.setContentsMargins(0, 0, 0, 0)
+        ptb.setHorizontalSpacing(6)
+        ptb.setVerticalSpacing(6)
+        plbl = QLabel("Sides")
+        plbl.setObjectName("Muted")
+        self.polygon_sides_spin = QSpinBox()
+        self.polygon_sides_spin.setRange(3, 64)
+        self.polygon_sides_spin.setValue(6)
+        self.polygon_sides_spin.setToolTip("Number of sides for new polygons")
+        ptb.addWidget(plbl, 0, 0)
+        ptb.addWidget(self.polygon_sides_spin, 0, 1)
+        ptb.setColumnStretch(1, 1)
+        tob.addWidget(self.polygon_tool_box)
+
+        self.star_tool_box = QWidget()
+        stb = QGridLayout(self.star_tool_box)
+        stb.setContentsMargins(0, 0, 0, 0)
+        stb.setHorizontalSpacing(6)
+        stb.setVerticalSpacing(6)
+        splbl = QLabel("Points")
+        splbl.setObjectName("Muted")
+        self.star_points_spin = QSpinBox()
+        self.star_points_spin.setRange(3, 64)
+        self.star_points_spin.setValue(5)
+        self.star_points_spin.setToolTip("Number of points for new stars")
+        srlbl = QLabel("Inner radius")
+        srlbl.setObjectName("Muted")
+        self.star_inner_spin = QDoubleSpinBox()
+        self.star_inner_spin.setRange(5, 95)
+        self.star_inner_spin.setDecimals(0)
+        self.star_inner_spin.setSingleStep(5)
+        self.star_inner_spin.setSuffix(" %")
+        self.star_inner_spin.setValue(50)
+        self.star_inner_spin.setKeyboardTracking(False)
+        self.star_inner_spin.setToolTip("Inner radius as a percentage of the outer radius")
+        stb.addWidget(splbl, 0, 0)
+        stb.addWidget(self.star_points_spin, 0, 1)
+        stb.addWidget(srlbl, 1, 0)
+        stb.addWidget(self.star_inner_spin, 1, 1)
+        stb.setColumnStretch(1, 1)
+        tob.addWidget(self.star_tool_box)
+        self.tool_options_box.setVisible(False)
+        lay.addWidget(self.tool_options_box)
+
         self.shape_box = QWidget()
         vb = QVBoxLayout(self.shape_box)
         vb.setContentsMargins(0, 0, 0, 0)
@@ -444,6 +519,49 @@ class MainWindow(QMainWindow):
         geo.setColumnStretch(1, 1)
         geo.setColumnStretch(3, 1)
         vb.addLayout(geo)
+
+        self.corner_box = QWidget()
+        cb = QHBoxLayout(self.corner_box)
+        cb.setContentsMargins(0, 0, 0, 0)
+        cb.setSpacing(6)
+        corner_lbl = QLabel("Corner radius")
+        corner_lbl.setObjectName("Muted")
+        self.corner_radius_spin = self._mm_spin(0, 100000, 2, 0.5, value=0.0)
+        self.units.register(self.corner_radius_spin, 0, 100000, 2, 0.5, 0.0)
+        self.corner_radius_spin.setToolTip(
+            "Round the selected rectangle's corners (0 = sharp corners; "
+            "maximum is half the shorter side)")
+        cb.addWidget(corner_lbl)
+        cb.addStretch(1)
+        cb.addWidget(self.corner_radius_spin)
+        vb.addWidget(self.corner_box)
+
+        self.poly_box = QWidget()
+        pb = QGridLayout(self.poly_box)
+        pb.setContentsMargins(0, 0, 0, 0)
+        pb.setHorizontalSpacing(6)
+        pb.setVerticalSpacing(6)
+        self.poly_count_lbl = QLabel("Sides")
+        self.poly_count_lbl.setObjectName("Muted")
+        self.poly_count_spin = QSpinBox()
+        self.poly_count_spin.setRange(3, 64)
+        self.poly_count_spin.setValue(6)
+        self.poly_ratio_lbl = QLabel("Inner radius")
+        self.poly_ratio_lbl.setObjectName("Muted")
+        self.poly_ratio_spin = QDoubleSpinBox()
+        self.poly_ratio_spin.setRange(5, 95)
+        self.poly_ratio_spin.setDecimals(0)
+        self.poly_ratio_spin.setSingleStep(5)
+        self.poly_ratio_spin.setSuffix(" %")
+        self.poly_ratio_spin.setValue(50)
+        self.poly_ratio_spin.setKeyboardTracking(False)
+        pb.addWidget(self.poly_count_lbl, 0, 0)
+        pb.addWidget(self.poly_count_spin, 0, 1)
+        pb.addWidget(self.poly_ratio_lbl, 1, 0)
+        pb.addWidget(self.poly_ratio_spin, 1, 1)
+        pb.setColumnStretch(1, 1)
+        vb.addWidget(self.poly_box)
+
         self.proportional_chk = QCheckBox("Proportional")
         self.proportional_chk.setChecked(self.proportional)
         self.proportional_chk.setToolTip(
@@ -878,6 +996,9 @@ class MainWindow(QMainWindow):
         self.spin_y.valueChanged.connect(lambda v: self._on_geom_edited("y"))
         self.spin_w.valueChanged.connect(lambda v: self._on_geom_edited("w"))
         self.spin_h.valueChanged.connect(lambda v: self._on_geom_edited("h"))
+        self.corner_radius_spin.valueChanged.connect(lambda v: self._on_corner_radius_edited())
+        self.poly_count_spin.valueChanged.connect(lambda v: self._on_poly_shape_changed())
+        self.poly_ratio_spin.valueChanged.connect(lambda v: self._on_poly_shape_changed())
         self.fill_chk.toggled.connect(self._on_fill_toggled)
         self.fill_btn.clicked.connect(self._on_fill_color)
         self.stroke_chk.toggled.connect(self._on_stroke_toggled)
@@ -1113,9 +1234,14 @@ class MainWindow(QMainWindow):
         try:
             shapes = self.selected_shapes()
             n = len(shapes)
-            self.shape_empty_lbl.setVisible(n == 0)
-            self.shape_box.setVisible(n > 0)
-            self.node_box.setVisible(n > 0 and self.tool == "node")
+            show_tool_opts = self.tool in ("rect", "polygon", "star")
+            self.tool_options_box.setVisible(show_tool_opts)
+            self.rect_tool_box.setVisible(self.tool == "rect")
+            self.polygon_tool_box.setVisible(self.tool == "polygon")
+            self.star_tool_box.setVisible(self.tool == "star")
+            self.shape_empty_lbl.setVisible(n == 0 and not show_tool_opts)
+            self.shape_box.setVisible(n > 0 and not show_tool_opts)
+            self.node_box.setVisible(n > 0 and self.tool == "node" and not show_tool_opts)
             if n == 0:
                 self.sel_size_lbl.setText("")
                 return
@@ -1149,6 +1275,31 @@ class MainWindow(QMainWindow):
 
             is_text = single is not None and single.get("type") == "text"
             self.text_box.setVisible(is_text)
+            is_rect = (single is not None and not is_text
+                       and model.rect_corners(single.get("subpaths", [])) is not None)
+            self.corner_box.setVisible(is_rect)
+            if is_rect:
+                self.units.set_mm(
+                    self.corner_radius_spin,
+                    model.rect_corner_radius(single.get("subpaths", [])))
+            kind = single.get("shape_kind") if single is not None else None
+            is_poly_shape = kind in ("polygon", "star")
+            self.poly_box.setVisible(is_poly_shape)
+            if is_poly_shape:
+                is_star = kind == "star"
+                self.poly_count_lbl.setText("Points" if is_star else "Sides")
+                nodes = (single.get("subpaths") or [{}])[0].get("nodes", [])
+                if is_star:
+                    count = int(single.get("points", max(3, len(nodes) // 2)))
+                    ratio = float(single.get("inner_ratio", 0.5))
+                else:
+                    count = int(single.get("sides", max(3, len(nodes))))
+                    ratio = 0.5
+                self.poly_count_spin.setValue(count)
+                self.poly_ratio_lbl.setVisible(is_star)
+                self.poly_ratio_spin.setVisible(is_star)
+                if is_star:
+                    self.poly_ratio_spin.setValue(max(5.0, min(95.0, ratio * 100.0)))
             if is_text:
                 if self.text_edit.toPlainText() != single.get("text", "") and not self.text_edit.hasFocus():
                     self.text_edit.setPlainText(single.get("text", ""))
@@ -1466,6 +1617,106 @@ class MainWindow(QMainWindow):
             if which == "w" or which == "h":
                 self.show_status("Text was converted to curves so it can be scaled freely.") \
                     if any(s.get("name", "").endswith("(curves)") for s in shapes) else None
+
+    def rect_default_radius(self):
+        return max(0.0, self.units.mm(self.rect_radius_spin))
+
+    def polygon_default_sides(self):
+        return int(self.polygon_sides_spin.value())
+
+    def star_default_points(self):
+        return int(self.star_points_spin.value())
+
+    def star_default_inner_ratio(self):
+        return float(self.star_inner_spin.value()) / 100.0
+
+    def _on_corner_radius_edited(self, *_):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if len(shapes) != 1:
+            return
+        sh = shapes[0]
+        corners = model.rect_corners(sh.get("subpaths", []))
+        if corners is None:
+            return
+        edge_lengths = [
+            math.hypot(corners[(i + 1) % 4][0] - corners[i][0],
+                       corners[(i + 1) % 4][1] - corners[i][1])
+            for i in range(4)
+        ]
+        max_r = min(edge_lengths) / 2.0
+        r = max(0.0, min(self.units.mm(self.corner_radius_spin), max_r))
+        current = model.rect_corner_radius(sh.get("subpaths", []))
+        if abs(r - current) < 1e-9:
+            if abs(self.units.mm(self.corner_radius_spin) - r) > 1e-9:
+                self.units.set_mm(self.corner_radius_spin, r)
+            return
+        new_subpaths = model.round_rect_subpaths(sh.get("subpaths", []), r)
+        if not new_subpaths:
+            return
+        self.push_undo()
+        sh["subpaths"] = new_subpaths
+        sh["corner_radius"] = r
+        self.doc_changed()
+        self.show_status(f"Corner radius set to {self.units.label(r, 1)}.")
+
+    @staticmethod
+    def _polygon_frame(shape):
+        subpaths = shape.get("subpaths") or []
+        if not subpaths:
+            return None
+        nodes = subpaths[0].get("nodes") or []
+        if not nodes:
+            return None
+        outer = nodes[::2] if shape.get("shape_kind") == "star" else nodes
+        if not outer:
+            outer = nodes
+        cx = sum(nd["x"] for nd in outer) / len(outer)
+        cy = sum(nd["y"] for nd in outer) / len(outer)
+        radii = [math.hypot(nd["x"] - cx, nd["y"] - cy) for nd in outer]
+        radius = sum(radii) / len(radii)
+        rotation = math.degrees(math.atan2(outer[0]["y"] - cy, outer[0]["x"] - cx))
+        return cx, cy, radius, rotation
+
+    def _on_poly_shape_changed(self, *_):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if len(shapes) != 1:
+            return
+        sh = shapes[0]
+        kind = sh.get("shape_kind")
+        if kind not in ("polygon", "star"):
+            return
+        frame = self._polygon_frame(sh)
+        if frame is None:
+            return
+        cx, cy, radius, rotation = frame
+        count = int(self.poly_count_spin.value())
+        if kind == "polygon":
+            if sh.get("sides") == count:
+                return
+            new_subpaths = model.polygon_subpaths(
+                cx, cy, radius, count, rotation=rotation)
+            self.push_undo()
+            sh["subpaths"] = new_subpaths
+            sh["sides"] = count
+            label = f"Polygon sides set to {count}."
+        else:
+            ratio = max(0.05, min(0.95, float(self.poly_ratio_spin.value()) / 100.0))
+            if sh.get("points") == count and \
+                    abs(float(sh.get("inner_ratio", 0.5)) - ratio) < 1e-9:
+                return
+            new_subpaths = model.star_subpaths(
+                cx, cy, radius, count, inner_ratio=ratio, rotation=rotation)
+            self.push_undo()
+            sh["subpaths"] = new_subpaths
+            sh["points"] = count
+            sh["inner_ratio"] = ratio
+            label = f"Star points set to {count}."
+        self.doc_changed()
+        self.show_status(label)
 
     def _pick_color(self, current, fallback, title):
         start = QColor(current or fallback)

@@ -124,12 +124,141 @@ def make_text_shape(text, font, size, x, y, subpaths, tracking=0.0,
 # shape constructors
 # --------------------------------------------------------------------------
 
-def rect_subpaths(x, y, w, h):
+def rect_subpaths(x, y, w, h, radius=0.0):
     x, y, w, h = float(x), float(y), float(w), float(h)
+    if float(radius) > 0:
+        return rounded_rect_subpaths(x, y, w, h, radius)
     return [{
         "nodes": [node(x, y), node(x + w, y), node(x + w, y + h), node(x, y + h)],
         "closed": True,
     }]
+
+
+def rounded_rect_subpaths(x, y, w, h, radius):
+    """Build a rectangle whose corners are rounded with the given radius."""
+    x, y, w, h = float(x), float(y), float(w), float(h)
+    if w < 0:
+        x += w
+        w = -w
+    if h < 0:
+        y += h
+        h = -h
+    return rounded_rect_from_corners(
+        [(x, y), (x + w, y), (x + w, y + h), (x, y + h)], radius)
+
+
+def rounded_rect_from_corners(corners, radius):
+    """Round the four corners of a rectangle given in clockwise order."""
+    pts = [(float(px), float(py)) for px, py in corners]
+    if len(pts) != 4:
+        return []
+    edge_lengths = [
+        math.hypot(pts[(i + 1) % 4][0] - pts[i][0],
+                   pts[(i + 1) % 4][1] - pts[i][1])
+        for i in range(4)
+    ]
+    max_r = min(edge_lengths) / 2.0
+    r = max(0.0, min(float(radius), max_r))
+    if r <= 1e-9:
+        return [{"nodes": [node(px, py) for px, py in pts], "closed": True}]
+    nodes = []
+    for i in range(4):
+        cur = pts[i]
+        nxt = pts[(i + 1) % 4]
+        ex, ey = nxt[0] - cur[0], nxt[1] - cur[1]
+        edge_len = math.hypot(ex, ey)
+        if edge_len < 1e-12:
+            return [{"nodes": [node(px, py) for px, py in pts], "closed": True}]
+        ux, uy = ex / edge_len, ey / edge_len
+        # Tangent point on the outgoing edge from this corner.
+        bx, by = cur[0] + ux * r, cur[1] + uy * r
+        ix = bx + (cur[0] - bx) * KAPPA
+        iy = by + (cur[1] - by) * KAPPA
+        nodes.append(node(bx, by, ix=ix, iy=iy))
+        # Tangent point on the incoming edge of the next corner.
+        ax, ay = nxt[0] - ux * r, nxt[1] - uy * r
+        ox = ax + (nxt[0] - ax) * KAPPA
+        oy = ay + (nxt[1] - ay) * KAPPA
+        nodes.append(node(ax, ay, ox=ox, oy=oy))
+    return [{"nodes": nodes, "closed": True}]
+
+
+def _line_intersection(a, b, c, d):
+    ax, ay = a
+    bx, by = b
+    cx, cy = c
+    dx, dy = d
+    denom = (ax - bx) * (cy - dy) - (ay - by) * (cx - dx)
+    if abs(denom) < 1e-12:
+        return None
+    px = ((ax * by - ay * bx) * (cx - dx) - (ax - bx) * (cx * dy - cy * dx)) / denom
+    py = ((ax * by - ay * bx) * (cy - dy) - (ay - by) * (cx * dy - cy * dx)) / denom
+    return px, py
+
+
+def rect_corners(subpaths):
+    """Return the four corner points of a (possibly rounded) rectangle.
+
+    Returns ``None`` when the subpaths do not describe a single closed
+    rectangular shape.
+    """
+    if not subpaths or len(subpaths) != 1:
+        return None
+    sub = subpaths[0]
+    nodes = sub.get("nodes") or []
+    if not sub.get("closed"):
+        return None
+    if len(nodes) == 4:
+        pts = [(nd["x"], nd["y"]) for nd in nodes]
+    elif len(nodes) == 8:
+        # Each rounded corner is the intersection of the tangent lines
+        # defined by the outgoing handle of its incoming tangent node and
+        # the incoming handle of its outgoing tangent node.
+        specs = ((7, 0), (1, 2), (3, 4), (5, 6))
+        pts = []
+        for a, b in specs:
+            na, nb = nodes[a], nodes[b]
+            p = _line_intersection(
+                (na["x"], na["y"]), (na["ox"], na["oy"]),
+                (nb["x"], nb["y"]), (nb["ix"], nb["iy"]))
+            if p is None:
+                return None
+            pts.append(p)
+    else:
+        return None
+    for i in range(4):
+        prev = pts[(i - 1) % 4]
+        cur = pts[i]
+        nxt = pts[(i + 1) % 4]
+        v1 = (prev[0] - cur[0], prev[1] - cur[1])
+        v2 = (nxt[0] - cur[0], nxt[1] - cur[1])
+        l1 = math.hypot(v1[0], v1[1])
+        l2 = math.hypot(v2[0], v2[1])
+        if l1 < 1e-9 or l2 < 1e-9:
+            return None
+        if abs(v1[0] * v2[0] + v1[1] * v2[1]) > 1e-6 * l1 * l2:
+            return None
+    return pts
+
+
+def rect_corner_radius(subpaths):
+    """Best-effort current corner radius of a rounded rectangle."""
+    corners = rect_corners(subpaths)
+    if corners is None:
+        return 0.0
+    nodes = subpaths[0]["nodes"]
+    if len(nodes) == 8:
+        return math.hypot(nodes[0]["x"] - corners[0][0],
+                          nodes[0]["y"] - corners[0][1])
+    return 0.0
+
+
+def round_rect_subpaths(subpaths, radius):
+    """Re-round an existing rectangular shape to the requested radius."""
+    corners = rect_corners(subpaths)
+    if corners is None:
+        return None
+    return rounded_rect_from_corners(corners, radius)
 
 
 def ellipse_subpaths(cx, cy, rx, ry):
@@ -149,10 +278,26 @@ def line_subpaths(x1, y1, x2, y2):
 
 
 def polygon_subpaths(cx, cy, radius, sides=6, rotation=-90.0):
+    sides = max(3, int(sides))
     pts = []
     for i in range(sides):
         a = math.radians(rotation + i * 360.0 / sides)
         pts.append(node(cx + radius * math.cos(a), cy + radius * math.sin(a)))
+    return [{"nodes": pts, "closed": True}]
+
+
+def star_subpaths(cx, cy, outer_radius, points=5, inner_ratio=0.5, rotation=-90.0):
+    """Build a star with alternating outer and inner vertices."""
+    points = max(3, int(points))
+    cx, cy, outer_radius = float(cx), float(cy), abs(float(outer_radius))
+    ratio = max(0.0, min(1.0, float(inner_ratio)))
+    inner_radius = outer_radius * ratio
+    pts = []
+    for i in range(points * 2):
+        angle = math.radians(rotation + i * 180.0 / points)
+        radius = outer_radius if i % 2 == 0 else inner_radius
+        pts.append(node(cx + radius * math.cos(angle),
+                        cy + radius * math.sin(angle)))
     return [{"nodes": pts, "closed": True}]
 
 

@@ -202,6 +202,19 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.drawRoundedRect(QRectF(4, 6, 16, 12), 2, 2)
     elif name == "ellipse":
         p.drawEllipse(QRectF(4, 6, 16, 12))
+    elif name == "polygon":
+        pts = []
+        for i in range(6):
+            a = math.radians(-90 + i * 60)
+            pts.append((12 + 8.2 * math.cos(a), 12 + 8.2 * math.sin(a)))
+        poly(pts)
+    elif name == "star":
+        pts = []
+        for i in range(10):
+            a = math.radians(-90 + i * 36)
+            r = 9.2 if i % 2 == 0 else 4.0
+            pts.append((12 + r * math.cos(a), 12 + r * math.sin(a)))
+        poly(pts)
     elif name == "line":
         line(5.5, 18.5, 18.5, 5.5)
         p.setBrush(QColor(color))

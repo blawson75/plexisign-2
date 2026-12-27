@@ -230,9 +230,33 @@ class CanvasWidget(QWidget):
             p.setBrush(QColor(37, 99, 235, 22))
             tool = d["tool"]
             if tool == "rect":
-                p.drawRect(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+                w, h = abs(x1 - x0), abs(y1 - y0)
+                if w > 1e-6 and h > 1e-6 and self.mw.rect_default_radius() > 0:
+                    subs = model.rounded_rect_subpaths(
+                        min(x0, x1), min(y0, y1), w, h, self.mw.rect_default_radius())
+                    p.drawPath(subpaths_to_qpath(subs))
+                else:
+                    p.drawRect(QRectF(min(x0, x1), min(y0, y1), w, h))
             elif tool == "ellipse":
                 p.drawEllipse(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+            elif tool in ("polygon", "star"):
+                dx, dy = x1 - x0, y1 - y0
+                if self._shift_active():
+                    side = max(abs(dx), abs(dy))
+                    x1 = x0 + math.copysign(side, dx if dx != 0 else 1)
+                    y1 = y0 + math.copysign(side, dy if dy != 0 else 1)
+                w, h = abs(x1 - x0), abs(y1 - y0)
+                radius = min(w, h) / 2.0
+                if radius > 0.1:
+                    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                    if tool == "polygon":
+                        subs = model.polygon_subpaths(
+                            cx, cy, radius, self.mw.polygon_default_sides())
+                    else:
+                        subs = model.star_subpaths(
+                            cx, cy, radius, self.mw.star_default_points(),
+                            self.mw.star_default_inner_ratio())
+                    p.drawPath(subpaths_to_qpath(subs))
             else:
                 p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
 
@@ -534,7 +558,7 @@ class CanvasWidget(QWidget):
             self._press_node(w, event.modifiers())
         elif tool == "pen":
             self._press_pen(w, event.modifiers())
-        elif tool in ("rect", "ellipse", "line"):
+        elif tool in ("rect", "ellipse", "line", "polygon", "star"):
             self.drag = {"kind": "create", "start": (w.x(), w.y()), "cur": (w.x(), w.y()), "tool": tool}
             self.update()
         elif tool == "text":
@@ -1080,9 +1104,11 @@ class CanvasWidget(QWidget):
                 y1 = y0 + math.copysign(side, dy if dy != 0 else 1)
             w, h = abs(x1 - x0), abs(y1 - y0)
             if w >= 0.5 and h >= 0.5:
-                shape = model.make_shape(subpaths=rect_subpaths(min(x0, x1), min(y0, y1), w, h),
+                radius = min(max(0.0, mw.rect_default_radius()), min(w, h) / 2.0)
+                shape = model.make_shape(subpaths=rect_subpaths(min(x0, x1), min(y0, y1), w, h, radius),
                                          name="Rectangle", fill=model.DEFAULT_FILL,
-                                         stroke=model.DEFAULT_STROKE, stroke_width=model.DEFAULT_STROKE_WIDTH)
+                                         stroke=model.DEFAULT_STROKE, stroke_width=model.DEFAULT_STROKE_WIDTH,
+                                         corner_radius=radius)
         elif tool == "ellipse":
             rx, ry = abs(dx) / 2.0, abs(dy) / 2.0
             if shift:
@@ -1094,6 +1120,33 @@ class CanvasWidget(QWidget):
                 shape = model.make_shape(subpaths=ellipse_subpaths(cx, cy, rx, ry), name="Ellipse",
                                          fill=model.DEFAULT_FILL, stroke=model.DEFAULT_STROKE,
                                          stroke_width=model.DEFAULT_STROKE_WIDTH)
+        elif tool in ("polygon", "star"):
+            if shift:
+                side = max(abs(dx), abs(dy))
+                x1 = x0 + math.copysign(side, dx if dx != 0 else 1)
+                y1 = y0 + math.copysign(side, dy if dy != 0 else 1)
+            w, h = abs(x1 - x0), abs(y1 - y0)
+            radius = min(w, h) / 2.0
+            if radius >= 0.3:
+                cx, cy = x0 + (x1 - x0) / 2.0, y0 + (y1 - y0) / 2.0
+                if tool == "polygon":
+                    sides = mw.polygon_default_sides()
+                    shape = model.make_shape(
+                        subpaths=model.polygon_subpaths(cx, cy, radius, sides),
+                        name="Polygon", fill=model.DEFAULT_FILL,
+                        stroke=model.DEFAULT_STROKE,
+                        stroke_width=model.DEFAULT_STROKE_WIDTH,
+                        shape_kind="polygon", sides=sides)
+                else:
+                    points = mw.star_default_points()
+                    ratio = mw.star_default_inner_ratio()
+                    shape = model.make_shape(
+                        subpaths=model.star_subpaths(cx, cy, radius, points,
+                                                     inner_ratio=ratio),
+                        name="Star", fill=model.DEFAULT_FILL,
+                        stroke=model.DEFAULT_STROKE,
+                        stroke_width=model.DEFAULT_STROKE_WIDTH,
+                        shape_kind="star", points=points, inner_ratio=ratio)
         if shape is not None:
             mw.push_undo()
             mw.doc["shapes"].append(shape)
@@ -1317,7 +1370,8 @@ class CanvasWidget(QWidget):
             return
         keymap = {
             Qt.Key_V: "select", Qt.Key_A: "node", Qt.Key_P: "pen", Qt.Key_R: "rect",
-            Qt.Key_E: "ellipse", Qt.Key_L: "line", Qt.Key_T: "text",
+            Qt.Key_E: "ellipse", Qt.Key_G: "polygon", Qt.Key_S: "star",
+            Qt.Key_L: "line", Qt.Key_T: "text",
         }
         if key in keymap:
             mw.set_tool(keymap[key])
@@ -1389,7 +1443,7 @@ class CanvasWidget(QWidget):
         if self.space_down:
             self._set_cursor(Qt.OpenHandCursor)
             return
-        if tool in ("rect", "ellipse", "line", "text"):
+        if tool in ("rect", "ellipse", "line", "polygon", "star", "text"):
             self._set_cursor(Qt.CrossCursor)
             return
         if tool == "pen":

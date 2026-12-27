@@ -140,6 +140,87 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.win.selection, [sh["id"]])
         self.assertTrue(self.win.shape_box.isVisible())
 
+    def test_rounded_rectangle_tool_and_corner_radius_panel(self):
+        self.win.set_tool("rect")
+        self.win.rect_radius_spin.setValue(12.0)
+        self.drag(50, 50, 150, 110)
+        sh = self.win.doc["shapes"][-1]
+        self.assertEqual(sh["type"], "path")
+        self.assertEqual(sh["name"], "Rectangle")
+        self.assertEqual(len(sh["subpaths"][0]["nodes"]), 8)
+        self.assertAlmostEqual(model.rect_corner_radius(sh["subpaths"]), 12, delta=0.6)
+        self.assertTrue(self.win.corner_box.isVisible())
+        # Adjusting the panel value re-rounds the shape and is undoable.
+        self.win.corner_radius_spin.setValue(20.0)
+        app.processEvents()
+        self.assertAlmostEqual(model.rect_corner_radius(sh["subpaths"]), 20, delta=0.2)
+        self.assertAlmostEqual(sh.get("corner_radius"), 20, delta=0.2)
+        self.win.undo()
+        app.processEvents()
+        self.assertAlmostEqual(model.rect_corner_radius(
+            self.win.doc["shapes"][-1]["subpaths"]), 12, delta=0.6)
+        # Radius is clamped to half the shorter side.
+        self.win.set_selection([self.win.doc["shapes"][-1]["id"]])
+        self.win.corner_radius_spin.setValue(500.0)
+        app.processEvents()
+        self.assertAlmostEqual(model.rect_corner_radius(
+            self.win.doc["shapes"][-1]["subpaths"]), 30, delta=0.5)
+        # Sharp rectangles show the control and can be rounded after creation.
+        self.win.doc["shapes"].clear()
+        self.win.set_tool("rect")
+        self.win.rect_radius_spin.setValue(0.0)
+        self.drag(50, 50, 150, 110)
+        sharp = self.win.doc["shapes"][-1]
+        self.assertEqual(len(sharp["subpaths"][0]["nodes"]), 4)
+        self.win.corner_radius_spin.setValue(10.0)
+        app.processEvents()
+        self.assertEqual(len(sharp["subpaths"][0]["nodes"]), 8)
+        self.assertAlmostEqual(model.rect_corner_radius(sharp["subpaths"]), 10, delta=0.2)
+
+    def test_polygon_and_star_tools_and_adjustment(self):
+        self.win.set_tool("polygon")
+        self.assertTrue(self.win.tool_options_box.isVisible())
+        self.win.polygon_sides_spin.setValue(7)
+        self.drag(50, 40, 150, 120)
+        poly = self.win.doc["shapes"][-1]
+        self.assertEqual(poly["name"], "Polygon")
+        self.assertEqual(len(poly["subpaths"][0]["nodes"]), 7)
+        self.assertTrue(self.win.poly_box.isVisible())
+        self.assertFalse(self.win.poly_ratio_spin.isVisible())
+        self.win.poly_count_spin.setValue(9)
+        app.processEvents()
+        self.assertEqual(len(poly["subpaths"][0]["nodes"]), 9)
+        self.win.undo()
+        app.processEvents()
+        self.assertEqual(len(self.win.doc["shapes"][-1]["subpaths"][0]["nodes"]), 7)
+
+        self.win.set_tool("star")
+        self.assertTrue(self.win.star_tool_box.isVisible())
+        self.win.star_points_spin.setValue(6)
+        self.win.star_inner_spin.setValue(40)
+        self.drag(60, 30, 140, 110)
+        star = self.win.doc["shapes"][-1]
+        self.assertEqual(star["name"], "Star")
+        self.assertEqual(len(star["subpaths"][0]["nodes"]), 12)
+        self.assertAlmostEqual(star["inner_ratio"], 0.4)
+        self.assertTrue(self.win.poly_ratio_spin.isVisible())
+        self.win.poly_count_spin.setValue(5)
+        app.processEvents()
+        self.assertEqual(len(self.win.doc["shapes"][-1]["subpaths"][0]["nodes"]), 10)
+        self.assertAlmostEqual(self.win.doc["shapes"][-1]["inner_ratio"], 0.4)
+        self.win.poly_ratio_spin.setValue(25)
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["shapes"][-1]["inner_ratio"], 0.25)
+        self.win.undo()
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["shapes"][-1]["inner_ratio"], 0.4)
+        # Keyboard shortcuts select the new tools.
+        self.win.set_tool("select")
+        QTest.keyClick(self.c, Qt.Key_G)
+        self.assertEqual(self.win.tool, "polygon")
+        QTest.keyClick(self.c, Qt.Key_S)
+        self.assertEqual(self.win.tool, "star")
+
     def test_draw_ellipse_square_line(self):
         self.win.set_tool("ellipse")
         self.drag(100, 100, 160, 140, mods=Qt.ShiftModifier)

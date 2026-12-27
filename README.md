@@ -28,8 +28,13 @@ cut order, and send plotter output straight to a cutter over USB or serial.
 - **Pen tool** — click for corner points, click-drag for smooth Bezier
   points, click the first node to close, Enter/double-click to finish an open
   path, Esc to cancel.
-- **Primitives** — rectangle (R), ellipse (E), line (L) with Shift
-  constraints; drag in any direction.
+- **Primitives** — rectangle (R), ellipse (E), polygon (G), star (S) and
+  line (L) with Shift constraints; drag in any direction. Rectangles and
+  squares support rounded corners: set a Corner radius in Tool options
+  before drawing, or adjust it on any selected rectangle in the Shape panel
+  (clamped to half the shorter side). Polygons and stars can be resized by
+  side count / point count and inner radius from Tool options or the Shape
+  panel after creation.
 - **Text tool** — click to place live text, type in the Shape panel, pick any
   installed TTF/OTF font, size, character spacing (tracking) and character
   width, and toggle **Bold**, **Italic** and **Underline**; with the Text
@@ -216,8 +221,11 @@ it:
 
 ## Quick tour
 
-1. Choose **Rectangle**, **Ellipse**, **Line**, **Pen** or **Text** on the
-   left rail (or press `R`, `E`, `L`, `P`, `T`) and draw on the page.
+1. Choose **Rectangle**, **Ellipse**, **Polygon**, **Star**, **Line**, **Pen**
+   or **Text** on the left rail (or press `R`, `E`, `G`, `S`, `L`, `P`, `T`)
+   and draw on the page. Use Tool options first to set a rectangle's corner
+   radius, a polygon's side count or a star's points and inner radius; the
+   same properties can be changed after creation in the Shape panel.
 2. Switch to **Select** (`V`) to move/scale/rotate, or **Nodes** (`A`) to
    edit anchors and Bezier handles. In the Shape panel set fill, stroke,
    width, position and size; the selection's actual W × H size is shown there
@@ -249,7 +257,7 @@ it:
 
 | Keys | Action |
 | --- | --- |
-| `V` `A` `P` `R` `E` `L` `T` | Select, Nodes, Pen, Rectangle, Ellipse, Line, Text |
+| `V` `A` `P` `R` `E` `G` `S` `L` `T` | Select, Nodes, Pen, Rectangle, Ellipse, Polygon, Star, Line, Text |
 | `F` | Fit page to window |
 | Wheel | Zoom at cursor (toolbar − / + zoom at centre) |
 | Space + drag, middle-drag | Pan |
