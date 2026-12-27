@@ -208,6 +208,33 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setBrush(Qt.NoBrush)
         p.setPen(_pen(color, 1.6))
         p.drawPath(path)
+    elif name == "handle-default":
+        # Default handle type: mirrored handles stay collinear through the node.
+        line(5.5, 18.5, 18.5, 5.5)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(5.5, 18.5), 2.2, 2.2)
+        p.drawEllipse(QPointF(18.5, 5.5), 2.2, 2.2)
+        p.setPen(_pen(color, 1.5))
+        p.setBrush(QColor("#ffffff"))
+        p.drawRect(QRectF(9.7, 9.7, 4.6, 4.6))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(12, 12), 1.1, 1.1)
+    elif name == "handle-independent":
+        # Independent handles: each handle can point in its own direction.
+        line(12, 12, 4.5, 6.5)
+        line(12, 12, 19.5, 14)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(4.5, 6.5), 2.2, 2.2)
+        p.drawEllipse(QPointF(19.5, 14), 2.2, 2.2)
+        p.setPen(_pen(color, 1.5))
+        p.setBrush(QColor("#ffffff"))
+        p.drawRect(QRectF(9.7, 9.7, 4.6, 4.6))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(12, 12), 1.1, 1.1)
     elif name == "pen":
         poly([(12, 2.5), (18.5, 9), (15, 21), (12, 16.5), (9, 21), (5.5, 9)])
         line(12, 10, 12, 16.5)

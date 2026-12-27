@@ -9,7 +9,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRectF, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox  # noqa: E402
@@ -941,6 +941,130 @@ class UITestCase(unittest.TestCase):
         self.assertFalse(sub2["closed"])
         self.assertEqual(len(sub2["nodes"]), 3)
         self.assertIsNone(self.c.pen)
+
+    def test_pen_tool_shows_and_drags_curve_handles(self):
+        self.win.set_tool("pen")
+        self.assertEqual(TOOL_LABELS["pen"], "Pen")
+        self.assertNotIn("Bezier", self.win.tool_buttons["pen"].toolTip())
+        self.click(50, 50)
+        self.click(150, 50)
+        self.drag(200, 120, 230, 90)  # smooth node with tangent handles
+        sh = self.win.doc["shapes"][0]
+        nd = sh["subpaths"][0]["nodes"][-1]
+        self.assertTrue(nd["s"])
+        self.assertAlmostEqual(nd["ox"], 230, delta=0.8)
+        self.assertAlmostEqual(nd["oy"], 90, delta=0.8)
+        self.assertAlmostEqual(nd["ix"], 2 * nd["x"] - nd["ox"], delta=1e-6)
+        self.assertAlmostEqual(nd["iy"], 2 * nd["y"] - nd["oy"], delta=1e-6)
+        self.assertLess(nd["ix"], nd["x"])
+        self.assertGreater(nd["iy"], nd["y"])
+        # The point handle is shown while drawing.
+        self.assertIsNotNone(self.c._pen_handle_at(QPointF(nd["ox"], nd["oy"])))
+        self.assertEqual(len(self.c._pen_edit_shapes()), 1)
+        app.processEvents()
+        im = self.c.grab().toImage()
+        sp = self.c.world_to_screen(nd["ox"], nd["oy"])
+        nearby = [im.pixelColor(int(sp.x()) + dx, int(sp.y()) + dy)
+                  for dx in range(-5, 6) for dy in range(-5, 6)]
+        self.assertTrue(any(c.blue() - c.red() > 80 and c.blue() > 150
+                            for c in nearby),
+                        "curve handle should be painted")
+        # Dragging the handle reshapes the curve without adding a node.
+        self.drag(nd["ox"], nd["oy"], 250, 70)
+        sh = self.win.doc["shapes"][0]
+        self.assertEqual(len(sh["subpaths"][0]["nodes"]), 3)
+        nd = sh["subpaths"][0]["nodes"][-1]
+        self.assertAlmostEqual(nd["ox"], 250, delta=1.0)
+        self.assertAlmostEqual(nd["oy"], 70, delta=1.0)
+        self.assertAlmostEqual(nd["ix"], 2 * nd["x"] - nd["ox"], delta=1e-6)
+        self.assertAlmostEqual(nd["iy"], 2 * nd["y"] - nd["oy"], delta=1e-6)
+        self.assertLess(nd["ix"], nd["x"])
+        self.assertGreater(nd["iy"], nd["y"])
+        # Handle edits are undoable.
+        self.win.undo()
+        app.processEvents()
+        nd = self.win.doc["shapes"][0]["subpaths"][0]["nodes"][-1]
+        self.assertAlmostEqual(nd["ox"], 230, delta=0.8)
+        # Finish the path; handles remain shown and draggable with the Pen
+        # tool while the path stays selected.
+        QTest.keyClick(self.c, Qt.Key_Return)
+        app.processEvents()
+        self.assertIsNone(self.c.pen)
+        self.assertEqual(self.win.tool, "pen")
+        sh = self.win.doc["shapes"][0]
+        self.win.set_selection([sh["id"]])
+        app.processEvents()
+        self.assertIsNotNone(self.c._pen_handle_at(QPointF(230, 90)))
+        self.drag(230, 90, 240, 80)
+        nd = self.win.doc["shapes"][0]["subpaths"][0]["nodes"][-1]
+        self.assertAlmostEqual(nd["ox"], 240, delta=1.0)
+        self.assertAlmostEqual(nd["oy"], 80, delta=1.0)
+
+    def test_arrange_handle_mode_icons_default_and_independent(self):
+        self.assertEqual(self.win.handle_mode, "default")
+        self.assertTrue(self.win.handle_default_btn.isCheckable())
+        self.assertTrue(self.win.handle_independent_btn.isCheckable())
+        self.assertTrue(self.win.handle_default_btn.isChecked())
+        self.assertFalse(self.win.handle_independent_btn.isChecked())
+        self.assertFalse(self.win.handle_default_btn.icon().isNull())
+        self.assertFalse(self.win.handle_independent_btn.icon().isNull())
+        self.assertIs(self.win.handle_default_btn.parentWidget(),
+                      self.win.handle_independent_btn.parentWidget())
+        # Make an ellipse with smooth nodes and select its top node.
+        self.win.set_tool("ellipse")
+        self.drag(100, 100, 200, 160)
+        sh = self.win.doc["shapes"][0]
+        self.win.set_tool("node")
+        self.click(150, 100)
+        self.assertEqual(len(self.win.sel_nodes), 1)
+        nd = sh["subpaths"][0]["nodes"][0]
+        self.assertTrue(nd["s"])
+        # Default handle type mirrors the opposite handle while dragging.
+        old_in = (nd["ix"], nd["iy"])
+        self.drag(nd["ox"], nd["oy"], nd["ox"] + 12, nd["oy"] + 8)
+        nd = sh["subpaths"][0]["nodes"][0]
+        self.assertAlmostEqual(nd["ix"], 2 * nd["x"] - nd["ox"], delta=1e-6)
+        self.assertAlmostEqual(nd["iy"], 2 * nd["y"] - nd["oy"], delta=1e-6)
+        self.assertNotAlmostEqual(nd["ix"], old_in[0], delta=1.0)
+        # Clicking the independent icon breaks the handles on the node.
+        self.win.handle_independent_btn.click()
+        app.processEvents()
+        self.assertEqual(self.win.handle_mode, "independent")
+        self.assertTrue(self.win.handle_independent_btn.isChecked())
+        self.assertFalse(self.win.handle_default_btn.isChecked())
+        nd = sh["subpaths"][0]["nodes"][0]
+        self.assertFalse(nd["s"])
+        old_in = (nd["ix"], nd["iy"])
+        old_ox = (nd["ox"], nd["oy"])
+        self.drag(nd["ox"], nd["oy"], nd["ox"] + 15, nd["oy"] - 10)
+        nd = sh["subpaths"][0]["nodes"][0]
+        self.assertGreater(abs(nd["ox"] - old_ox[0]) + abs(nd["oy"] - old_ox[1]), 5)
+        self.assertAlmostEqual(nd["ix"], old_in[0], delta=1e-6)
+        self.assertAlmostEqual(nd["iy"], old_in[1], delta=1e-6)
+        # Clicking the default icon restores mirrored handles.
+        self.win.handle_default_btn.click()
+        app.processEvents()
+        self.assertEqual(self.win.handle_mode, "default")
+        self.assertTrue(self.win.handle_default_btn.isChecked())
+        self.assertFalse(self.win.handle_independent_btn.isChecked())
+        nd = sh["subpaths"][0]["nodes"][0]
+        self.assertTrue(nd["s"])
+        self.drag(nd["ox"], nd["oy"], nd["ox"] + 10, nd["oy"] + 12)
+        nd = sh["subpaths"][0]["nodes"][0]
+        self.assertAlmostEqual(nd["ix"], 2 * nd["x"] - nd["ox"], delta=1e-6)
+        self.assertAlmostEqual(nd["iy"], 2 * nd["y"] - nd["oy"], delta=1e-6)
+        # The independent mode also works without a pre-selected node.
+        self.win.sel_nodes = set()
+        self.win.handle_independent_btn.click()
+        app.processEvents()
+        self.assertEqual(self.win.handle_mode, "independent")
+        self.win.click(150, 100)
+        nd = sh["subpaths"][0]["nodes"][0]
+        old_in = (nd["ix"], nd["iy"])
+        self.drag(nd["ox"], nd["oy"], nd["ox"] + 9, nd["oy"] + 5)
+        nd = sh["subpaths"][0]["nodes"][0]
+        self.assertAlmostEqual(nd["ix"], old_in[0], delta=1e-6)
+        self.assertAlmostEqual(nd["iy"], old_in[1], delta=1e-6)
 
     def test_pen_single_click_escape_removes_shape(self):
         self.win.set_tool("pen")

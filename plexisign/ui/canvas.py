@@ -501,11 +501,10 @@ class CanvasWidget(QWidget):
                 continue
             p.drawRect(QRectF(hx - hs, hy - hs, 2 * hs, 2 * hs))
         if corner_overlay is not None:
-            # Corner-radius dots sit on the rectangle apexes; drag one to
-            # make the rounded corner larger or smaller.
-            r = self._n(4.6)
-            rd = self._n(1.8)
-            for cx, cy in corner_overlay["corners"]:
+            # Corner-radius dots sit at the center of each quarter-circle arc.
+            r = self._n(4.6)     # outer white dot
+            rd = self._n(1.8)    # inner accent dot
+            for cx, cy in corner_overlay.get("centers", corner_overlay["corners"]):
                 p.setPen(pen)
                 p.setBrush(QColor("#ffffff"))
                 p.drawEllipse(QPointF(cx, cy), r, r)
@@ -615,7 +614,12 @@ class CanvasWidget(QWidget):
         return None
 
     def _corner_handle_info(self):
-        """Return corner-radius handle data for the selected rounded rect."""
+        """Return corner-radius handle data for the selected rounded rect.
+
+        Returns ``{"shape": sh, "corners": corners, "centers": centers}`` where
+        ``centers`` are the quarter-circle arc centers (dot positions) computed as
+        ``corner + r * bisector`` so they sit at the center of each corner's circle.
+        """
         if self.mw.tool != "select":
             return None
         shapes = self.mw.selected_shapes()
@@ -626,14 +630,53 @@ class CanvasWidget(QWidget):
             return None
         d = self.drag
         if d is not None and d.get("kind") == "corner-radius":
-            return {"shape": sh, "corners": d["corners"]}
+            # During drag, compute arc centers from the drag corners + radius
+            corners = d["corners"]
+            start_r = d.get("start_radius", 0.0)
+            # Compute bisector for each corner from edge directions
+            centers = []
+            n = len(corners)
+            for i in range(n):
+                cur = corners[i]
+                prev = corners[(i - 1) % n]
+                nxt = corners[(i + 1) % n]
+                # incoming edge: prev -> cur, outgoing edge: cur -> nxt
+                v1x, v1y = cur[0] - prev[0], cur[1] - prev[1]
+                v2x, v2y = nxt[0] - cur[0], nxt[1] - cur[1]
+                l1 = math.hypot(v1x, v1y) or 1.0
+                l2 = math.hypot(v2x, v2y) or 1.0
+                ux, uy = v1x / l1 + v2x / l2, v1y / l1 + v2y / l2
+                bl = math.hypot(ux, uy) or 1.0
+                bx, by = ux / bl, uy / bl  # normalized bisector
+                r = start_r if start_r > 1e-6 else model.rect_corner_radius(
+                    sh.get("subpaths", []))
+                cx, cy = cur[0] + r * bx, cur[1] + r * by
+                centers.append((cx, cy))
+            return {"shape": sh, "corners": corners, "centers": centers}
         subpaths = sh.get("subpaths", [])
         if model.rect_corner_radius(subpaths) <= 1e-6:
             return None
         corners = model.rect_corners(subpaths)
         if corners is None:
             return None
-        return {"shape": sh, "corners": corners}
+        # Compute arc centers: corner + r * bisector
+        r = model.rect_corner_radius(subpaths)
+        centers = []
+        n = len(corners)
+        for i in range(n):
+            cur = corners[i]
+            prev = corners[(i - 1) % n]
+            nxt = corners[(i + 1) % n]
+            v1x, v1y = cur[0] - prev[0], cur[1] - prev[1]
+            v2x, v2y = nxt[0] - cur[0], nxt[1] - cur[1]
+            l1 = math.hypot(v1x, v1y) or 1.0
+            l2 = math.hypot(v2x, v2y) or 1.0
+            ux, uy = v1x / l1 + v2x / l2, v1y / l1 + v2y / l2
+            bl = math.hypot(ux, uy) or 1.0
+            bx, by = ux / bl, uy / bl
+            cx, cy = cur[0] + r * bx, cur[1] + r * by
+            centers.append((cx, cy))
+        return {"shape": sh, "corners": corners, "centers": centers}
 
     def _corner_handle_at(self, w):
         info = self._corner_handle_info()
@@ -642,6 +685,26 @@ class CanvasWidget(QWidget):
         tol = self._n(8)
         best = None
         best_dist = tol + 1e-12
+        # Test against arc centers (dot positions); fall back to corners
+        for cx, cy in info.get("centers", [info["corners"][idx] for idx in range(len(info["corners"]))]):
+            dist = math.hypot(w.x() - cx, w.y() - cy)
+            if dist <= best_dist:
+                best_dist = dist
+                best = None  # will be set below from centers indexing
+        # If we found a center, map back to corner index; otherwise use original logic
+        centers = info.get("centers")
+        if centers is not None:
+            # Find the closest center and return its index
+            best_idx = None
+            best_d2 = float('inf')
+            for idx, (cx, cy) in enumerate(centers):
+                d2 = (w.x() - cx) ** 2 + (w.y() - cy) ** 2
+                if d2 < best_d2:
+                    best_d2 = d2
+                    best_idx = idx
+            if best_idx is not None:
+                return best_idx, info
+        # Fall back to corner-based hit testing
         for idx, (cx, cy) in enumerate(info["corners"]):
             dist = math.hypot(w.x() - cx, w.y() - cy)
             if dist <= best_dist:

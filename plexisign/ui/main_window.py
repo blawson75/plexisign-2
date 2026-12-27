@@ -30,7 +30,7 @@ from .widgets import ColorButton
 TOOL_DEFS = [
     ("select", "Select", "Select and transform (V)"),
     ("node", "Nodes", "Edit nodes and curves (A)"),
-    ("pen", "Pen", "Draw Bezier paths (P)"),
+    ("pen", "Pen", "Pen tool — click for corners, drag for curves (P)"),
     ("rect", "Rectangle", "Draw rectangles (R)"),
     ("ellipse", "Ellipse", "Draw ellipses (E)"),
     ("polygon", "Polygon", "Draw a regular polygon (G)"),
@@ -90,6 +90,7 @@ class MainWindow(QMainWindow):
         self.sel_nodes: set = set()
         self.tool = "select"
         self._shape_tool = "rect"
+        self.handle_mode = "default"
         self._last_corner_radius = 5.0
         self.zoom = 1.0
         self.pan_x = 0.0
@@ -797,6 +798,28 @@ class MainWindow(QMainWindow):
         for c in range(3):
             grid.setColumnStretch(c, 1)
         lay.addLayout(grid)
+
+        handle_row = QHBoxLayout()
+        handle_row.setSpacing(6)
+        self.handle_mode_group = QButtonGroup(self)
+        self.handle_mode_group.setExclusive(True)
+        self.handle_default_btn = self._icon_tool_button(
+            "handle-default",
+            "Default handles: smooth node handles stay collinear and mirrored",
+            lambda: self._set_handle_mode("default"), size=20)
+        self.handle_independent_btn = self._icon_tool_button(
+            "handle-independent",
+            "Independent handles: move each handle on a node separately",
+            lambda: self._set_handle_mode("independent"), size=20)
+        for i, b in enumerate((self.handle_default_btn,
+                               self.handle_independent_btn)):
+            b.setCheckable(True)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setMinimumHeight(30)
+            self.handle_mode_group.addButton(b, i)
+            handle_row.addWidget(b)
+        self.handle_default_btn.setChecked(True)
+        lay.addLayout(handle_row)
 
         sep = QFrame(); sep.setObjectName("Separator"); sep.setFixedHeight(1)
         lay.addWidget(sep)
@@ -2090,6 +2113,30 @@ class MainWindow(QMainWindow):
                 out.append((sh, si, ni))
         return out
 
+    def _sync_handle_mode_buttons(self, mode):
+        self.handle_mode = mode if mode in ("default", "independent") else "default"
+        if hasattr(self, "handle_default_btn"):
+            btn = (self.handle_default_btn if self.handle_mode == "default"
+                   else self.handle_independent_btn)
+            if not btn.isChecked():
+                btn.setChecked(True)
+
+    def _set_handle_mode(self, mode):
+        if mode == "independent":
+            if self.sel_nodes:
+                self.corner_nodes()
+            else:
+                self._sync_handle_mode_buttons("independent")
+                self.show_status(
+                    "Independent handles: drag each handle on a node separately.")
+        else:
+            if self.sel_nodes:
+                self.smooth_nodes()
+            else:
+                self._sync_handle_mode_buttons("default")
+                self.show_status(
+                    "Default handles: smooth node handles stay mirrored.")
+
     def smooth_nodes(self):
         targets = self._node_targets()
         if not targets:
@@ -2097,6 +2144,7 @@ class MainWindow(QMainWindow):
         self.push_undo()
         for sh, si, ni in targets:
             self.canvas._auto_smooth_node(sh["subpaths"][si], ni)
+        self._sync_handle_mode_buttons("default")
         self.doc_changed()
         self.show_status(f"Smoothed {len(targets)} node(s).")
 
@@ -2107,8 +2155,10 @@ class MainWindow(QMainWindow):
         self.push_undo()
         for sh, si, ni in targets:
             sh["subpaths"][si]["nodes"][ni]["s"] = False
+        self._sync_handle_mode_buttons("independent")
         self.doc_changed()
-        self.show_status("Selected nodes set to corner (cusp). Alt+drag handles to adjust them independently.")
+        self.show_status(
+            "Independent handles: drag each handle on the selected node(s) separately.")
 
     def delete_selected_nodes(self):
         targets = self._node_targets()

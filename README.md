@@ -27,7 +27,8 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   preserved, Smooth / Corner / Delete node.
 - **Pen tool** — click for corner points, click-drag for smooth Bezier
   points, click the first node to close, Enter/double-click to finish an open
-  path, Esc to cancel.
+  path, Esc to cancel. Curve point handles are shown while drawing and after
+  the path is finished, and can be clicked and dragged to reshape the curve.
 - **Primitives** — the **Shapes** dropdown in the left rail holds Rectangle
   (R), Ellipse (E), Polygon (G) and Star (S); its button shows the icon of
   the currently selected shape. Line (L) is its own separate tool. Shift
