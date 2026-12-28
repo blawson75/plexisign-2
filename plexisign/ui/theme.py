@@ -438,6 +438,23 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.drawPath(bottom)
         line(3, 10, 3, 20)
         line(21, 10, 21, 20)
+    elif name == "stripes":
+        clip = QPainterPath()
+        clip.addEllipse(QRectF(3, 3, 18, 18))
+        p.drawPath(clip)
+        p.save()
+        p.setClipPath(clip)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        for y in (5, 10, 15):
+            p.drawRect(QRectF(2, y, 20, 2.6))
+        p.restore()
+    elif name == "rhinestone":
+        p.setBrush(QColor(color))
+        for k in range(8):
+            a = 2 * math.pi * k / 8
+            p.drawEllipse(QPointF(12 + 8 * math.cos(a), 12 + 8 * math.sin(a)), 1.7, 1.7)
+        p.drawEllipse(QPointF(12, 12), 1.7, 1.7)
     elif name == "nest":
         p.drawRect(QRectF(3, 3, 18, 18))
         p.setBrush(QColor(color))

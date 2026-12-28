@@ -360,6 +360,94 @@ def _split_bezier(seg, t):
     return (p0, a, d, f), (f, e, c, p3)
 
 
+def stripe_subpaths(subpaths, stripe, gap, angle=0.0, tol=FLATTEN_TOL):
+    """Cut a shape into parallel stripes ``stripe`` wide with ``gap`` between.
+
+    ``angle`` (degrees, counter-clockwise on screen) turns the stripes;
+    0 gives horizontal bands.  Returns the striped outline (empty if the
+    shape has no area).
+    """
+    from shapely import affinity
+    from shapely.geometry import box
+    area = evenodd_geometry(subpaths, tol)
+    stripe, gap = float(stripe), float(gap)
+    if area is None or stripe <= 0:
+        return []
+    if gap <= 0:
+        return geometry_to_subpaths(area)
+    c = area.centroid
+    turned = affinity.rotate(area, angle, origin=c)  # work with horizontal bands
+    x0, y0, x1, y1 = turned.bounds
+    bands = []
+    y = y0
+    while y < y1:
+        bands.append(box(x0 - 1, y, x1 + 1, min(y + stripe, y1 + 1)))
+        y += stripe + gap
+    result = _clean(turned.intersection(unary_union(bands)))
+    if result is None:
+        return []
+    return geometry_to_subpaths(affinity.rotate(result, -angle, origin=c))
+
+
+# Common rhinestone sizes (stone diameter in mm).
+RHINESTONE_SIZES = (("SS6", 2.0), ("SS10", 2.8), ("SS12", 3.1), ("SS16", 3.9),
+                    ("SS20", 4.7), ("SS30", 6.4))
+
+
+def rhinestone_centers(subpaths, stone, gap=0.5, mode="outline", tol=FLATTEN_TOL):
+    """Stone centre points for a rhinestone template.
+
+    ``mode`` is ``outline`` (one row just inside every outline, evenly
+    spaced so loops close neatly), ``fill`` (a honeycomb packed inside) or
+    ``both``.  Stones never overlap: neighbours are at least ``stone + gap``
+    apart.
+    """
+    area = evenodd_geometry(subpaths, tol)
+    stone, gap = float(stone), max(0.0, float(gap))
+    if area is None or stone <= 0:
+        return []
+    r = stone / 2.0
+    pitch = stone + gap
+    centers = []
+    inner = _clean(area.buffer(-r, quad_segs=8))
+    if inner is None:
+        c = area.representative_point()
+        return [(c.x, c.y)]
+    if mode in ("outline", "both"):
+        for poly in _polygons(inner):
+            for ring in [poly.exterior] + list(poly.interiors):
+                n = int(ring.length // pitch)
+                if n < 1:
+                    p = ring.interpolate(0)
+                    centers.append((p.x, p.y))
+                    continue
+                step = ring.length / n
+                for k in range(n):
+                    p = ring.interpolate(k * step)
+                    centers.append((p.x, p.y))
+    if mode in ("fill", "both"):
+        region = inner
+        if mode == "both":
+            region = _clean(inner.buffer(-pitch, quad_segs=8))
+        if region is not None:
+            from shapely.prepared import prep
+            from shapely.geometry import Point
+            target = prep(region)
+            bx0, by0, bx1, by1 = region.bounds
+            row_h = pitch * math.sqrt(3) / 2.0
+            row = 0
+            y = by0
+            while y <= by1 + 1e-9:
+                x = bx0 + (pitch / 2.0 if row % 2 else 0.0)
+                while x <= bx1 + 1e-9:
+                    if target.covers(Point(x, y)):
+                        centers.append((x, y))
+                    x += pitch
+                y += row_h
+                row += 1
+    return centers
+
+
 def simplify_subpaths(subpaths, tolerance, tol=FLATTEN_TOL):
     """Reduce node count while keeping the outline within ``tolerance`` mm."""
     geom = evenodd_geometry(subpaths, tol)

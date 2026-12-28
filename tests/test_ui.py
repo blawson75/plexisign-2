@@ -596,6 +596,7 @@ class UITestCase(unittest.TestCase):
             "weld", "subtract", "intersect", "outline", "simplify",
             "to-curves", "break-apart", "close-open", "reverse", "text-path",
             "exclude", "group", "ungroup", "shadow", "step-repeat", "nest", "distort",
+            "stripes", "rhinestone",
         }
         self.assertEqual(set(self.win.arrange_buttons), expected)
         for key, b in self.win.arrange_buttons.items():
@@ -1526,6 +1527,40 @@ class UITestCase(unittest.TestCase):
             self.win.set_selection([a["id"]])
             self.win.distort_selection(st, 0.3)
         self.assertGreater(len(self.win.undo_stack), n)
+
+    def test_stripes_and_rhinestone_template(self):
+        from plexisign import geometry
+        from plexisign.ui.dialogs import RhinestoneDialog, StripesDialog
+        a = self.make_rect(50, 50, 150, 100)
+        area0 = geometry.evenodd_geometry(a["subpaths"]).area
+        self.win.set_selection([a["id"]])
+        with mock.patch.object(StripesDialog, "exec", return_value=QDialog.Accepted):
+            self.win.arrange_buttons["stripes"].click()  # defaults: 3 mm / 2 mm, 0°
+        striped = self.win.shape_by_id(a["id"])
+        self.assertGreater(len(striped["subpaths"]), 5)
+        self.assertAlmostEqual(geometry.evenodd_geometry(striped["subpaths"]).area / area0,
+                               0.6, delta=0.05)
+        self.win.undo()
+        self.assertEqual(len(self.win.shape_by_id(a["id"])["subpaths"]), 1)
+        # rhinestones: a new template shape of holes on top, artwork kept
+        self.win.set_selection([a["id"]])
+        with mock.patch.object(RhinestoneDialog, "exec", return_value=QDialog.Accepted):
+            self.win.arrange_buttons["rhinestone"].click()
+        tmpl = self.win.shape_by_id(self.win.selection[0])
+        self.assertTrue(tmpl["name"].startswith("Rhinestones ("))
+        self.assertIsNotNone(self.win.shape_by_id(a["id"]))
+        holes = tmpl["subpaths"]
+        self.assertGreater(len(holes), 20)
+        hb = model.subpaths_bbox(holes[:1])
+        self.assertAlmostEqual(hb[2] - hb[0], 2.8 + 0.2, delta=0.01)  # SS10 + clearance
+        self.win.set_selection([a["id"]])
+        self.win.rhinestone_selection(2.8, 0.5, "both", 0.2)
+        both = self.win.shape_by_id(self.win.selection[0])
+        self.assertGreater(len(both["subpaths"]), len(holes))
+        tiny = self.make_rect(400, 400, 401, 401)
+        self.win.set_selection([tiny["id"]])
+        self.win.rhinestone_selection(6.4, 0.5, "outline", 0.2)
+        self.assertEqual(len(self.win.shape_by_id(self.win.selection[0])["subpaths"]), 1)
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)

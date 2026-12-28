@@ -225,6 +225,62 @@ class DistortDialog(QDialog):
         return self.style.currentData(), self.amount.value() / 100.0
 
 
+class StripesDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay, form, self._units = _dialog_frame(
+            self, "Stripes",
+            "Cuts the selected shapes into parallel stripes. Set the stripe width, the "
+            "gap between stripes and the angle (0° = horizontal).")
+        self.stripe = QDoubleSpinBox()
+        self._units.register(self.stripe, 0.1, 1000.0, 2, 0.5, 3.0)
+        self.gap = QDoubleSpinBox()
+        self._units.register(self.gap, 0.0, 1000.0, 2, 0.5, 2.0)
+        self.angle = QDoubleSpinBox()
+        self.angle.setRange(-180.0, 180.0)
+        self.angle.setDecimals(1)
+        self.angle.setSuffix(" °")
+        form.addRow("Stripe width", self.stripe)
+        form.addRow("Gap", self.gap)
+        form.addRow("Angle", self.angle)
+        _dialog_buttons(self, lay)
+
+    def values(self):
+        return self._units.mm(self.stripe), self._units.mm(self.gap), self.angle.value()
+
+
+class RhinestoneDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from ..geometry import RHINESTONE_SIZES
+        lay, form, self._units = _dialog_frame(
+            self, "Rhinestone Template",
+            "Lays out stones along the outline and/or packed inside the selected shapes "
+            "and adds them as holes to cut in template material. Holes are made a little "
+            "larger than the stones by the clearance.")
+        self.size = QComboBox()
+        for name, mm in RHINESTONE_SIZES:
+            self.size.addItem(f"{name} — {mm:g} mm", mm)
+        self.size.setCurrentIndex(1)
+        self.gap = QDoubleSpinBox()
+        self._units.register(self.gap, 0.0, 50.0, 2, 0.1, 0.6)
+        self.clearance = QDoubleSpinBox()
+        self._units.register(self.clearance, 0.0, 5.0, 2, 0.05, 0.2)
+        self.mode = QComboBox()
+        self.mode.addItem("Outline", "outline")
+        self.mode.addItem("Fill", "fill")
+        self.mode.addItem("Outline and fill", "both")
+        form.addRow("Stone size", self.size)
+        form.addRow("Gap between stones", self.gap)
+        form.addRow("Hole clearance", self.clearance)
+        form.addRow("Layout", self.mode)
+        _dialog_buttons(self, lay, "Create template")
+
+    def values(self):
+        return (float(self.size.currentData()), self._units.mm(self.gap),
+                self.mode.currentData(), self._units.mm(self.clearance))
+
+
 class SimplifyDialog(QDialog):
     def __init__(self, parent=None, initial=0.2):
         super().__init__(parent)

@@ -1007,6 +1007,26 @@ class SignToolsTests(unittest.TestCase):
         self.assertGreater(subpaths_bbox(left)[1], -5)  # near the end: barely raised
         self.assertEqual(geometry.distort_subpaths(bar, "arch", 0), bar)
 
+    def test_stripes_and_rhinestones(self):
+        sq = rect_subpaths(0, 0, 100, 50)
+        flat = geometry.stripe_subpaths(sq, 5, 5, 0)
+        self.assertEqual(len(flat), 5)
+        self.assertAlmostEqual(self._area(flat), 2500, delta=0.5)
+        turned = geometry.stripe_subpaths(sq, 5, 5, 45)
+        self.assertAlmostEqual(self._area(turned), 2500, delta=60)
+        self.assertEqual(geometry.stripe_subpaths(sq, 5, 0, 0), geometry.geometry_to_subpaths(
+            geometry.evenodd_geometry(sq)))
+        self.assertEqual(geometry.stripe_subpaths(model.line_subpaths(0, 0, 9, 9), 1, 1), [])
+        circle = ellipse_subpaths(50, 50, 30, 30)
+        for mode in ("outline", "fill", "both"):
+            pts = geometry.rhinestone_centers(circle, 2.8, 0.5, mode)
+            self.assertGreater(len(pts), 20, mode)
+            closest = min(math.dist(a, b) for i, a in enumerate(pts) for b in pts[i + 1:])
+            self.assertGreaterEqual(closest, 3.3 - 1e-6, mode)
+            self.assertLessEqual(max(math.dist(p, (50, 50)) for p in pts), 30 - 1.4 + 0.05)
+        ring = geometry.rhinestone_centers(circle, 2.8, 0.5, "outline")
+        self.assertTrue(all(abs(math.dist(p, (50, 50)) - 28.6) < 0.05 for p in ring))
+
     def _letters(self):
         return [rect_shape(10, 10, 20, 10), rect_shape(40, 10, 20, 10),
                 rect_shape(10, 30, 20, 10), rect_shape(40, 30, 20, 10)]

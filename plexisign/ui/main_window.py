@@ -991,6 +991,10 @@ class MainWindow(QMainWindow):
              "text automatically (serialize)", self.step_and_repeat),
             ("distort", "Distort: bend the selection with Arch, Bulge, Pinch, Wave, Flag or "
              "Perspective, previewed live", self.distort_selection),
+            ("stripes", "Stripes: cut the selected shapes into parallel stripes",
+             self.stripe_selection),
+            ("rhinestone", "Rhinestone: lay out stones along / inside the selection as a "
+             "template of holes to cut", self.rhinestone_selection),
             ("nest", "Nest: pack the selection (or all artwork) tightly across the roll "
              "width to save vinyl", self.nest_selection),
         ]
@@ -3301,6 +3305,69 @@ class MainWindow(QMainWindow):
         self.sel_nodes = set()
         self.doc_changed()
         self.show_status(f"Distorted {len(shapes)} shape(s): {style} {amount * 100:+.0f}%.")
+
+    # ------------------------------------------------------------------
+    # stripes / rhinestones
+    # ------------------------------------------------------------------
+    def stripe_selection(self, stripe=None, gap=None, angle=0.0):
+        shapes = [s for s in self.selected_shapes() if not s.get("locked")]
+        if not shapes:
+            self.show_status("Select closed shapes or text to stripe.")
+            return
+        if stripe is None:
+            from .dialogs import StripesDialog
+            dlg = StripesDialog(self)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            stripe, gap, angle = dlg.values()
+        results = [(sh, geometry.stripe_subpaths(sh.get("subpaths", []), stripe, gap, angle))
+                   for sh in shapes]
+        results = [(sh, subs) for sh, subs in results if subs]
+        if not results:
+            self.show_status("Stripes need closed shapes with some area.")
+            return
+        self.push_undo()
+        for sh, subs in results:
+            self._make_path_in_place(sh)
+            sh.pop("shape_kind", None)
+            sh.pop("corner_radius", None)
+            sh["subpaths"] = subs
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Striped {len(results)} shape(s): {self.units.label(stripe, 2)} "
+                         f"stripes, {self.units.label(gap, 2)} gaps at {angle:g}°.")
+
+    def rhinestone_selection(self, stone=None, gap=None, mode="outline", clearance=0.2):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select the artwork or text to turn into a rhinestone template.")
+            return
+        if stone is None:
+            from .dialogs import RhinestoneDialog
+            dlg = RhinestoneDialog(self)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            stone, gap, mode, clearance = dlg.values()
+        centers = []
+        for sh in shapes:
+            centers.extend(geometry.rhinestone_centers(sh.get("subpaths", []), stone, gap, mode))
+        if not centers:
+            self.show_status("No room for stones — use smaller stones or larger artwork.")
+            return
+        hole = (float(stone) + float(clearance)) / 2.0
+        subs = []
+        for x, y in centers:
+            subs.extend(model.ellipse_subpaths(x, y, hole, hole))
+        self.push_undo()
+        template = model.make_shape(subpaths=subs, name=f"Rhinestones ({len(centers)})",
+                                    fill="#f59e0b", stroke=None, stroke_width=0.0)
+        self.doc["shapes"].append(template)
+        self.selection = [template["id"]]
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Rhinestone template: {len(centers)} stones of {stone:g} mm "
+                         f"(holes {self.units.label(hole * 2, 2)}). Hide or delete the "
+                         "artwork before cutting the template.")
 
     # ------------------------------------------------------------------
     # nesting

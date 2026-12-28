@@ -101,6 +101,11 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   +100 % previewed live on the canvas (Cancel restores everything). Curves are
   subdivided first so letters stay smooth; text is converted to curves when
   applied.
+- **Stripes** — cut the selected shapes into parallel stripes of a set
+  width and gap at any angle.
+- **Rhinestone templates** — lay out stones (SS6–SS30) along the outline,
+  packed inside, or both, with a set gap; the stones become a new shape of
+  holes (stone size plus clearance) to cut in template material.
 - **Nest** — packs the selection (or all artwork when nothing is selected)
   tightly across the roll width — the usable media width by default — with
   a set spacing, optionally turning items 90°, to save vinyl. Groups stay

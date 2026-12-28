@@ -18,8 +18,6 @@ Status: ☐ not started · ◐ in progress · ☑ done (moved to the README)
 | ◐ | Measure / dimension tools | Measure tool done; dimension lines as printable/cuttable artwork remain. |
 | ◐ | Guides and snapping | Guides and snapping to guides / grid done; snapping to other objects' nodes remains. |
 | ☐ | QR code | Needs an encoder (new dependency or a built-in implementation). |
-| ☐ | Rhinestone fill | Circles laid out along / inside a shape for rhinestone templates. |
-| ☐ | Stripes | Fill a shape with cuttable stripes. |
 | ☐ | Vinyl colour palettes | Named palettes of common vinyl colours (generic names only). |
 | ☐ | Braille (Grade 2) | ADA sign Braille dots from text. |
 | ☐ | Blade (drag-knife) offset compensation | For cutters without firmware compensation. |
