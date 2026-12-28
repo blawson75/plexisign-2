@@ -1376,6 +1376,41 @@ class UITestCase(unittest.TestCase):
         self.drag(450, 450, 480, 480)
         self.assertEqual(len(self.win.undo_stack), n)
 
+    def test_block_text_alignment_and_vertical(self):
+        self.win.set_tool("text")
+        self.drag(50, 50, 150, 60)  # a 100 mm wide text box
+        sh = self.win.doc["shapes"][-1]
+        self.assertEqual(sh["type"], "text")
+        self.assertAlmostEqual(sh["block_width"], 100, delta=0.6)
+        self.assertAlmostEqual(self.win.block_width_spin.value(), sh["block_width"], delta=0.05)
+        self._set_text("The quick brown fox jumps over the lazy dog again and again")
+        sh = self.win.doc["shapes"][-1]
+        bb = self.bbox(sh)
+        self.assertLessEqual(bb[2] - bb[0], 101)
+        self.assertGreater(bb[3] - bb[1], 2 * float(sh["size"]))  # wrapped to several lines
+        self.win.text_align_combo.setCurrentIndex(self.win.text_align_combo.findData("justify"))
+        app.processEvents()
+        self.assertEqual(self.win.doc["shapes"][-1]["align"], "justify")
+        self.win.block_width_spin.setValue(0)
+        app.processEvents()
+        self.assertEqual(self.win.block_width_spin.text(), "Off")
+        one_line = self.bbox(self.win.doc["shapes"][-1])
+        self.assertGreater(one_line[2] - one_line[0], 200)
+        self.win.vertical_chk.setChecked(True)
+        app.processEvents()
+        vb = self.bbox(self.win.doc["shapes"][-1])
+        self.assertGreater(vb[3] - vb[1], vb[2] - vb[0])
+        self.win.undo()
+        self.assertFalse(self.win.doc["shapes"][-1].get("vertical"))
+        self.win.convert_selection_to_curves()
+        curves = self.win.doc["shapes"][-1]
+        for key in ("align", "block_width", "vertical"):
+            self.assertNotIn(key, curves)
+        # a plain click still places ordinary text
+        self.win.set_tool("text")
+        self.click(300, 300)
+        self.assertNotIn("block_width", self.win.doc["shapes"][-1])
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

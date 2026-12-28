@@ -273,6 +273,86 @@ def layout_on_path(layout, opts, line_spacing=1.2):
     return out
 
 
+TEXT_ALIGNS = ("left", "center", "right", "justify")
+
+
+def wrap_text(text, font_id, size, tracking=0.0, width=1.0, block_width=0.0):
+    """Split text into display lines: ``[(line, ends_paragraph), ...]``.
+
+    With ``block_width`` > 0 words wrap to fit it (a single word wider than
+    the block keeps a line of its own).
+    """
+    out = []
+    for para in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if block_width <= 0:
+            out.append((para, True))
+            continue
+        cur = ""
+        for word in para.split(" "):
+            cand = word if not cur else cur + " " + word
+            if cur and fonts.measure_line(cand, font_id, size, tracking, width) > block_width + 1e-6:
+                out.append((cur, False))
+                cur = word
+            else:
+                cur = cand
+        out.append((cur, True))
+    return out
+
+
+def straight_text_subpaths(sh):
+    """Local subpaths (baseline origin) for straight text with paragraph options."""
+    size = float(sh["size"])
+    tracking = float(sh.get("tracking", 0.0))
+    spacing = float(sh.get("line_spacing", 1.2))
+    style = dict(width=float(sh.get("width", 1.0)), bold=bool(sh.get("bold", False)),
+                 italic=bool(sh.get("italic", False)),
+                 underline=bool(sh.get("underline", False)))
+    align = sh.get("align", "left")
+    if align not in TEXT_ALIGNS:
+        align = "left"
+    block = max(0.0, float(sh.get("block_width", 0.0) or 0.0))
+    vertical = bool(sh.get("vertical", False))
+    if align == "left" and block <= 0 and not vertical:
+        return fonts.outline_text(sh["text"], sh["font"], size, tracking, spacing, **style)
+    lines = wrap_text(sh["text"], sh["font"], size, tracking, style["width"],
+                      0.0 if vertical else block)
+    layout = fonts.layout_glyphs("\n".join(t for t, _ in lines), sh["font"], size, tracking,
+                                 **style)
+    out = []
+    if vertical:
+        # Upright characters stacked top to bottom; lines become columns.
+        step = layout["cap_height"] * 1.35 + tracking
+        for col, line in enumerate(layout["lines"]):
+            cx = col * size * spacing + size * 0.5
+            for k, g in enumerate(line["glyphs"]):
+                dx = cx - (g["x"] + g["advance"] / 2.0)
+                out.extend(model.translate_subpaths(g["subpaths"], dx, k * step))
+        return out
+    box_w = block if block > 0 else max((ln["width"] for ln in layout["lines"]), default=0.0)
+    underline = layout.get("underline")
+    for i, (line, (_, para_end)) in enumerate(zip(layout["lines"], lines)):
+        base_y = i * size * spacing
+        extra = box_w - line["width"]
+        glyphs = line["glyphs"]
+        spaces = [k for k, g in enumerate(glyphs) if g.get("char") == " "]
+        if align == "justify" and not para_end and extra > 0 and spaces:
+            per = extra / len(spaces)
+            shift = 0.0
+            for k, g in enumerate(glyphs):
+                out.extend(model.translate_subpaths(g["subpaths"], shift, base_y))
+                if k in spaces:
+                    shift += per
+            start, extent = 0.0, box_w
+        else:
+            start = {"center": extra / 2.0, "right": extra}.get(align, 0.0)
+            for g in glyphs:
+                out.extend(model.translate_subpaths(g["subpaths"], start, base_y))
+            extent = line["width"]
+        if underline and extent > 1e-6:
+            out.extend(model.rect_subpaths(start, base_y + underline[0], extent, underline[1]))
+    return out
+
+
 def text_shape_subpaths(sh):
     """World subpaths for a live text shape (straight or on a path)."""
     style = dict(
@@ -283,10 +363,7 @@ def text_shape_subpaths(sh):
     )
     pt = sh.get("path_text")
     if not pt:
-        local = fonts.outline_text(
-            sh["text"], sh["font"], float(sh["size"]),
-            float(sh.get("tracking", 0.0)), float(sh.get("line_spacing", 1.2)), **style)
-        return model.translate_subpaths(local, sh["x"], sh["y"])
+        return model.translate_subpaths(straight_text_subpaths(sh), sh["x"], sh["y"])
     layout = fonts.layout_glyphs(sh["text"], sh["font"], float(sh["size"]),
                                  float(sh.get("tracking", 0.0)), **style)
     return layout_on_path(layout, pt, float(sh.get("line_spacing", 1.2)))

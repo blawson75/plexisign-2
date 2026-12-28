@@ -60,6 +60,10 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   automatically; **To Curves** does it explicitly; undo restores live text.
   Formatting settings are saved in project files, and older projects without
   them load with normal-width, non-bold, non-italic, non-underlined defaults.
+- **Paragraph options** — *Align* lines left, centre, right or justified;
+  drag a box with the Text tool (or set *Block* width) for **block text**
+  that wraps to that width; tick **Vertical** to stack characters top to
+  bottom (each line becomes a column).
 - **Path Text tool** (`Shift+T`) — like FlexiSign's Path Text tool: click any
   shape or open path and the text runs along its outline, starting where you
   clicked. **Side** puts the letters *Outside / above* the outline (standing

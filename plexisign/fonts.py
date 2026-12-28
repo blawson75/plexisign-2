@@ -267,6 +267,18 @@ def cap_height(font_id, size):
     return float(size) * cap / h.upem
 
 
+def measure_line(text, font_id, size, tracking=0.0, width=1.0):
+    """Advance width (mm) of one line of text, without outlining it."""
+    if not text:
+        return 0.0
+    h = _handle(font_path(font_id))
+    scale = float(size) / h.upem
+    buf = _shape_line(h, text)
+    total = sum(pos.x_advance for pos in buf.glyph_positions) * scale * float(width)
+    n = len(buf.glyph_positions)
+    return max(0.0, total + float(tracking) * (n - 1))
+
+
 def layout_glyphs(text, font_id, size, tracking=0.0, width=1.0, bold=False,
                   italic=False, underline=False):
     """Shape ``text`` and return each glyph's outline separately.
@@ -297,7 +309,8 @@ def layout_glyphs(text, font_id, size, tracking=0.0, width=1.0, bold=False,
                                        cursor_x + pos.x_offset * scale * width,
                                        -pos.y_offset * scale, scale, width,
                                        bool(italic), bold_mm)
-                glyphs.append({"x": cursor_x, "advance": adv, "subpaths": subs})
+                glyphs.append({"x": cursor_x, "advance": adv, "subpaths": subs,
+                               "char": line[info.cluster] if info.cluster < len(line) else ""})
                 cursor_x += adv + tracking
         out_lines.append({"glyphs": glyphs,
                           "width": max(cursor_x - tracking, 0.0) if glyphs else 0.0})

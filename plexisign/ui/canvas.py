@@ -218,6 +218,15 @@ class CanvasWidget(QWidget):
         if not d:
             return
         kind = d.get("kind")
+        if kind == "text-box":
+            (x0, y0), (x1, y1) = d["start"], d["cur"]
+            pen = QPen(QColor(theme.SELECT))
+            pen.setCosmetic(True)
+            pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+            return
         if kind == "knife":
             pen = QPen(QColor("#dc2626"))
             pen.setCosmetic(True)
@@ -810,9 +819,11 @@ class CanvasWidget(QWidget):
             mw.focus_text_edit()
             mw.show_status("Text selected — edit the wording, font, size or spacing in the Shape panel.")
             return
-        self._place_text(w)
+        # click places text; dragging a box creates block text of that width
+        self.drag = {"kind": "text-box", "start": (w.x(), w.y()), "cur": (w.x(), w.y())}
+        self.update()
 
-    def _place_text(self, w):
+    def _place_text(self, w, block_width=0.0):
         mw = self.mw
         font_id = mw.current_font_id()
         if not font_id:
@@ -837,6 +848,9 @@ class CanvasWidget(QWidget):
             tracking=style["tracking"], width=style["width"],
             bold=style["bold"], italic=style["italic"],
             underline=style["underline"])
+        if block_width > 0:
+            sh["block_width"] = float(block_width)
+            mw._reoutline_text(sh)
         mw.push_undo()
         mw.doc["shapes"].append(sh)
         mw.set_selection([sh["id"]])
@@ -1210,6 +1224,9 @@ class CanvasWidget(QWidget):
         elif kind == "create":
             d["cur"] = (w.x(), w.y())
             self.update()
+        elif kind == "text-box":
+            d["cur"] = (w.x(), w.y())
+            self.update()
         elif kind == "knife":
             d["cur"] = self._snap45(d["start"], (w.x(), w.y()), self._shift_active(mods))
             self.update()
@@ -1499,6 +1516,15 @@ class CanvasWidget(QWidget):
         if kind == "create":
             self.drag = None
             self._finish_create(d, bool(event.modifiers() & Qt.ShiftModifier))
+            return
+        if kind == "text-box":
+            self.drag = None
+            (x0, y0), (x1, y1) = d["start"], d["cur"]
+            if abs(x1 - x0) * self.z >= 8:
+                self._place_text(QPointF(min(x0, x1), min(y0, y1)), block_width=abs(x1 - x0))
+            else:
+                self._place_text(QPointF(x0, y0))
+            self.update()
             return
         if kind == "knife":
             self.drag = None

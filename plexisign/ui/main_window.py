@@ -66,6 +66,11 @@ TOOL_HINTS = {
     "pathtext": "Path Text: click a shape or path to run text along it (choose Outside or Inside in Tool options) · drag path text to slide it along the path",
 }
 
+# Properties that only live text has; dropped when text becomes curves.
+TEXT_ONLY_KEYS = ("text", "font", "size", "tracking", "line_spacing", "x", "y", "width",
+                  "bold", "italic", "underline", "path_text", "align", "block_width",
+                  "vertical")
+
 FLOW_LABELS = [("none", "None"), ("xonxoff", "XON/XOFF"), ("rtscts", "RTS/CTS"), ("dsrdtr", "DSR/DTR")]
 PARITY_LABELS = [("none", "None"), ("even", "Even"), ("odd", "Odd"),
                  ("mark", "Mark"), ("space", "Space")]
@@ -811,6 +816,34 @@ class MainWindow(QMainWindow):
             case_row.addWidget(b)
         case_row.addStretch(1)
         tb.addLayout(case_row)
+        self.paragraph_box = QWidget()
+        pgl = QGridLayout(self.paragraph_box)
+        pgl.setContentsMargins(0, 0, 0, 0)
+        pgl.setHorizontalSpacing(6)
+        pgl.setVerticalSpacing(6)
+        albl = QLabel("Align"); albl.setObjectName("Muted")
+        self.text_align_combo = QComboBox()
+        for label, value in (("Left", "left"), ("Center", "center"), ("Right", "right"),
+                             ("Justify", "justify")):
+            self.text_align_combo.addItem(label, value)
+        self.text_align_combo.setToolTip("Line alignment for multi-line and block text")
+        bwl = QLabel("Block"); bwl.setObjectName("Muted")
+        self.block_width_spin = self._mm_spin(0, 100000, 1, 5.0, value=0.0)
+        self.units.register(self.block_width_spin, 0, 100000, 1, 5.0, 0.0)
+        self.block_width_spin.setSpecialValueText("Off")
+        self.block_width_spin.setToolTip(
+            "Block text: wrap lines to this width (Off = break lines only where you press "
+            "Enter). Drag a box with the Text tool to create block text.")
+        self.vertical_chk = QCheckBox("Vertical")
+        self.vertical_chk.setToolTip("Stack the characters top to bottom")
+        pgl.addWidget(albl, 0, 0)
+        pgl.addWidget(self.text_align_combo, 0, 1)
+        pgl.addWidget(bwl, 0, 2)
+        pgl.addWidget(self.block_width_spin, 0, 3)
+        pgl.addWidget(self.vertical_chk, 1, 0, 1, 4)
+        pgl.setColumnStretch(1, 1)
+        pgl.setColumnStretch(3, 1)
+        tb.addWidget(self.paragraph_box)
 
         # path text (text on a path / inside a shape)
         self.path_text_box = QWidget()
@@ -1311,6 +1344,9 @@ class MainWindow(QMainWindow):
         self.pt_offset_spin.valueChanged.connect(self._on_path_text_prop_changed)
         self.pt_flip_chk.toggled.connect(self._on_path_text_prop_changed)
         self.pt_detach_btn.clicked.connect(self.detach_path_text)
+        self.text_align_combo.currentIndexChanged.connect(self._on_paragraph_changed)
+        self.block_width_spin.valueChanged.connect(self._on_paragraph_changed)
+        self.vertical_chk.toggled.connect(self._on_paragraph_changed)
         self.btn_smooth.clicked.connect(self.smooth_nodes)
         self.btn_corner.clicked.connect(self.corner_nodes)
         self.btn_del_node.clicked.connect(self.delete_selected_nodes)
@@ -1645,6 +1681,13 @@ class MainWindow(QMainWindow):
                 self.underline_chk.setChecked(bool(single.get("underline", False)))
             pt = single.get("path_text") if is_text else None
             self.path_text_box.setVisible(bool(pt))
+            self.paragraph_box.setVisible(is_text and not pt)
+            if is_text and not pt:
+                self.text_align_combo.setCurrentIndex(
+                    max(0, self.text_align_combo.findData(single.get("align", "left"))))
+                self.units.set_mm(self.block_width_spin,
+                                  float(single.get("block_width", 0.0) or 0.0))
+                self.vertical_chk.setChecked(bool(single.get("vertical", False)))
             if pt:
                 self.pt_side_combo.setCurrentIndex(
                     max(0, self.pt_side_combo.findData(pt.get("side", "outside"))))
@@ -2322,8 +2365,7 @@ class MainWindow(QMainWindow):
         for sh in self.selected_shapes():
             if sh.get("type") == "text":
                 sh["type"] = "path"
-                for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y",
-                          "width", "bold", "italic", "underline", "path_text"):
+                for k in TEXT_ONLY_KEYS:
                     sh.pop(k, None)
                 base = sh.get("name") or "Text"
                 if not base.endswith("(curves)"):
@@ -2451,6 +2493,33 @@ class MainWindow(QMainWindow):
         else:
             pt.clear()
             pt.update(old)
+            self._sync_shape_panel()
+
+    def _on_paragraph_changed(self, *_):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if len(shapes) != 1 or shapes[0].get("type") != "text" or shapes[0].get("path_text"):
+            return
+        sh = shapes[0]
+        new = {"align": self.text_align_combo.currentData() or "left",
+               "block_width": self.units.mm(self.block_width_spin),
+               "vertical": self.vertical_chk.isChecked()}
+        if (new["align"] == sh.get("align", "left")
+                and abs(new["block_width"] - float(sh.get("block_width", 0.0) or 0.0)) < 1e-9
+                and new["vertical"] == bool(sh.get("vertical", False))):
+            return
+        self.push_undo()
+        old = {k: sh.get(k) for k in new}
+        sh.update(new)
+        if self._reoutline_text(sh):
+            self.doc_changed()
+        else:
+            for k, v in old.items():
+                if v is None:
+                    sh.pop(k, None)
+                else:
+                    sh[k] = v
             self._sync_shape_panel()
 
     def slide_path_text(self, sh, start):
@@ -2651,8 +2720,7 @@ class MainWindow(QMainWindow):
     def _make_path_in_place(sh):
         if sh.get("type") == "text":
             sh["type"] = "path"
-            for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y",
-                      "width", "bold", "italic", "underline", "path_text"):
+            for k in TEXT_ONLY_KEYS:
                 sh.pop(k, None)
             base = sh.get("name") or "Text"
             if not base.endswith("(curves)"):

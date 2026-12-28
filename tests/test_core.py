@@ -1172,6 +1172,65 @@ class NestingTests(unittest.TestCase):
         self.assertGreaterEqual(placements[1][1], 22.0)
 
 
+class ParagraphTextTests(unittest.TestCase):
+    """Alignment, block (wrapped) text and vertical text."""
+
+    def setUp(self):
+        from plexisign import textpath
+        self.tp = textpath
+        self.font = fonts.list_fonts()[0]["id"]
+
+    def _shape(self, text, **kw):
+        sh = make_text_shape(text, self.font, 10, 0, 0, [])
+        sh.update(kw)
+        return sh
+
+    def test_plain_text_is_unchanged(self):
+        sh = self._shape("AB\nC")
+        self.assertEqual(self.tp.straight_text_subpaths(sh),
+                         fonts.outline_text("AB\nC", self.font, 10))
+
+    def test_measure_and_wrap(self):
+        w = fonts.measure_line("HELLO", self.font, 10)
+        layout = fonts.layout_glyphs("HELLO", self.font, 10)
+        self.assertAlmostEqual(w, layout["lines"][0]["width"], places=6)
+        self.assertEqual(fonts.measure_line("", self.font, 10), 0.0)
+        lines = self.tp.wrap_text("aa aa aa aa aa", self.font, 10,
+                                  block_width=fonts.measure_line("aa aa", self.font, 10) + 0.1)
+        self.assertEqual(lines, [("aa aa", False), ("aa aa", False), ("aa", True)])
+        self.assertEqual(self.tp.wrap_text("a\nb", self.font, 10),
+                         [("a", True), ("b", True)])
+        self.assertEqual(self.tp.wrap_text("unbreakable", self.font, 10, block_width=1),
+                         [("unbreakable", True)])
+
+    def test_alignment_and_justify(self):
+        text = "WIDE LINE\nI"
+        boxes = {}
+        for align in ("left", "center", "right"):
+            subs = self.tp.straight_text_subpaths(self._shape(text, align=align))
+            short = [s for s in subs if subpaths_bbox([s])[3] > 6]  # second line (baseline 12)
+            boxes[align] = subpaths_bbox(short)
+        full = subpaths_bbox(self.tp.straight_text_subpaths(self._shape(text)))
+        self.assertAlmostEqual(boxes["left"][0], full[0], delta=1.5)
+        self.assertGreater(boxes["center"][0], boxes["left"][0] + 5)
+        self.assertGreater(boxes["right"][0], boxes["center"][0] + 5)
+        # justify stretches every wrapped line except the last to the block width
+        block = 60.0
+        sh = self._shape("aa bb cc dd ee ff gg hh", align="justify", block_width=block)
+        lines = self.tp.wrap_text(sh["text"], self.font, 10, block_width=block)
+        self.assertGreater(len(lines), 1)
+        subs = self.tp.straight_text_subpaths(sh)
+        first = [s for s in subs if subpaths_bbox([s])[3] < 2]
+        self.assertAlmostEqual(subpaths_bbox(first)[2], block, delta=1.0)
+
+    def test_vertical_text_stacks_down(self):
+        sh = self._shape("ABC", vertical=True)
+        subs = self.tp.straight_text_subpaths(sh)
+        bb = subpaths_bbox(subs)
+        self.assertGreater(bb[3] - bb[1], 2.5 * (bb[2] - bb[0]))
+        self.assertLess(bb[2] - bb[0], 10)
+
+
 class PathTextTests(unittest.TestCase):
     """Text laid out along a path or inside a shape (plexisign.textpath)."""
 

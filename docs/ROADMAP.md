@@ -14,8 +14,6 @@ Status: ☐ not started · ◐ in progress · ☑ done (moved to the README)
 | ◐ | Nesting | Rectangular (bounding-box) nesting is done; true-shape nesting (parts fitted into each other's gaps) remains. |
 | ☐ | Distort / envelope | Arch, bulge, wave, perspective presets plus free envelope editing. |
 | ☐ | Arc text | Text on a circle by radius; mostly covered by Path Text. |
-| ☐ | Block text | Text that wraps to a set width; left / centre / right / justified. |
-| ☐ | Vertical text | Characters stacked top to bottom. |
 | ☐ | On-canvas kerning | Drag individual characters to adjust spacing. |
 | ☐ | Measure / dimension tools | Measure distances; dimension lines as artwork. |
 | ☐ | Guides and snapping | Draggable guides from the rulers; snap to grid, guides and nodes. |
