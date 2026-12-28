@@ -322,8 +322,7 @@ class UITestCase(unittest.TestCase):
         # The individual shape tools are grouped in the dropdown; line and
         # text are their own tools.
         self.assertEqual(set(self.win.tool_buttons),
-                         {"select", "node", "pen", "knife", "eraser", "line", "text",
-                          "measure", "pathtext"})
+                         {"select", "node", "pen", "knife", "eraser", "line", "measure"})
         self.assertFalse(btn.isChecked())
         self.assertIn("Shapes: Rectangle", btn.toolTip())
         for key, action in actions.items():
@@ -1831,6 +1830,79 @@ class UITestCase(unittest.TestCase):
         with mock.patch.object(QMessageBox, "critical") as crit:
             self.assertFalse(self.win.import_path(bad))
             self.assertTrue(crit.called)
+
+    def test_text_tools_dropdown_and_each_text_tool(self):
+        from plexisign import textpath
+        from plexisign.ui.main_window import TEXT_TOOLS
+        btn = self.win.text_tool_btn
+        self.assertEqual(list(self.win.text_actions), list(TEXT_TOOLS))
+        self.assertEqual([a.text().split("\t")[0] for a in self.win.text_actions.values()],
+                         ["Text", "Vertical Text", "Block Text", "Arc Text", "Path Text",
+                          "Vertical Path Text"])
+        for key, act in self.win.text_actions.items():
+            act.trigger()
+            app.processEvents()
+            self.assertEqual(self.win.tool, key)
+            self.assertTrue(btn.isChecked())
+            self.assertIn(TOOL_LABELS[key], btn.toolTip())
+        self.win.set_tool("select")
+        self.assertFalse(btn.isChecked())
+        QTest.keyClick(self.c, Qt.Key_T)
+        self.assertEqual(self.win.tool, "text")
+        QTest.keyClick(self.c, Qt.Key_T, Qt.ShiftModifier)
+        self.assertEqual(self.win.tool, "pathtext")
+        # Vertical Text
+        self.win.set_tool("vtext")
+        self.click(40, 40)
+        v = self.win.doc["shapes"][-1]
+        self.assertTrue(v["vertical"])
+        self._set_text("ABC")
+        vb = self.bbox(self.win.doc["shapes"][-1])
+        self.assertGreater(vb[3] - vb[1], 2 * (vb[2] - vb[0]))
+        # Block Text: a click gives a 100 mm block, a drag sets the width
+        self.win.set_tool("blocktext")
+        self.click(100, 200)
+        self.assertAlmostEqual(self.win.doc["shapes"][-1]["block_width"], 100.0)
+        self.win.set_tool("blocktext")
+        self.drag(100, 300, 180, 320)
+        self.assertAlmostEqual(self.win.doc["shapes"][-1]["block_width"], 80, delta=1.0)
+        # Arc Text: placed with its top at the click; radius keeps the top fixed
+        self.win.set_tool("arctext")
+        self.assertTrue(self.win.pathtext_tool_box.isVisible())
+        self.click(300, 100)
+        arc_sh = self.win.doc["shapes"][-1]
+        arc = arc_sh["path_text"]["arc"]
+        self.assertAlmostEqual(arc["cy"] - arc["r"], 100, delta=0.6)
+        self.assertIsNone(arc_sh["path_text"]["source_id"])
+        self.assertTrue(self.win.pt_radius_spin.isVisible())
+        self._set_text("ROUND")
+        r0 = self.win.shape_by_id(arc_sh["id"])["path_text"]["arc"]["r"]
+        top_before = arc["cy"] - arc["r"]
+        self.win.pt_radius_spin.setValue(80.0)
+        app.processEvents()
+        arc = self.win.shape_by_id(arc_sh["id"])["path_text"]["arc"]
+        self.assertAlmostEqual(arc["r"], 80.0)
+        self.assertAlmostEqual(arc["cy"] - arc["r"], top_before, places=6)
+        bb = self.bbox(self.win.shape_by_id(arc_sh["id"]))
+        self.assertLess(bb[1], top_before)          # stands on top of the arc
+        self.win.nudge_selection(10, 0)
+        moved = self.win.shape_by_id(arc_sh["id"])["path_text"]["arc"]
+        self.assertAlmostEqual(moved["cx"], arc["cx"] + 10)
+        self.win.undo()  # nudge
+        self.win.undo()  # radius
+        self.assertAlmostEqual(self.win.shape_by_id(arc_sh["id"])["path_text"]["arc"]["r"], r0)
+        # Vertical Path Text on a rectangle edge
+        rect = self.make_rect(400, 100, 440, 300)
+        self.win.set_tool("vpathtext")
+        self.click(400, 200)
+        vp = self.win.doc["shapes"][-1]
+        self.assertTrue(vp["path_text"]["vertical"])
+        self.assertEqual(vp["path_text"]["source_id"], rect["id"])
+        self.assertTrue(self.win.pt_vertical_chk.isChecked())
+        self.win.pt_vertical_chk.setChecked(False)
+        app.processEvents()
+        self.assertFalse(self.win.shape_by_id(vp["id"])["path_text"]["vertical"])
+        self.assertFalse(textpath.kerning_supported(vp))
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)

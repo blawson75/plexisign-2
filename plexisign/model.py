@@ -499,6 +499,8 @@ def translate_shape(shape, dx, dy):
         pt = shape.get("path_text")
         if pt and pt.get("path"):
             pt["path"] = translate_subpaths(pt["path"], dx, dy)
+        if pt and pt.get("arc"):
+            pt["arc"] = dict(pt["arc"], cx=pt["arc"]["cx"] + dx, cy=pt["arc"]["cy"] + dy)
 
 
 def clone_shape(shape, new_ids=True):

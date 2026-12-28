@@ -49,6 +49,15 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   interactively. Polygons and stars can be resized by side count / point
   count and inner radius from Tool options or the Shape panel after
   creation.
+- **Text tools** — the **Text** button in the left rail is a dropdown (like
+  Shapes) holding the full family: **Text** (`T`), **Vertical Text**,
+  **Block Text** (drag the box the text wraps in; a click makes a 100 mm
+  block), **Arc Text** (click where the top of the arc goes; set its
+  **Radius** in the Shape panel — the top stays put), **Path Text**
+  (`Shift+T`) and **Vertical Path Text** (upright characters stacked along a
+  path or shape edge). Path, arc and vertical path text share the PATH TEXT
+  controls, including a **Vertical** switch. The button shows the last text
+  tool used.
 - **Text tool** — click to place live text, type in the Shape panel, pick any
   installed TTF/OTF font, size, character spacing (tracking) and character
   width, and toggle **Bold**, **Italic** and **Underline**; with the Text

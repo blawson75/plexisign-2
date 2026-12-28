@@ -40,16 +40,27 @@ TOOL_DEFS = [
     ("star", "Star", "Draw a star (S)"),
     ("arrow", "Arrow", "Draw a block arrow — drag left or right to set its direction (W)"),
     ("line", "Line", "Draw lines (L)"),
-    ("text", "Text", "Place text (T)"),
-    ("measure", "Measure", "Measure distances and angles (M)"),
+    ("text", "Text", "Place text — click to type, or drag a box for block text (T)"),
+    ("vtext", "Vertical Text", "Place vertical text — characters stacked top to bottom"),
+    ("blocktext", "Block Text", "Block text — drag a box; the text wraps inside its width"),
+    ("arctext", "Arc Text", "Arc text — click to place text around a circle (set the radius "
+     "in the Shape panel)"),
     ("pathtext", "Path Text",
      "Path text — click a shape or path to run text along it or inside it (Shift+T)"),
+    ("vpathtext", "Vertical Path Text",
+     "Vertical path text — click a shape or path to stack upright characters along it"),
+    ("measure", "Measure", "Measure distances and angles (M)"),
 ]
 
 SHAPE_TOOLS = ("rect", "ellipse", "polygon", "star", "arrow")
 SHAPE_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in SHAPE_TOOLS]
 TOOL_LABELS = {key: label for key, label, _tip in TOOL_DEFS}
 SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S", "arrow": "W"}
+TEXT_TOOLS = ("text", "vtext", "blocktext", "arctext", "pathtext", "vpathtext")
+TEXT_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in TEXT_TOOLS]
+TEXT_SHORTCUTS = {"text": "T", "pathtext": "Shift+T"}
+# tools whose Tool options show the path-text side / alignment settings
+PATH_TEXT_TOOLS = ("pathtext", "vpathtext", "arctext")
 
 TOOL_HINTS = {
     "select": "Select: click to pick · Shift+click to add · drag to move · handles resize/rotate · double-click edits nodes or text",
@@ -65,6 +76,10 @@ TOOL_HINTS = {
     "line": "Line: drag to draw · hold Shift to snap to 45°",
     "arrow": "Arrow: drag out the arrow's box — it points the way you drag (left or right); rotate it afterwards for other directions",
     "text": "Text: click the page to place text · click existing text to edit its wording or spacing in the Shape panel",
+    "vtext": "Vertical Text: click the page to place text whose characters are stacked top to bottom",
+    "blocktext": "Block Text: drag a box on the page — the text wraps to its width (a click makes a 100 mm block)",
+    "arctext": "Arc Text: click where the top of the arc should be · set the radius, side and flip in the Shape panel · drag the ◆ handle to slide the text round",
+    "vpathtext": "Vertical Path Text: click a shape or path to stack upright characters along it · drag the text to slide it",
     "pathtext": "Path Text: click a shape or path to run text along it (choose Outside or Inside in Tool options) · drag path text to slide it along the path",
 }
 
@@ -123,6 +138,7 @@ class MainWindow(QMainWindow):
         self.sel_nodes: set = set()
         self.tool = "select"
         self._shape_tool = "rect"
+        self._text_tool = "text"
         self.handle_mode = "default"
         self._last_corner_radius = 5.0
         self.zoom = 1.0
@@ -360,12 +376,19 @@ class MainWindow(QMainWindow):
         self.tool_group.setExclusive(True)
         self.tool_buttons = {}
         self.shape_actions = {}
+        self.text_actions = {}
         shapes_added = False
+        text_added = False
         for key, label, tip in TOOL_DEFS:
             if key in SHAPE_TOOLS:
                 if not shapes_added:
                     self._build_shapes_tool(lay)
                     shapes_added = True
+                continue
+            if key in TEXT_TOOLS:
+                if not text_added:
+                    self._build_text_tool(lay)
+                    text_added = True
                 continue
             b = QToolButton()
             b.setObjectName("Tool")
@@ -415,6 +438,43 @@ class MainWindow(QMainWindow):
         self.tool_group.addButton(btn)
         lay.addWidget(btn)
 
+    def _build_text_tool(self, lay):
+        """Build the Text dropdown tool button (Flexi-style family of text tools)."""
+        btn = QToolButton()
+        btn.setObjectName("ShapesTool")
+        btn.setCheckable(True)
+        btn.setIconSize(QSize(22, 22))
+        btn.setFixedSize(42, 42)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFocusPolicy(Qt.NoFocus)
+        menu = QMenu(btn)
+        menu.setObjectName("ShapesMenu")
+        menu.setToolTipsVisible(True)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for key, label, tip in TEXT_TOOL_DEFS:
+            shortcut = TEXT_SHORTCUTS.get(key)
+            act = QAction(make_icon(key), f"{label}\t{shortcut}" if shortcut else label, menu)
+            act.setCheckable(True)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda checked=False, k=key: self._choose_text_tool(k))
+            group.addAction(act)
+            menu.addAction(act)
+            self.text_actions[key] = act
+        btn.setMenu(menu)
+        btn.clicked.connect(lambda checked=False: self._choose_text_tool(self._text_tool))
+        self.text_menu = menu
+        self.text_tool_btn = btn
+        self.tool_group.addButton(btn)
+        lay.addWidget(btn)
+
+    def _choose_text_tool(self, key):
+        if key not in TEXT_TOOLS:
+            return
+        self._text_tool = key
+        self.set_tool(key)
+
     def _choose_shape_tool(self, key):
         if key not in SHAPE_TOOLS:
             return
@@ -438,6 +498,16 @@ class MainWindow(QMainWindow):
             "use the arrow to choose another shape")
         for key, act in self.shape_actions.items():
             act.setChecked(key == self._shape_tool)
+        if hasattr(self, "text_tool_btn"):
+            is_text = self.tool in TEXT_TOOLS
+            self.text_tool_btn.setChecked(is_text)
+            tlabel = TOOL_LABELS.get(self._text_tool, "Text")
+            self.text_tool_btn.setIcon(checked_icon(self._text_tool))
+            self.text_tool_btn.setToolTip(
+                f"Text tools: {tlabel} — click to use; use the arrow for Vertical, Block, "
+                "Arc and Path text")
+            for key, act in self.text_actions.items():
+                act.setChecked(key == self._text_tool)
 
     # ------------------------------------------------------------------
     # sidebar cards
@@ -918,6 +988,11 @@ class MainWindow(QMainWindow):
         self.pt_offset_spin = self._mm_spin(-1000, 1000, 2, 0.5, value=0.0)
         self.units.register(self.pt_offset_spin, -1000, 1000, 2, 0.5, 0.0)
         self.pt_offset_spin.setToolTip("Distance between the path and the text")
+        self.pt_radius_spin = self._mm_spin(1, 100000, 1, 1.0, value=50.0)
+        self.units.register(self.pt_radius_spin, 1, 100000, 1, 1.0, 50.0)
+        self.pt_radius_spin.setToolTip("Arc text radius — the top of the arc stays in place")
+        self.pt_radius_lbl = QLabel("Radius")
+        self.pt_radius_lbl.setObjectName("Muted")
         rows = (("Side", self.pt_side_combo, "Align", self.pt_align_combo),
                 ("Position", self.pt_pos_spin, "Distance", self.pt_offset_spin))
         for r, (l1, w1, l2, w2) in enumerate(rows):
@@ -927,6 +1002,8 @@ class MainWindow(QMainWindow):
             pg.addWidget(w1, r, 1)
             pg.addWidget(b, r, 2)
             pg.addWidget(w2, r, 3)
+        pg.addWidget(self.pt_radius_lbl, 2, 0)
+        pg.addWidget(self.pt_radius_spin, 2, 1)
         pg.setColumnStretch(1, 1)
         pg.setColumnStretch(3, 1)
         ptb2.addLayout(pg)
@@ -940,7 +1017,11 @@ class MainWindow(QMainWindow):
         self.pt_detach_btn.setObjectName("Tiny")
         self.pt_detach_btn.setToolTip("Take the text off its path and make it straight again")
         self._no_focus(self.pt_detach_btn)
+        self.pt_vertical_chk = QCheckBox("Vertical")
+        self.pt_vertical_chk.setToolTip(
+            "Stack upright characters along the path (Vertical Path Text)")
         prow.addWidget(self.pt_flip_chk)
+        prow.addWidget(self.pt_vertical_chk)
         prow.addStretch(1)
         prow.addWidget(self.pt_detach_btn)
         ptb2.addLayout(prow)
@@ -1408,6 +1489,8 @@ class MainWindow(QMainWindow):
         self.pt_pos_spin.valueChanged.connect(self._on_path_text_prop_changed)
         self.pt_offset_spin.valueChanged.connect(self._on_path_text_prop_changed)
         self.pt_flip_chk.toggled.connect(self._on_path_text_prop_changed)
+        self.pt_vertical_chk.toggled.connect(self._on_path_text_prop_changed)
+        self.pt_radius_spin.valueChanged.connect(self._on_path_text_prop_changed)
         self.pt_detach_btn.clicked.connect(self.detach_path_text)
         self.text_align_combo.currentIndexChanged.connect(self._on_paragraph_changed)
         self.block_width_spin.valueChanged.connect(self._on_paragraph_changed)
@@ -1494,6 +1577,8 @@ class MainWindow(QMainWindow):
     def set_tool(self, tool):
         if tool in SHAPE_TOOLS:
             self._shape_tool = tool
+        if tool in TEXT_TOOLS:
+            self._text_tool = tool
         if tool == self.tool:
             self._sync_tool_buttons()
             return
@@ -1659,12 +1744,12 @@ class MainWindow(QMainWindow):
             n = len(shapes)
             editing_path_text = n == 1 and bool(shapes[0].get("path_text"))
             show_tool_opts = (self.tool in ("rect", "polygon", "star", "eraser")
-                              or (self.tool == "pathtext" and not editing_path_text))
+                              or (self.tool in PATH_TEXT_TOOLS and not editing_path_text))
             self.tool_options_box.setVisible(show_tool_opts)
             self.rect_tool_box.setVisible(self.tool == "rect")
             self.polygon_tool_box.setVisible(self.tool == "polygon")
             self.star_tool_box.setVisible(self.tool == "star")
-            self.pathtext_tool_box.setVisible(self.tool == "pathtext")
+            self.pathtext_tool_box.setVisible(self.tool in PATH_TEXT_TOOLS)
             self.eraser_tool_box.setVisible(self.tool == "eraser")
             self.shape_empty_lbl.setVisible(n == 0 and not show_tool_opts)
             self.shape_box.setVisible(n > 0 and not show_tool_opts)
@@ -1766,6 +1851,12 @@ class MainWindow(QMainWindow):
                 self.pt_pos_spin.setValue(float(pt.get("start", 0.0)) * 100.0)
                 self.units.set_mm(self.pt_offset_spin, float(pt.get("offset", 0.0)))
                 self.pt_flip_chk.setChecked(bool(pt.get("flip", False)))
+                self.pt_vertical_chk.setChecked(bool(pt.get("vertical", False)))
+                arc = pt.get("arc")
+                self.pt_radius_lbl.setVisible(bool(arc))
+                self.pt_radius_spin.setVisible(bool(arc))
+                if arc:
+                    self.units.set_mm(self.pt_radius_spin, float(arc["r"]))
                 src = self.shape_by_id(pt.get("source_id")) if pt.get("source_id") else None
                 self.pt_info.setText(
                     f"On “{src.get('name', 'Shape')}”. Drag the ◆ handle or the text "
@@ -2499,7 +2590,32 @@ class MainWindow(QMainWindow):
             pt["source_sig"] = sig
             self._reoutline_text(sh)
 
-    def make_path_text(self, guide, at=None, side=None, align=None, text="Text"):
+    def make_arc_text(self, top, radius=None, text="Text"):
+        """Create Arc Text centred at ``top`` (the top of its circle) and select it."""
+        font_id = self.current_font_id()
+        if not font_id:
+            self.show_status("No fonts available. Add .ttf or .otf files to the fonts folder.")
+            return None
+        opts = self.path_tool_options()
+        style = self.text_style()
+        r = float(radius) if radius else max(20.0, style["size"] * 3.0)
+        arc = {"cx": float(top[0]), "cy": float(top[1]) + r, "r": r}
+        sh = model.make_text_shape(
+            text, font_id, style["size"], 0.0, 0.0, [],
+            tracking=style["tracking"], width=style["width"], bold=style["bold"],
+            italic=style["italic"], underline=style["underline"])
+        textpath.attach(sh, textpath.arc_path(arc["cx"], arc["cy"], r), source_id=None,
+                        side=opts["side"], align="center", arc=arc)
+        if not self._reoutline_text(sh):
+            return None
+        self.push_undo()
+        self.doc["shapes"].append(sh)
+        self.set_selection([sh["id"]])
+        self.doc_changed()
+        return sh
+
+    def make_path_text(self, guide, at=None, side=None, align=None, text="Text",
+                       vertical=False):
         """Create a new path text object on ``guide`` (a shape) and select it."""
         font_id = self.current_font_id()
         if not font_id:
@@ -2512,7 +2628,8 @@ class MainWindow(QMainWindow):
             tracking=style["tracking"], width=style["width"], bold=style["bold"],
             italic=style["italic"], underline=style["underline"])
         textpath.attach(sh, guide.get("subpaths", []), source_id=guide["id"],
-                        side=side or opts["side"], align=align or opts["align"], at=at)
+                        side=side or opts["side"], align=align or opts["align"], at=at,
+                        vertical=vertical)
         if not self._reoutline_text(sh):
             return None
         self.push_undo()
@@ -2578,15 +2695,25 @@ class MainWindow(QMainWindow):
             "start": self.pt_pos_spin.value() / 100.0,
             "offset": self.units.mm(self.pt_offset_spin),
             "flip": self.pt_flip_chk.isChecked(),
+            "vertical": self.pt_vertical_chk.isChecked(),
         }
+        arc = pt.get("arc")
+        radius = self.units.mm(self.pt_radius_spin) if arc else None
+        radius_changed = bool(arc) and abs(radius - float(arc["r"])) > 1e-6
         if (new["side"] == pt.get("side") and new["align"] == pt.get("align")
                 and abs(new["start"] - float(pt.get("start", 0.0))) < 1e-6
                 and abs(new["offset"] - float(pt.get("offset", 0.0))) < 1e-9
-                and new["flip"] == bool(pt.get("flip", False))):
+                and new["flip"] == bool(pt.get("flip", False))
+                and new["vertical"] == bool(pt.get("vertical", False))
+                and not radius_changed):
             return
         self.push_undo()
-        old = dict(pt)
+        old = copy.deepcopy(pt)
         pt.update(new)
+        if radius_changed:
+            top_y = float(arc["cy"]) - float(arc["r"])  # keep the top of the arc in place
+            pt["arc"] = {"cx": float(arc["cx"]), "cy": top_y + radius, "r": radius}
+            pt["path"] = textpath.arc_path(pt["arc"]["cx"], pt["arc"]["cy"], radius)
         if self._reoutline_text(sh):
             self.doc_changed()
         else:

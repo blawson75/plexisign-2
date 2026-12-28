@@ -268,6 +268,42 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setFont(f)
         p.setPen(QColor(color))
         p.drawText(QRectF(0, 0, 24, 24), Qt.AlignCenter, "T")
+    elif name in ("vtext", "blocktext", "arctext", "vpathtext"):
+        f = QFont("DejaVu Sans", 1)
+        f.setBold(True)
+        if name == "vtext":
+            f.setPixelSize(8)
+            p.setFont(f)
+            p.setPen(QColor(color))
+            for k, ch in enumerate("TXT"):
+                p.drawText(QRectF(7, 1 + k * 7.4, 10, 8), Qt.AlignCenter, ch)
+        elif name == "blocktext":
+            p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawRect(QRectF(3, 3, 18, 18))
+            p.setPen(_pen(color, 1.8))
+            for y, x1 in ((8, 18), (12, 18), (16, 13)):
+                line(6, y, x1, y)
+        elif name == "arctext":
+            p.drawEllipse(QRectF(5, 9, 14, 14))
+            f.setPixelSize(7)
+            p.setFont(f)
+            p.setPen(QColor(color))
+            for x, y, ang, ch in ((6.4, 8.2, -45, "A"), (12, 5.6, 0, "B"), (17.6, 8.2, 45, "C")):
+                p.save()
+                p.translate(x, y)
+                p.rotate(ang)
+                p.drawText(QRectF(-4, -5, 8, 8), Qt.AlignCenter, ch)
+                p.restore()
+        else:  # vertical path text: upright letters stacked along a curve
+            curve = QPainterPath()
+            curve.moveTo(6, 2.5)
+            curve.quadTo(4, 12, 6, 21.5)
+            p.drawPath(curve)
+            f.setPixelSize(7)
+            p.setFont(f)
+            p.setPen(QColor(color))
+            for k, ch in enumerate("ABC"):
+                p.drawText(QRectF(8, 2 + k * 7, 10, 7), Qt.AlignCenter, ch)
     elif name in ("pathtext", "text-path"):
         # Letters standing on a curved path.
         curve = QPainterPath()

@@ -1622,6 +1622,25 @@ class PathTextTests(unittest.TestCase):
         self.assertAlmostEqual(c["x"], 100, places=3)
         self.assertAlmostEqual(c["y"], 50, places=3)
 
+    def test_vertical_path_text_and_arc_text(self):
+        line = model.line_subpaths(40, 20, 40, 180)
+        sh = self._text("EXIT", guide=line, vertical=True, start=0.0, align="left")
+        bb = subpaths_bbox(sh["subpaths"])
+        self.assertGreater(bb[3] - bb[1], 3 * (bb[2] - bb[0]))   # stacked down the line
+        self.assertLess(abs((bb[0] + bb[2]) / 2 - 40), 2)          # centred on it
+        self.assertGreaterEqual(bb[1], 20 - 0.5)
+        flat = self._text("EXIT", guide=line, start=0.0, align="left")
+        fb = subpaths_bbox(flat["subpaths"])
+        self.assertGreater(fb[3] - fb[1], bb[3] - bb[1] - 25)      # sanity: both run along
+        arc = {"cx": 100, "cy": 100, "r": 40}
+        a = self._text("ARC", guide=self.tp.arc_path(**arc), arc=arc)
+        self.assertEqual(a["path_text"]["arc"], arc)
+        radii = [math.hypot(n["x"] - 100, n["y"] - 100) for sp in a["subpaths"] for n in sp["nodes"]]
+        self.assertGreaterEqual(min(radii), 40 - 0.6)              # standing outside the circle
+        self.assertLess(subpaths_bbox(a["subpaths"])[1], 60)        # at its top
+        model.translate_shape(a, 5, 7)
+        self.assertEqual(a["path_text"]["arc"], {"cx": 105, "cy": 107, "r": 40})
+
     def test_multiline_underline_and_translate(self):
         one = self._text("AB")
         two = self._text("AB\nCD")

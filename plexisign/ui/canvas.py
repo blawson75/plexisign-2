@@ -943,10 +943,12 @@ class CanvasWidget(QWidget):
             self.measurement = None
             self.drag = {"kind": "measure", "start": (sx, sy), "cur": (sx, sy)}
             self.update()
-        elif tool == "text":
-            self._press_text(w)
-        elif tool == "pathtext":
-            self._press_pathtext(w)
+        elif tool in ("text", "vtext", "blocktext"):
+            self._press_text(w, tool)
+        elif tool == "arctext":
+            self._press_arctext(w)
+        elif tool in ("pathtext", "vpathtext"):
+            self._press_pathtext(w, vertical=tool == "vpathtext")
         elif tool == "knife":
             sx, sy = self.snap_point(w.x(), w.y())
             self.drag = {"kind": "knife", "start": (sx, sy), "cur": (sx, sy)}
@@ -955,10 +957,10 @@ class CanvasWidget(QWidget):
             self.drag = {"kind": "erase", "points": [(w.x(), w.y())]}
             self.update()
 
-    def _press_text(self, w):
+    def _press_text(self, w, mode="text"):
         """Edit an existing text object, otherwise place a new one."""
         mw = self.mw
-        kern = self._kern_handle_at(w)
+        kern = self._kern_handle_at(w) if mode == "text" else None
         if kern is not None:
             sh, prev_index = kern
             self.drag = {"kind": "kern", "sid": sh["id"], "prev": prev_index,
@@ -975,10 +977,10 @@ class CanvasWidget(QWidget):
             return
         # click places text; dragging a box creates block text of that width
         sx, sy = self.snap_point(w.x(), w.y())
-        self.drag = {"kind": "text-box", "start": (sx, sy), "cur": (sx, sy)}
+        self.drag = {"kind": "text-box", "start": (sx, sy), "cur": (sx, sy), "mode": mode}
         self.update()
 
-    def _place_text(self, w, block_width=0.0):
+    def _place_text(self, w, block_width=0.0, vertical=False):
         mw = self.mw
         font_id = mw.current_font_id()
         if not font_id:
@@ -1005,6 +1007,9 @@ class CanvasWidget(QWidget):
             underline=style["underline"])
         if block_width > 0:
             sh["block_width"] = float(block_width)
+        if vertical:
+            sh["vertical"] = True
+        if block_width > 0 or vertical:
             mw._reoutline_text(sh)
         mw.push_undo()
         mw.doc["shapes"].append(sh)
@@ -1017,7 +1022,24 @@ class CanvasWidget(QWidget):
     # ------------------------------------------------------------------
     # path text
     # ------------------------------------------------------------------
-    def _press_pathtext(self, w):
+    def _press_arctext(self, w):
+        """Arc Text tool: slide existing path text, or place text round a new arc."""
+        mw = self.mw
+        hit = self.hit_shape(w)
+        sh = mw.shape_by_id(hit) if hit is not None else None
+        if sh is not None and sh.get("path_text"):
+            mw.set_selection([sh["id"]])
+            self._start_path_text_slide(sh, w)
+            return
+        sx, sy = self.snap_point(w.x(), w.y())
+        if mw.make_arc_text((sx, sy)) is None:
+            return
+        mw.set_tool("select")
+        mw.focus_text_edit(select_all=True)
+        mw.show_status("Arc text placed — type to replace it. Set the Radius, Side and Flip in "
+                       "the Shape panel; drag the ◆ handle to slide the text round the arc.")
+
+    def _press_pathtext(self, w, vertical=False):
         """Path Text tool: slide existing path text, or put new text on a shape."""
         mw = self.mw
         hit = self.hit_shape(w)
@@ -1036,7 +1058,7 @@ class CanvasWidget(QWidget):
         if textpath.PathMeasure.from_subpaths(sh.get("subpaths", [])) is None:
             mw.show_status("That shape has no outline to put text on.")
             return
-        new = mw.make_path_text(sh, at=(w.x(), w.y()))
+        new = mw.make_path_text(sh, at=(w.x(), w.y()), vertical=vertical)
         if new is None:
             return
         mw.set_tool("select")
@@ -1059,7 +1081,7 @@ class CanvasWidget(QWidget):
 
     def _overlay_path_text(self):
         """The single selected path text shape, if handles should show for it."""
-        if self.mw.tool not in ("select", "pathtext"):
+        if self.mw.tool not in ("select", "pathtext", "vpathtext", "arctext"):
             return None
         shapes = self.mw.selected_shapes()
         if len(shapes) != 1 or not shapes[0].get("path_text"):
@@ -1776,8 +1798,15 @@ class CanvasWidget(QWidget):
         if kind == "text-box":
             self.drag = None
             (x0, y0), (x1, y1) = d["start"], d["cur"]
-            if abs(x1 - x0) * self.z >= 8:
-                self._place_text(QPointF(min(x0, x1), min(y0, y1)), block_width=abs(x1 - x0))
+            mode = d.get("mode", "text")
+            dragged = abs(x1 - x0) * self.z >= 8
+            if mode == "vtext":
+                self._place_text(QPointF(x0, y0), vertical=True)
+            elif mode == "blocktext" or dragged:
+                width = abs(x1 - x0) if dragged else 100.0
+                left = min(x0, x1) if dragged else x0
+                top = min(y0, y1) if dragged else y0
+                self._place_text(QPointF(left, top), block_width=width)
             else:
                 self._place_text(QPointF(x0, y0))
             self.update()
@@ -2240,10 +2269,10 @@ class CanvasWidget(QWidget):
             self._set_cursor(Qt.OpenHandCursor)
             return
         if tool in ("rect", "ellipse", "line", "polygon", "star", "arrow", "text", "knife",
-                    "eraser", "measure"):
+                    "eraser", "measure", "vtext", "blocktext", "arctext"):
             self._set_cursor(Qt.CrossCursor)
             return
-        if tool == "pathtext":
+        if tool in ("pathtext", "vpathtext"):
             hit = self.hit_shape(w)
             sh = self.mw.shape_by_id(hit) if hit is not None else None
             if sh is not None and sh.get("path_text"):

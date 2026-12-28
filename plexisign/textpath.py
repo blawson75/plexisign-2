@@ -11,6 +11,8 @@ A text shape becomes path text when it carries a ``path_text`` dict::
         "align": "left" | "center" | "right",
         "start": float,           # anchor position, fraction of path length
         "offset": float,          # gap between the path and the text (mm)
+        "vertical": bool,         # upright characters stacked along the path
+        "arc": {"cx", "cy", "r"} | None,  # Arc Text: the path is this circle
     }
 
 Like FlexiSign's Path Text tool the guide geometry is stored with the text,
@@ -52,9 +54,16 @@ def default_options(**overrides):
         "align": "center",
         "start": 0.0,
         "offset": 0.0,
+        "vertical": False,
+        "arc": None,
     }
     opts.update(overrides)
     return opts
+
+
+def arc_path(cx, cy, r):
+    """The guide circle for Arc Text."""
+    return model.ellipse_subpaths(float(cx), float(cy), max(0.5, float(r)), max(0.5, float(r)))
 
 
 def path_signature(subpaths):
@@ -238,6 +247,8 @@ def layout_on_path(layout, opts, line_spacing=1.2):
     step = size * float(line_spacing)
     underline = layout.get("underline")
     out = []
+    if opts.get("vertical"):
+        return _layout_vertical_on_path(layout, pm, anchor, cap, gap, align, step)
     for k, line in enumerate(lines):
         # v is measured downwards from the path (y-down glyph space).
         if inside:
@@ -397,6 +408,35 @@ def straight_text_subpaths(sh):
     return out
 
 
+def _layout_vertical_on_path(layout, pm, anchor, cap, gap, align, col_step):
+    """Upright characters stacked along the path (Vertical Path Text).
+
+    Each character's top points back along the path and its baseline runs
+    across it, so on a path drawn top to bottom the text reads downwards
+    with upright letters.  Extra lines become neighbouring columns.
+    """
+    out = []
+    char_step = cap * 1.35
+    for k, line in enumerate(layout["lines"]):
+        glyphs = line["glyphs"]
+        length = char_step * len(glyphs)
+        start = anchor - align * length
+        across = gap + k * col_step  # columns to the right of the path
+        for i, g in enumerate(glyphs):
+            px, py, tx, ty = pm.point_at(start + (i + 0.5) * char_step)
+            rx, ry = ty, -tx          # glyph "right" across the path
+            cu = g["x"] + g["advance"] / 2.0
+
+            def place(x, y, px=px, py=py, tx=tx, ty=ty, rx=rx, ry=ry, cu=cu):
+                u = x - cu + across
+                v = y + cap / 2.0      # centre the cap height on the path
+                return (px + u * rx + v * tx, py + u * ry + v * ty)
+
+            if g["subpaths"]:
+                out.extend(model.map_subpaths(g["subpaths"], place))
+    return out
+
+
 def text_shape_subpaths(sh):
     """World subpaths for a live text shape (straight or on a path)."""
     style = dict(
@@ -415,7 +455,8 @@ def text_shape_subpaths(sh):
 
 
 def attach(sh, guide_subpaths, source_id=None, side="outside", align="center",
-           start=None, at=None, flip=False, offset=0.0, source_sig=None):
+           start=None, at=None, flip=False, offset=0.0, source_sig=None, vertical=False,
+           arc=None):
     """Turn text shape ``sh`` into path text on ``guide_subpaths`` (in place)."""
     guide = copy.deepcopy(guide_subpaths)
     if start is None:
@@ -425,7 +466,8 @@ def attach(sh, guide_subpaths, source_id=None, side="outside", align="center",
         source_sig=source_sig if source_sig is not None else path_signature(guide),
         side=side if side in SIDES else "outside",
         align=align if align in ALIGNS else "center",
-        start=float(start), flip=bool(flip), offset=float(offset))
+        start=float(start), flip=bool(flip), offset=float(offset),
+        vertical=bool(vertical), arc=dict(arc) if arc else None)
     sync_anchor(sh)
     return sh
 
