@@ -23,7 +23,7 @@ PERSISTENT_SETTINGS_KEYS = (
     "job_scale", "job_x", "job_y", "copies", "copy_spacing_x", "copy_spacing_y",
     "weed_border", "weed_margin", "weed_lines_h", "weed_lines_v", "cut_passes",
     "tile_enabled", "tile_w", "tile_h", "tile_overlap", "tile_border", "tile_gap",
-    "tile_mode", "tile_index",
+    "tile_mode", "tile_index", "blade_offset",
     "baud", "data_bits", "parity", "stop_bits", "flow", "port",
 )
 

@@ -164,6 +164,8 @@ DEFAULT_SETTINGS = {
     # usable media width; 0 length means no limit along the roll.
     "tile_enabled": False, "tile_w": 0.0, "tile_h": 0.0, "tile_overlap": 10.0,
     "tile_border": True, "tile_gap": 20.0, "tile_mode": "stack", "tile_index": 1,
+    # Drag-knife offset compensation (0 = off; most cutters do this themselves).
+    "blade_offset": 0.0,
 }
 
 TILE_EDGE_PAD = 5.0  # border clearance around the outside of a tiled job (mm)
@@ -1008,6 +1010,60 @@ def extend_overcut(points, closed, overcut):
     return out
 
 
+def blade_offset_path(points, closed, offset, min_angle=6.0, arc_step=10.0):
+    """Holder path that makes a trailing drag knife cut ``points``.
+
+    The blade tip trails the holder's axis by ``offset``.  Each segment is
+    shifted forward by the offset along its own direction, and at corners
+    sharper than ``min_angle`` degrees the holder swings around the corner
+    point on an arc so the blade turns on the spot.  Closed contours finish
+    with the blade turned back to the first segment's direction.
+    """
+    d = float(offset)
+    pts = [list(p) for p in points]
+    if closed and pts:
+        pts = pts + [list(pts[0])]
+    pts = [p for i, p in enumerate(pts) if i == 0 or math.dist(p, pts[i - 1]) > 1e-9]
+    if d <= 0 or len(pts) < 2:
+        return pts
+    dirs = []
+    for a, b in zip(pts, pts[1:]):
+        L = math.dist(a, b)
+        dirs.append(((b[0] - a[0]) / L, (b[1] - a[1]) / L))
+
+    def arc(center, u0, u1):
+        a0 = math.atan2(u0[1], u0[0])
+        a1 = math.atan2(u1[1], u1[0])
+        delta = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
+        if abs(math.degrees(delta)) < min_angle:
+            return []
+        n = max(1, int(math.ceil(abs(math.degrees(delta)) / arc_step)))
+        return [[center[0] + d * math.cos(a0 + delta * k / n),
+                 center[1] + d * math.sin(a0 + delta * k / n)] for k in range(1, n + 1)]
+
+    out = [[pts[0][0] + d * dirs[0][0], pts[0][1] + d * dirs[0][1]]]
+    for i, u in enumerate(dirs):
+        end = pts[i + 1]
+        out.append([end[0] + d * u[0], end[1] + d * u[1]])
+        if i + 1 < len(dirs):
+            out.extend(arc(end, u, dirs[i + 1]))
+    if closed:
+        out.extend(arc(pts[-1], dirs[-1], dirs[0]))
+    return out
+
+
+def _cut_points(contour, settings):
+    """Final pen-down points for a contour: overcut, then blade compensation."""
+    overcut = float(settings.get("overcut", 0.0))
+    pts = extend_overcut(contour["points"], contour["closed"], overcut)
+    offset = _finite_float(settings.get("blade_offset"), 0.0) or 0.0
+    if offset > 0:
+        # overcut already ran past the start, so only close the loop ourselves
+        # when there was no overcut
+        pts = blade_offset_path(pts, contour["closed"] and overcut <= 0, offset)
+    return pts
+
+
 # ---------------------------------------------------------------------------
 # Output generators
 # ---------------------------------------------------------------------------
@@ -1042,7 +1098,6 @@ def generate_hpgl(toolpath, page, settings=None, profile="hpgl"):
         toolpath = apply_job_transform(toolpath, page, settings)
         page = toolpath.get("page", page)
     page_h = float(page.get("h", 600.0))
-    overcut = float(settings.get("overcut", 0.0))
     lines = []
     lines.extend(prof["init"])
     lines.extend(_format_cmd(t, settings, prof) for t in prof["header"])
@@ -1055,7 +1110,7 @@ def generate_hpgl(toolpath, page, settings=None, profile="hpgl"):
             if pen != cur_pen:
                 lines.append(f"SP{pen};")
                 cur_pen = pen
-        pts = extend_overcut(contour["points"], contour["closed"], overcut)
+        pts = _cut_points(contour, settings)
         if len(pts) < 2:
             continue
         first = _hpgl_coord(pts[0][0], pts[0][1], page_h, settings, prof)
@@ -1072,7 +1127,6 @@ def generate_gcode(toolpath, page, settings=None, profile="gcode"):
         toolpath = apply_job_transform(toolpath, page, settings)
         page = toolpath.get("page", page)
     page_h = float(page.get("h", 600.0))
-    overcut = float(settings.get("overcut", 0.0))
     ox = float(settings.get("origin_x", 0.0))
     oy = float(settings.get("origin_y", 0.0))
     feed = _num(settings.get("speed", 1200), 3)
@@ -1097,7 +1151,7 @@ def generate_gcode(toolpath, page, settings=None, profile="gcode"):
             else:
                 lines.append(f"; pass 1/{passes} colour {colour}")
             cur_pass = pass_no
-        pts = extend_overcut(contour["points"], contour["closed"], overcut)
+        pts = _cut_points(contour, settings)
         if len(pts) < 2:
             continue
         lines.append("G0 " + xy(*pts[0]))

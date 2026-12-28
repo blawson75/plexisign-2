@@ -20,7 +20,6 @@ Status: ☐ not started · ◐ in progress · ☑ done (moved to the README)
 | ☐ | QR code | Needs an encoder (new dependency or a built-in implementation). |
 | ☐ | Vinyl colour palettes | Named palettes of common vinyl colours (generic names only). |
 | ☐ | Braille (Grade 2) | ADA sign Braille dots from text. |
-| ☐ | Blade (drag-knife) offset compensation | For cutters without firmware compensation. |
 
 ## Printer and print-and-cut (future development)
 

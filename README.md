@@ -170,6 +170,10 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   lines* cut through every gap that runs right across the job between rows
   or columns without touching the artwork. Weeding cuts run after the
   artwork in each pass and are included in copies and the cutter preview.
+- **Blade offset compensation** — for drag-knife cutters that don't
+  compensate in firmware, set *Blade* (e.g. 0.25 mm for a 45° blade): output
+  paths are shifted forward along each cut with a swivel arc at every sharp
+  corner so corners come out crisp. Off by default.
 - **Multi-pass cutting** — *Passes* cuts every contour up to 10 times in a
   row for thick or hard media (open paths go back and forth, so there is no
   extra travel).

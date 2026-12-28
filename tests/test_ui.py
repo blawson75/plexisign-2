@@ -1228,8 +1228,11 @@ class UITestCase(unittest.TestCase):
         self.win.weed_margin_spin.setValue(3.0)
         self.win.weed_h_chk.setChecked(True)
         self.win.passes_spin.setValue(2)
+        self.assertEqual(self.win.blade_spin.text(), "Off")
+        self.win.blade_spin.setValue(0.25)
         app.processEvents()
         s = self.win.doc["settings"]
+        self.assertAlmostEqual(s["blade_offset"], 0.25)
         self.assertTrue(s["weed_border"])
         self.assertAlmostEqual(s["weed_margin"], 3.0)
         self.assertTrue(s["weed_lines_h"])

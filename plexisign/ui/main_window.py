@@ -1137,10 +1137,16 @@ class MainWindow(QMainWindow):
         self.units.register(self.overcut_spin, 0, 50, 2, 0.1, 0.0)
         self.units.register(self.ox_spin, -10000, 10000, 2, 1.0, 0.0)
         self.units.register(self.oy_spin, -10000, 10000, 2, 1.0, 0.0)
+        self.blade_spin = self._mm_spin(0, 5, 3, 0.05, value=0.0)
+        self.units.register(self.blade_spin, 0, 5, 3, 0.05, 0.0)
+        self.blade_spin.setSpecialValueText("Off")
+        self.blade_spin.setToolTip(
+            "Drag-knife blade offset compensation (typically 0.25 mm for a 45° blade, "
+            "0.5 mm for 60°). Leave Off when the cutter compensates itself.")
         items = [
             ("Speed", self.speed_spin, "Force", self.force_spin),
             ("Overcut", self.overcut_spin, "Origin X", self.ox_spin),
-            ("Origin Y", self.oy_spin, None, None),
+            ("Origin Y", self.oy_spin, "Blade", self.blade_spin),
         ]
         for r, (l1, w1, l2, w2) in enumerate(items):
             a = QLabel(l1); a.setObjectName("Muted")
@@ -1392,6 +1398,8 @@ class MainWindow(QMainWindow):
             lambda v: self._on_setting_edited("origin_x", self.units.mm(self.ox_spin)))
         self.oy_spin.valueChanged.connect(
             lambda v: self._on_setting_edited("origin_y", self.units.mm(self.oy_spin)))
+        self.blade_spin.valueChanged.connect(
+            lambda v: self._on_setting_edited("blade_offset", self.units.mm(self.blade_spin)))
         self.sort_chk.toggled.connect(lambda c: self._on_setting_edited("sort", bool(c)))
         self.unify_chk.toggled.connect(lambda c: self._on_setting_edited("unify", bool(c)))
         self.color_chk.toggled.connect(lambda c: self._on_setting_edited("by_color", bool(c)))
@@ -1802,6 +1810,7 @@ class MainWindow(QMainWindow):
             self.units.set_mm(self.overcut_spin, float(s.get("overcut", 0.0)))
             self.units.set_mm(self.ox_spin, float(s.get("origin_x", 0.0)))
             self.units.set_mm(self.oy_spin, float(s.get("origin_y", 0.0)))
+            self.units.set_mm(self.blade_spin, float(s.get("blade_offset", 0.0) or 0.0))
             self.sort_chk.setChecked(bool(s.get("sort", True)))
             self.unify_chk.setChecked(bool(s.get("unify", True)))
             self.color_chk.setChecked(bool(s.get("by_color", False)))

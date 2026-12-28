@@ -55,6 +55,7 @@ DEFAULT_SETTINGS = {
     "tile_gap": 20.0,
     "tile_mode": "stack",
     "tile_index": 1,
+    "blade_offset": 0.0,
     "baud": 9600,
     "data_bits": 8,
     "parity": "none",

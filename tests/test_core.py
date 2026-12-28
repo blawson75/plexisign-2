@@ -1088,9 +1088,35 @@ class SignToolsTests(unittest.TestCase):
         self.assertEqual(cutters.build_toolpath(shapes, page, {"cut_passes": "x"})
                          ["stats"]["contours"], 2)
 
+    def test_blade_offset_compensation(self):
+        path = cutters.blade_offset_path([[0, 0], [10, 0], [10, 10]], False, 0.25)
+        self.assertEqual(path[0], [0.25, 0.0])
+        self.assertEqual(path[1], [10.25, 0.0])
+        self.assertEqual(path[-1], [10.0, 10.25])
+        corner = path[2:-1]
+        self.assertTrue(all(abs(math.dist(p, (10, 0)) - 0.25) < 1e-9 for p in corner))
+        self.assertEqual(corner[-1], [10.0, 0.25])
+        # gentle bends get no swivel arc
+        smooth = cutters.blade_offset_path([[0, 0], [10, 0], [20, 0.5]], False, 0.25)
+        self.assertEqual(len(smooth), 3)
+        # closed contours end turned back to the first direction
+        sq = cutters.blade_offset_path([[0, 0], [10, 0], [10, 10], [0, 10]], True, 0.25)
+        self.assertEqual(sq[-1], [0.25, 0.0])
+        self.assertEqual(cutters.blade_offset_path([[0, 0], [5, 0]], False, 0),
+                         [[0, 0], [5, 0]])
+        shapes = [rect_shape(10, 10, 20, 10)]
+        page = {"w": 100, "h": 100}
+        tp = cutters.build_toolpath(shapes, page)
+        plain = cutters.generate_output(tp, page, {})
+        comp = cutters.generate_output(tp, page, {"blade_offset": 0.25})
+        self.assertGreater(comp.count(","), plain.count(",") + 10)
+        gcode = cutters.generate_output(tp, page, {"profile": "gcode", "blade_offset": 0.5})
+        self.assertGreater(gcode.count("G1 X"), 8)
+
     def test_new_cut_settings_persist_in_preferences(self):
         from plexisign import preferences
-        for key in ("weed_border", "weed_margin", "weed_lines_h", "weed_lines_v", "cut_passes"):
+        for key in ("weed_border", "weed_margin", "weed_lines_h", "weed_lines_v", "cut_passes",
+                    "blade_offset", "tile_enabled", "tile_overlap"):
             self.assertIn(key, preferences.PERSISTENT_SETTINGS_KEYS)
             self.assertIn(key, model.DEFAULT_SETTINGS)
             self.assertIn(key, cutters.DEFAULT_SETTINGS)
