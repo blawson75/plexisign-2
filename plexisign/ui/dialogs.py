@@ -7,7 +7,7 @@ import os
 from PySide6.QtCore import QRectF, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QHBoxLayout, QLabel, QSizePolicy, QSpinBox,
+                               QFormLayout, QHBoxLayout, QLabel, QSizePolicy, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from .. import serial_send, trace, updater
@@ -182,6 +182,47 @@ class NestDialog(QDialog):
     def values(self):
         return (self._units.mm(self.width), self._units.mm(self.spacing),
                 self.rotate.isChecked())
+
+
+class DistortDialog(QDialog):
+    """Envelope distortion presets with a live preview on the canvas."""
+
+    changed = Signal(str, float)
+
+    STYLES = (("Arch", "arch"), ("Bulge", "bulge"), ("Pinch", "pinch"), ("Wave", "wave"),
+              ("Flag", "flag"), ("Perspective", "perspective"))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay, form, self._units = _dialog_frame(
+            self, "Distort",
+            "Bends the selection with an envelope. The canvas previews the result as "
+            "you change it; negative amounts bend the other way. Text is converted "
+            "to curves when you apply.")
+        self.style = QComboBox()
+        for label, value in self.STYLES:
+            self.style.addItem(label, value)
+        self.amount = QSpinBox()
+        self.amount.setRange(-100, 100)
+        self.amount.setValue(30)
+        self.amount.setSuffix(" %")
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(-100, 100)
+        self.slider.setValue(30)
+        self.slider.valueChanged.connect(self.amount.setValue)
+        self.amount.valueChanged.connect(self.slider.setValue)
+        form.addRow("Style", self.style)
+        form.addRow("Amount", self.amount)
+        form.addRow("", self.slider)
+        self.style.currentIndexChanged.connect(self._emit)
+        self.amount.valueChanged.connect(self._emit)
+        _dialog_buttons(self, lay)
+
+    def _emit(self, *_):
+        self.changed.emit(*self.values())
+
+    def values(self):
+        return self.style.currentData(), self.amount.value() / 100.0
 
 
 class SimplifyDialog(QDialog):

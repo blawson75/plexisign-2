@@ -989,6 +989,8 @@ class MainWindow(QMainWindow):
              "cut as its own colour", self.add_shadow),
             ("step-repeat", "Step and Repeat: make a grid of copies, optionally numbering "
              "text automatically (serialize)", self.step_and_repeat),
+            ("distort", "Distort: bend the selection with Arch, Bulge, Pinch, Wave, Flag or "
+             "Perspective, previewed live", self.distort_selection),
             ("nest", "Nest: pack the selection (or all artwork) tightly across the roll "
              "width to save vinyl", self.nest_selection),
         ]
@@ -3250,6 +3252,55 @@ class MainWindow(QMainWindow):
         self.show_status(f"Erased from {len(changed)} shape(s)"
                          + (f"; {len(removed)} erased completely." if removed else "."))
         return len(changed)
+
+    # ------------------------------------------------------------------
+    # distort / envelope
+    # ------------------------------------------------------------------
+    def distort_selection(self, style=None, amount=None):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select the artwork or text to distort.")
+            return
+        pairs = [(sh, copy.deepcopy(sh)) for sh in shapes]
+        bb = self._selection_bbox()
+
+        def restore():
+            for sh, original in pairs:
+                sh.clear()
+                sh.update(copy.deepcopy(original))
+
+        def apply(st, am):
+            restore()
+            if abs(am) < 1e-9:
+                return
+            for sh, _ in pairs:
+                self._make_path_in_place(sh)
+                sh.pop("shape_kind", None)
+                sh.pop("corner_radius", None)
+                sh["subpaths"] = geometry.distort_subpaths(sh["subpaths"], st, am, bbox=bb)
+
+        if style is None:
+            from .dialogs import DistortDialog
+            dlg = DistortDialog(self)
+
+            def preview(st, am):
+                apply(st, am)
+                self.canvas.update()
+            dlg.changed.connect(preview)
+            preview(*dlg.values())
+            accepted = dlg.exec() == QDialog.Accepted
+            style, amount = dlg.values()
+            restore()  # back to the original before recording undo
+            if not accepted:
+                self.canvas.update()
+                return
+        if abs(float(amount)) < 1e-9:
+            return
+        self.push_undo()
+        apply(style, float(amount))
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Distorted {len(shapes)} shape(s): {style} {amount * 100:+.0f}%.")
 
     # ------------------------------------------------------------------
     # nesting

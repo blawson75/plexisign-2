@@ -277,6 +277,89 @@ def erase_subpaths(subpaths, stroke_points, width, tol=FLATTEN_TOL):
     return out if touched else None
 
 
+DISTORT_STYLES = ("arch", "bulge", "pinch", "wave", "flag", "perspective")
+
+
+def _distort_fn(style, amount, bbox):
+    x0, y0, x1, y1 = bbox
+    w = max(x1 - x0, 1e-9)
+    h = max(y1 - y0, 1e-9)
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    a = float(amount)
+
+    def fn(x, y):
+        u = (x - x0) / w          # 0 left .. 1 right
+        v = (y - y0) / h          # 0 top .. 1 bottom
+        if style == "arch":       # the whole shape bends up (down if negative)
+            return x, y - a * h * math.sin(math.pi * u)
+        if style == "bulge":      # middle swells vertically
+            return x, cy + (y - cy) * (1.0 + a * math.sin(math.pi * u))
+        if style == "pinch":      # middle squeezes vertically
+            return x, cy + (y - cy) * max(0.02, 1.0 - a * math.sin(math.pi * u))
+        if style == "wave":       # one full wave across
+            return x, y - a * h * 0.5 * math.sin(2.0 * math.pi * u)
+        if style == "flag":       # wave that grows towards the right
+            return x, y - a * h * 0.5 * math.sin(2.0 * math.pi * u) * u
+        if style == "perspective":  # top narrower than bottom (wider if negative)
+            return cx + (x - cx) * max(0.02, 1.0 - a * (1.0 - v)), y
+        return x, y
+    return fn
+
+
+def distort_subpaths(subpaths, style, amount, bbox=None, pieces_per_width=48):
+    """Warp shapes with an envelope preset; ``amount`` is about -1..1.
+
+    Segments are first split into short cubic pieces so curves keep their
+    shape under the non-linear mapping; anchors and handles are then mapped.
+    ``bbox`` sets the envelope (default: the subpaths' own bounding box) so
+    several shapes can be distorted together.
+    """
+    from .model import iter_segments, map_subpaths, node, subpaths_bbox
+    if bbox is None:
+        bbox = subpaths_bbox(subpaths)
+    if bbox is None or style not in DISTORT_STYLES or abs(amount) < 1e-12:
+        return [dict(s, nodes=[dict(n) for n in s["nodes"]]) for s in subpaths]
+    max_len = max(bbox[2] - bbox[0], bbox[3] - bbox[1], 1e-6) / float(pieces_per_width)
+    fine = []
+    for sub in subpaths:
+        nodes = sub.get("nodes") or []
+        if len(nodes) < 2:
+            continue
+        out = [node(nodes[0]["x"], nodes[0]["y"])]
+        for p0, p1, p2, p3, is_line in iter_segments(sub):
+            if is_line:
+                p1 = (p0[0] + (p3[0] - p0[0]) / 3.0, p0[1] + (p3[1] - p0[1]) / 3.0)
+                p2 = (p0[0] + 2 * (p3[0] - p0[0]) / 3.0, p0[1] + 2 * (p3[1] - p0[1]) / 3.0)
+            approx = (math.dist(p0, p1) + math.dist(p1, p2) + math.dist(p2, p3))
+            n = max(1, min(64, int(math.ceil(approx / max_len))))
+            seg = (p0, p1, p2, p3)
+            for k in range(n, 0, -1):
+                if k > 1:
+                    left, seg = _split_bezier(seg, 1.0 / k)
+                else:
+                    left = seg
+                q0, q1, q2, q3 = left
+                out[-1]["ox"], out[-1]["oy"] = q1
+                out.append(node(q3[0], q3[1], ix=q2[0], iy=q2[1]))
+        if sub.get("closed") and len(out) > 1 and math.dist(
+                (out[0]["x"], out[0]["y"]), (out[-1]["x"], out[-1]["y"])) < 1e-9:
+            out[0]["ix"], out[0]["iy"] = out[-1]["ix"], out[-1]["iy"]
+            out.pop()
+        fine.append({"nodes": out, "closed": bool(sub.get("closed"))})
+    return map_subpaths(fine, _distort_fn(style, amount, bbox))
+
+
+def _split_bezier(seg, t):
+    p0, p1, p2, p3 = seg
+
+    def lerp(a, b):
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+    a, b, c = lerp(p0, p1), lerp(p1, p2), lerp(p2, p3)
+    d, e = lerp(a, b), lerp(b, c)
+    f = lerp(d, e)
+    return (p0, a, d, f), (f, e, c, p3)
+
+
 def simplify_subpaths(subpaths, tolerance, tol=FLATTEN_TOL):
     """Reduce node count while keeping the outline within ``tolerance`` mm."""
     geom = evenodd_geometry(subpaths, tol)

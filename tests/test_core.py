@@ -988,6 +988,25 @@ class SignToolsTests(unittest.TestCase):
         self.assertEqual(rest[0], sq[0])  # untouched rectangle kept exactly
         self.assertEqual(len(rest), 3)
 
+    def test_distort_presets(self):
+        bar = rect_subpaths(0, 0, 100, 20)
+        expect = {"arch": (0, -10, 100, 20), "bulge": (0, -5, 100, 25), "pinch": (0, 0, 100, 20),
+                  "wave": (0, -5, 100, 25), "perspective": (0, 0, 100, 20)}
+        for style, want in expect.items():
+            out = geometry.distort_subpaths(bar, style, 0.5)
+            got = subpaths_bbox(out)
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, delta=0.3, msg=style)
+        # perspective narrows the top edge
+        top = [n for n in geometry.distort_subpaths(bar, "perspective", 0.5)[0]["nodes"]
+               if abs(n["y"]) < 1e-9]
+        self.assertAlmostEqual(min(n["x"] for n in top), 25, delta=0.01)
+        # a shared envelope bends separate shapes as one
+        left = geometry.distort_subpaths(rect_subpaths(0, 0, 10, 20), "arch", 0.5,
+                                         bbox=(0, 0, 100, 20))
+        self.assertGreater(subpaths_bbox(left)[1], -5)  # near the end: barely raised
+        self.assertEqual(geometry.distort_subpaths(bar, "arch", 0), bar)
+
     def _letters(self):
         return [rect_shape(10, 10, 20, 10), rect_shape(40, 10, 20, 10),
                 rect_shape(10, 30, 20, 10), rect_shape(40, 30, 20, 10)]

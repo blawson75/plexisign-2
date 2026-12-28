@@ -427,6 +427,17 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.drawRoundedRect(QRectF(-8.5, -4.5, 6.5, 9), 1.8, 1.8)
         p.restore()
         line(5, 21, 19, 21)
+    elif name == "distort":
+        top = QPainterPath()
+        top.moveTo(3, 10)
+        top.quadTo(12, 1, 21, 10)
+        bottom = QPainterPath()
+        bottom.moveTo(3, 20)
+        bottom.quadTo(12, 13, 21, 20)
+        p.drawPath(top)
+        p.drawPath(bottom)
+        line(3, 10, 3, 20)
+        line(21, 10, 21, 20)
     elif name == "nest":
         p.drawRect(QRectF(3, 3, 18, 18))
         p.setBrush(QColor(color))

@@ -595,7 +595,7 @@ class UITestCase(unittest.TestCase):
         expected = {
             "weld", "subtract", "intersect", "outline", "simplify",
             "to-curves", "break-apart", "close-open", "reverse", "text-path",
-            "exclude", "group", "ungroup", "shadow", "step-repeat", "nest",
+            "exclude", "group", "ungroup", "shadow", "step-repeat", "nest", "distort",
         }
         self.assertEqual(set(self.win.arrange_buttons), expected)
         for key, b in self.win.arrange_buttons.items():
@@ -1480,6 +1480,52 @@ class UITestCase(unittest.TestCase):
         self.assertIn("Angle 45.0°", text)
         self.win.set_tool("select")
         self.assertIsNone(self.c.measurement)
+
+    def test_distort_with_live_preview(self):
+        from plexisign.ui.dialogs import DistortDialog
+        a = self.make_rect(50, 50, 250, 90)
+        self.win.set_tool("text")
+        self.click(60, 150)
+        self._set_text("ARCH")
+        t = self.win.doc["shapes"][-1]
+        self.win.set_selection([a["id"], t["id"]])
+        before_a = self.bbox(a)
+        seen = {}
+
+        def fake_exec(dlg):
+            # the canvas previews while the dialog is open
+            dlg.style.setCurrentIndex(dlg.style.findData("arch"))
+            dlg.amount.setValue(40)
+            seen["preview"] = self.bbox(self.win.shape_by_id(a["id"]))
+            return QDialog.Rejected
+        with mock.patch.object(DistortDialog, "exec", fake_exec):
+            self.win.arrange_buttons["distort"].click()
+        self.assertLess(seen["preview"][1], before_a[1] - 5)
+        # cancel restores everything, including live text, with no undo step
+        self.assertBBoxAlmost(self.bbox(self.win.shape_by_id(a["id"])), before_a, delta=1e-6)
+        self.assertEqual(self.win.shape_by_id(t["id"])["type"], "text")
+        n = len(self.win.undo_stack)
+
+        def accept_exec(dlg):
+            dlg.style.setCurrentIndex(dlg.style.findData("arch"))
+            dlg.amount.setValue(40)
+            return QDialog.Accepted
+        with mock.patch.object(DistortDialog, "exec", accept_exec):
+            self.win.arrange_buttons["distort"].click()
+        self.assertEqual(len(self.win.undo_stack), n + 1)
+        arched = self.win.shape_by_id(a["id"])
+        self.assertGreater(len(arched["subpaths"][0]["nodes"]), 20)
+        self.assertLess(self.bbox(arched)[1], before_a[1] - 5)
+        self.assertEqual(self.win.shape_by_id(t["id"])["type"], "path")  # text baked
+        self.win.undo()
+        self.assertEqual(self.win.shape_by_id(t["id"])["type"], "text")
+        self.assertBBoxAlmost(self.bbox(self.win.shape_by_id(a["id"])), before_a, delta=1e-6)
+        # direct call with every preset
+        from plexisign import geometry
+        for st in geometry.DISTORT_STYLES:
+            self.win.set_selection([a["id"]])
+            self.win.distort_selection(st, 0.3)
+        self.assertGreater(len(self.win.undo_stack), n)
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
