@@ -1101,16 +1101,20 @@ class MainWindow(QMainWindow):
         self.layers.setMaximumHeight(190)
         self.layers.setToolTip("Top of the list = front-most shape")
         lay.addWidget(self.layers)
-        row = QHBoxLayout()
-        row.setSpacing(4)
+        row = QGridLayout()
+        row.setHorizontalSpacing(4)
+        row.setVerticalSpacing(4)
         buttons = [
             ("Up", "Move layer forward (towards the front)", lambda: self._move_layer(1)),
             ("Down", "Move layer backward", lambda: self._move_layer(-1)),
+            ("Bottom", "Move the selected layers to the bottom of the list "
+             "(behind everything else)", self.move_layers_to_bottom),
             ("Rename", "Rename the selected layer", self.rename_layer),
             ("Lock", "Lock / unlock selected layers", self.toggle_lock_layers),
             ("Delete", "Delete selected layers", self.delete_selected),
         ]
-        for text, tip, slot in buttons:
+        self.layer_buttons = {}
+        for i, (text, tip, slot) in enumerate(buttons):
             b = QPushButton(text)
             b.setObjectName("Tiny")
             b.setToolTip(tip)
@@ -1118,7 +1122,10 @@ class MainWindow(QMainWindow):
             b.setMinimumWidth(0)
             self._no_focus(b)
             b.clicked.connect(slot)
-            row.addWidget(b)
+            row.addWidget(b, i // 3, i % 3)
+            self.layer_buttons[text] = b
+        for col in range(3):
+            row.setColumnStretch(col, 1)
         lay.addLayout(row)
         return card
 
@@ -3044,6 +3051,19 @@ class MainWindow(QMainWindow):
         self.sel_nodes = set()
         self.doc_changed()
         self.show_status(f"Rotated {angle:+d}°.")
+
+    def move_layers_to_bottom(self):
+        """Layers panel: send the selected layers to the bottom of the stack."""
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select one or more layers to move to the bottom.")
+            return
+        ids = {s["id"] for s in shapes}
+        if {s["id"] for s in self.doc["shapes"][:len(ids)]} == ids:
+            self.show_status("Already at the bottom.")
+            return
+        self.reorder_selection("back")
+        self.show_status(f"Moved {len(ids)} layer(s) to the bottom.")
 
     def reorder_selection(self, where):
         shapes = self.selected_shapes()

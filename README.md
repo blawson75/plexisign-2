@@ -122,7 +122,8 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   removes the hidden part so vinyl layers don't overlap.
 - **Change case** — UPPER, lower and Title buttons in the Text section.
 - **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
-  Rename, Lock/Unlock, Delete. Hidden and locked layers are excluded from the
+  Bottom (move the selected layers behind everything else), Rename,
+  Lock/Unlock, Delete. Hidden and locked layers are excluded from the
   cut path.
 - **Guides and snapping** — drag from the top or left ruler onto the page to
   add a guide; drag a guide (with the Select tool, where no shape is under

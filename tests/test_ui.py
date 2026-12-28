@@ -1710,6 +1710,35 @@ class UITestCase(unittest.TestCase):
         self.assertFalse(flags & QAbstractSpinBox.StepUpEnabled)
         self.assertTrue(flags & QAbstractSpinBox.StepDownEnabled)
 
+    def test_layers_move_to_bottom_button(self):
+        a = self.make_rect(10, 10, 40, 40)
+        b = self.make_rect(50, 10, 80, 40)
+        c = self.make_rect(90, 10, 120, 40)
+        self.assertEqual(list(self.win.layer_buttons),
+                         ["Up", "Down", "Bottom", "Rename", "Lock", "Delete"])
+        self.win.set_selection([c["id"]])
+        self.win.layer_buttons["Bottom"].click()
+        app.processEvents()
+        self.assertEqual([s["id"] for s in self.win.doc["shapes"]], [c["id"], a["id"], b["id"]])
+        # the layers list shows front-most at the top, so it is now last
+        last = self.win.layers.item(self.win.layers.count() - 1)
+        self.assertEqual(last.data(Qt.UserRole), c["id"])
+        self.assertEqual(self.win.selection, [c["id"]])
+        self.assertIn("bottom", self.win.hint_label.text())
+        n = len(self.win.undo_stack)
+        self.win.layer_buttons["Bottom"].click()  # already there: no change, no undo step
+        self.assertEqual(len(self.win.undo_stack), n)
+        self.assertIn("Already", self.win.hint_label.text())
+        # several layers keep their order among themselves
+        self.win.set_selection([a["id"], b["id"]])
+        self.win.layer_buttons["Bottom"].click()
+        self.assertEqual([s["id"] for s in self.win.doc["shapes"]], [a["id"], b["id"], c["id"]])
+        self.win.undo()
+        self.assertEqual([s["id"] for s in self.win.doc["shapes"]], [c["id"], a["id"], b["id"]])
+        # the six buttons fit the panel with readable labels
+        for text, btn in self.win.layer_buttons.items():
+            self.assertGreaterEqual(btn.width(), btn.fontMetrics().horizontalAdvance(text), text)
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])
