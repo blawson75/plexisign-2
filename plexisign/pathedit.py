@@ -385,11 +385,12 @@ def remove_tiny(subpaths, size):
 # spans: the stretch of path between two points
 # ---------------------------------------------------------------------------
 
-def span(sub, a, b):
+def span(sub, a, b, longer=False):
     """``(start, end, inner)`` for the path between points ``a`` and ``b``.
 
     ``inner`` lists the point indices strictly between them, walking forward
-    from ``start`` to ``end``.  On a closed path the shorter way round is used.
+    from ``start`` to ``end``.  On a closed path the shorter way round is used,
+    or the longer way with ``longer``.  An open path has only one way.
     """
     n = len(sub["nodes"])
     if a == b:
@@ -399,7 +400,7 @@ def span(sub, a, b):
         return start, end, list(range(start + 1, end))
     fwd = [(a + k) % n for k in range(1, (b - a) % n)]
     back = [(b + k) % n for k in range(1, (a - b) % n)]
-    if len(fwd) <= len(back):
+    if (len(fwd) <= len(back)) != bool(longer):
         return a, b, fwd
     return b, a, back
 
@@ -446,14 +447,14 @@ def _unit(x, y):
     return (x / d, y / d) if d > KAPPA_EPS else (0.0, 0.0)
 
 
-def fit_curve_span(sub, a, b):
+def fit_curve_span(sub, a, b, longer=False):
     """Optimize by Curve: replace the path between two points with one curve.
 
     The curve leaves ``start`` and arrives at ``end`` in the directions the
     original path had there; the handle lengths are fitted to the original
     shape by least squares.
     """
-    sp = span(sub, a, b)
+    sp = span(sub, a, b, longer)
     if sp is None:
         return False
     start, end, inner = sp
@@ -551,10 +552,10 @@ def _sweep(cx, cy, p_start, p_end, p_via):
     return a0, (ccw if via <= ccw else ccw - 2 * math.pi)
 
 
-def three_point_arc_span(sub, a, b):
+def three_point_arc_span(sub, a, b, longer=False):
     """Optimize by 3-Point Arc: an arc through both points and the middle of
     the original path between them."""
-    sp = span(sub, a, b)
+    sp = span(sub, a, b, longer)
     if sp is None:
         return False
     start, end, inner = sp
@@ -572,10 +573,10 @@ def three_point_arc_span(sub, a, b):
     return True
 
 
-def smooth_arc_span(sub, a, b):
+def smooth_arc_span(sub, a, b, longer=False):
     """Optimize by Smooth Arc: an arc from the first point to the second that
     continues smoothly from the path coming into the first point."""
-    sp = span(sub, a, b)
+    sp = span(sub, a, b, longer)
     if sp is None:
         return False
     start, end, inner = sp
@@ -606,26 +607,48 @@ def smooth_arc_span(sub, a, b):
     return True
 
 
-def make_arc_segment(sub, seg):
-    """Convert to Arc: turn one segment into a half circle on its chord.
+def arc_bulge_side(sub, seg):
+    """+1 if segment ``seg`` curves to the left of its direction of travel (as
+    seen on screen), -1 if to the right; straight segments count as left."""
+    nodes = sub["nodes"]
+    a, b = nodes[seg], nodes[(seg + 1) % len(nodes)]
+    mid = _segment_points(sub, seg, steps=2)[0]
+    cx, cy = (a["x"] + b["x"]) / 2.0, (a["y"] + b["y"]) / 2.0
+    dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+    side = (mid[0] - cx) * dy + (mid[1] - cy) * -dx  # along the screen-left normal
+    return -1 if side < -1e-9 else 1
 
-    It bulges to the side the segment already curved towards (left of the
-    direction of travel for a straight segment)."""
+
+def make_arc_segment(sub, seg, sagitta=None):
+    """Convert to Arc: turn one segment into a circular arc on its chord.
+
+    ``sagitta`` is how far the middle of the arc bulges from the chord: positive
+    to the left of the direction of travel (as seen on screen), negative to the
+    right.  Half the chord gives a half circle; more gives a bigger arc.  With
+    ``None`` the segment becomes a half circle on the side it already curved
+    towards (left for a straight segment).  A tiny bulge makes it straight.
+    """
     nodes = sub["nodes"]
     a, b = nodes[seg], nodes[(seg + 1) % len(nodes)]
     p0, p3 = (a["x"], a["y"]), (b["x"], b["y"])
     chord = math.dist(p0, p3)
     if chord < 1e-9:
         return False
-    cx, cy = (p0[0] + p3[0]) / 2.0, (p0[1] + p3[1]) / 2.0
-    mid = _segment_points(sub, seg, steps=2)[0]
+    if sagitta is None:
+        sagitta = arc_bulge_side(sub, seg) * chord / 2.0
+    if abs(sagitta) < chord * 1e-3:
+        segment_to_line(sub, seg)
+        return True
+    mx, my = (p0[0] + p3[0]) / 2.0, (p0[1] + p3[1]) / 2.0
     dx, dy = (p3[0] - p0[0]) / chord, (p3[1] - p0[1]) / chord
-    side = (mid[0] - cx) * -dy + (mid[1] - cy) * dx
-    bulge = (-dy, dx) if side > 1e-9 else (dy, -dx)  # straight: bulge left on screen
-    via = (cx + bulge[0] * chord / 2.0, cy + bulge[1] * chord / 2.0)
+    nx, ny = dy, -dx  # left of the direction of travel on a y-down screen
+    via = (mx + nx * sagitta, my + ny * sagitta)
+    circ = _arc_through(p0, via, p3)
+    if circ is None:
+        return False
+    cx, cy, r = circ
     a0, sweep = _sweep(cx, cy, p0, p3, via)
-    pieces = arc_pieces(cx, cy, chord / 2.0, a0, sweep)
-    _splice_arc(sub, seg, (seg + 1) % len(nodes), [], pieces)
+    _splice_arc(sub, seg, (seg + 1) % len(nodes), [], arc_pieces(cx, cy, r, a0, sweep))
     return True
 
 

@@ -450,7 +450,7 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
                   "point-break", "point-join", "point-align-h", "point-align-v",
                   "point-round", "point-sharpen", "point-right-angle", "point-straighten",
                   "point-smooth-curve", "remove-tiny", "point-align-line", "seg-length-angle",
-                  "seg-arc", "point-arc-smooth", "point-arc-3"):
+                  "seg-arc", "point-arc-smooth", "point-arc-3", "makearc"):
         # Point-editing icons: squares are points, small circles are handles.
         def pt(x, y, r=2.2, filled=False):
             p.save()
@@ -601,6 +601,16 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
             p.drawPath(arc)
             pt(4, 20)
             pt(19, 6)
+        elif name == "makearc":
+            # a segment being pulled into an arc
+            p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            line(3, 19, 21, 19)
+            p.setPen(_pen(color))
+            curve((3, 19), (12, 7), (21, 19))
+            pt(3, 19)
+            pt(21, 19)
+            arrow_head((12, 4), (12, 11), length=3.5, spread=0.7)
+            line(12, 11, 12, 4.5)
         elif name == "seg-arc":
             p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
             line(3, 18, 21, 18)

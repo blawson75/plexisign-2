@@ -2120,6 +2120,66 @@ class UITestCase(unittest.TestCase):
         self.win.point_buttons["smooth-curve"].click()
         self.assertEqual(len(self.win.shape_by_id(rect["id"])["subpaths"][0]["nodes"]), 3)
 
+    def test_make_arc_tool_and_tab_swaps_side(self):
+        from plexisign.ui.main_window import PATH_EDIT_TOOLS
+        self.assertIn("makearc", PATH_EDIT_TOOLS)
+        rect = self.make_rect(50, 50, 150, 100)
+        top0 = self.bbox(rect)[1]
+        self.win.set_selection([rect["id"]])
+        self.win.set_tool("makearc")
+        # drag the top edge up by 12 mm: a shallow arc, not a half circle
+        self.press(100, 50)
+        self.move(100, 44)
+        self.move(100, 38)
+        self.assertIn("Make Arc: arc", self.win.hint_label.text())
+        self.release(100, 38)
+        bb = self.bbox(self.win.shape_by_id(rect["id"]))
+        self.assertAlmostEqual(bb[1], 38, delta=1.0)
+        self.assertGreater(bb[0], 49)                       # stays within the old width
+        self.win.undo()
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(rect["id"]))[1], top0, places=6)
+        # Shift snaps to a half circle; Esc cancels a drag
+        self.press(100, 50)
+        QTest.keyPress(self.c, Qt.Key_Shift)
+        self.move(100, 40)
+        QTest.keyRelease(self.c, Qt.Key_Shift)
+        self.release(100, 40)
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(rect["id"]))[1], 0, delta=1.0)
+        self.win.undo()
+        self.press(100, 50)
+        self.move(100, 30)
+        QTest.keyClick(self.c, Qt.Key_Escape)
+        self.release(100, 30)
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(rect["id"]))[1], top0, places=6)
+        # Tab after a 3-point arc redoes it the other way round
+        self.win.set_tool("node")
+        self.win.set_selection([rect["id"]])
+        self.win.sel_nodes = {(rect["id"], 0, 0), (rect["id"], 0, 2)}
+        self.win.refresh_node_buttons()
+        self.win.point_buttons["three-point-arc"].click()
+        self.assertIn("press Tab", self.win.hint_label.text())
+        short = self.win.shape_by_id(rect["id"])["subpaths"][0]
+        short_nodes = len(short["nodes"])
+        undo_len = len(self.win.undo_stack)
+        QTest.keyClick(self.c, Qt.Key_Tab)
+        longer = self.win.shape_by_id(rect["id"])["subpaths"][0]
+        self.assertIn("longer way round", self.win.hint_label.text())
+        self.assertEqual(len(self.win.undo_stack), undo_len)   # replaced, not stacked
+        self.assertNotEqual([(nd["x"], nd["y"]) for nd in longer["nodes"]],
+                            [(nd["x"], nd["y"]) for nd in short["nodes"]][:short_nodes])
+        QTest.keyClick(self.c, Qt.Key_Tab)
+        self.assertIn("shorter way round", self.win.hint_label.text())
+        # Shift+click the command starts with the longer way
+        self.win.undo()
+        self.win.sel_nodes = {(rect["id"], 0, 0), (rect["id"], 0, 2)}
+        self.win.refresh_node_buttons()
+        with mock.patch.object(QApplication, "keyboardModifiers", return_value=Qt.ShiftModifier):
+            self.win.point_buttons["smooth-curve"].click()
+        self.assertIn("longer way round", self.win.hint_label.text())
+        # after another edit, Tab goes back to stepping through points
+        self.win.nudge_selection(1, 0)
+        self.assertFalse(self.win.can_swap_span_side())
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

@@ -1613,6 +1613,31 @@ class PathEditTests(unittest.TestCase):
         self.assertAlmostEqual(bb[1], -10, places=3)                # half circle, r = 10
         self.assertAlmostEqual(bb[3], 0, places=6)
 
+    def test_arc_depth_and_longer_way_round(self):
+        pe = self.pe
+        for sag, top, bottom in ((3, -3, 0), (-3, 0, 3), (10, -10, 0), (15, -15, 0)):
+            seg = self.poly([(0, 0), (20, 0)])
+            self.assertTrue(pe.make_arc_segment(seg, 0, sag))
+            bb = subpaths_bbox([seg])
+            self.assertAlmostEqual(bb[1], top, places=3)
+            self.assertAlmostEqual(bb[3], bottom, places=3)
+            if sag == 15:
+                self.assertLess(bb[0], 0)  # more than a half circle
+        flat = self.poly([(0, 0), (20, 0)])
+        self.assertTrue(pe.make_arc_segment(flat, 0, 0.001))
+        self.assertEqual(len(flat["nodes"]), 2)
+        self.assertFalse(pe._has_out(flat["nodes"][0]))
+        ring = self.poly([(0, 0), (10, 0), (10, 10), (0, 10), (-5, 5)], closed=True)
+        self.assertEqual(pe.span(ring, 0, 2), (0, 2, [1]))
+        self.assertEqual(pe.span(ring, 0, 2, longer=True), (2, 0, [3, 4]))
+        line = self.poly([(0, 0), (1, 0), (2, 0), (3, 0)])
+        self.assertEqual(pe.span(line, 0, 2, longer=True), pe.span(line, 0, 2))
+        r1 = self.poly([(0, 0), (10, 0), (10, 10), (0, 10), (-5, 5)], closed=True)
+        r2 = self.poly([(0, 0), (10, 0), (10, 10), (0, 10), (-5, 5)], closed=True)
+        pe.three_point_arc_span(r1, 0, 2)
+        pe.three_point_arc_span(r2, 0, 2, longer=True)
+        self.assertNotEqual(subpaths_bbox([r1]), subpaths_bbox([r2]))
+
     def test_length_angle_and_align_to_line(self):
         pe = self.pe
         sub = self.poly([(0, 0), (10, 0), (20, 5)])

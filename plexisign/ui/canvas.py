@@ -10,7 +10,7 @@ from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QPainter, QPainterPat
                            QPainterPathStroker, QPen, QPolygonF, QTransform)
 from PySide6.QtWidgets import QApplication, QWidget
 
-from .. import cutters, fonts, geometry, model, textpath
+from .. import cutters, fonts, geometry, model, pathedit, textpath
 from ..model import (ellipse_subpaths, flatten_cubic, iter_segments, line_subpaths, node,
                      rect_subpaths, subpaths_bbox, translate_subpaths)
 from . import theme
@@ -47,6 +47,8 @@ def _split_cubic_at(p0, p1, p2, p3, t):
 
 
 HANDLE_NAMES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")
+# Path Edit tools that show and work on points
+POINT_TOOLS = ("node", "addpoint", "delpoint", "scissors", "startpoint", "makearc")
 
 
 class CanvasWidget(QWidget):
@@ -617,7 +619,7 @@ class CanvasWidget(QWidget):
         pen.setCosmetic(True)
         pen.setWidthF(1.3)
 
-        if tool in ("node", "addpoint", "delpoint", "scissors", "startpoint"):
+        if tool in POINT_TOOLS:
             # faint outline + all anchors, handles for selected nodes
             hint = QPen(QColor(37, 99, 235, 110))
             hint.setCosmetic(True)
@@ -949,6 +951,8 @@ class CanvasWidget(QWidget):
             self._press_node(w, event.modifiers())
         elif tool in ("addpoint", "delpoint", "scissors", "startpoint"):
             self._press_point_tool(w, tool)
+        elif tool == "makearc":
+            self._press_make_arc(w)
         elif tool == "pen":
             self._press_pen(w, event.modifiers())
         elif tool in ("rect", "ellipse", "line", "polygon", "star", "arrow"):
@@ -1504,6 +1508,8 @@ class CanvasWidget(QWidget):
             self.update()
         elif kind == "guide":
             self._drag_guide(w, pos)
+        elif kind == "make-arc":
+            self._drag_make_arc(w, self._shift_active(mods))
         elif kind == "point-rubber":
             if d["incline"] and d["edge"] is None and not (mods & Qt.ControlModifier):
                 d["edge"] = d["cur"]  # Ctrl released: the first edge is fixed
@@ -1838,6 +1844,12 @@ class CanvasWidget(QWidget):
             self.drag = None
             self._finish_point_rubber(d)
             return
+        if kind == "make-arc":
+            self.drag = None
+            mw.set_status_override(None)
+            if d.get("moved"):
+                mw.doc_changed()
+            return
         if kind == "measure":
             self.drag = None
             self.measurement = (d["start"], d["cur"])
@@ -2138,12 +2150,57 @@ class CanvasWidget(QWidget):
     def event(self, ev):
         # Tab / Shift+Tab step through points instead of moving keyboard focus
         if ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Tab, Qt.Key_Backtab) \
-                and self.mw.tool in ("node", "addpoint", "delpoint", "scissors", "startpoint") \
+                and self.mw.tool in POINT_TOOLS and self.mw.can_swap_span_side():
+            self.mw.swap_span_side()  # Tab after a curve / arc: use the other side
+            return True
+        if ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Tab, Qt.Key_Backtab) \
+                and self.mw.tool in POINT_TOOLS \
                 and self.mw.sel_nodes:
             back = ev.key() == Qt.Key_Backtab or bool(ev.modifiers() & Qt.ShiftModifier)
             self.step_selected_points(-1 if back else 1)
             return True
         return super().event(ev)
+
+    def _press_make_arc(self, w):
+        """Make Arc: grab a segment; dragging sideways bends it into an arc."""
+        mw = self.mw
+        shapes = self._path_tool_targets(w)
+        best = self._nearest_segment(w, shapes) if shapes else None
+        if best is None or best[0] > self._n(8):
+            mw.show_status("Drag on a segment of a path to bend it into an arc.")
+            return
+        _, sid, si, seg, _t = best
+        sh = mw.shape_by_id(sid)
+        nodes = sh["subpaths"][si]["nodes"]
+        a, b = nodes[seg], nodes[(seg + 1) % len(nodes)]
+        self.drag = {"kind": "make-arc", "sid": sid, "si": si, "seg": seg,
+                     "p0": (a["x"], a["y"]), "p3": (b["x"], b["y"]),
+                     "orig": copy.deepcopy(sh["subpaths"]), "undo": False, "moved": False}
+
+    def _drag_make_arc(self, w, shift):
+        d = self.drag
+        mw = self.mw
+        sh = mw.shape_by_id(d["sid"])
+        if sh is None:
+            return
+        (x0, y0), (x3, y3) = d["p0"], d["p3"]
+        chord = math.hypot(x3 - x0, y3 - y0)
+        if chord < 1e-9:
+            return
+        nx, ny = (y3 - y0) / chord, -(x3 - x0) / chord  # left of travel on screen
+        mx, my = (x0 + x3) / 2.0, (y0 + y3) / 2.0
+        sag = (w.x() - mx) * nx + (w.y() - my) * ny
+        if shift:
+            sag = math.copysign(chord / 2.0, sag if abs(sag) > 1e-9 else 1.0)
+        self._ensure_undo(d)
+        d["moved"] = True
+        mw._prepare_path(sh)
+        subs = copy.deepcopy(d["orig"])
+        pathedit.make_arc_segment(subs[d["si"]], d["seg"], sag)
+        sh["subpaths"] = subs
+        mw.on_live_change()
+        kind = "half circle" if abs(abs(sag) - chord / 2.0) < 1e-6 else "arc"
+        mw.set_status_override(f"Make Arc: {kind}, bulge {mw.units.label(abs(sag), 2)}")
 
     def _press_point_tool(self, w, tool):
         """Add Point / Delete Point / Scissors / Change Start Point clicks."""
@@ -2315,7 +2372,7 @@ class CanvasWidget(QWidget):
             self.finish_pen()
             return
         if key in (Qt.Key_Delete, Qt.Key_Backspace):
-            if mw.tool in ("node", "addpoint", "delpoint", "scissors", "startpoint") \
+            if mw.tool in POINT_TOOLS \
                     and mw.sel_nodes:
                 mw.delete_selected_nodes()
             elif mw.selection and self.pen is None:
@@ -2413,6 +2470,12 @@ class CanvasWidget(QWidget):
                 mw.doc["shapes"][idx] = copy.deepcopy(orig_shape)
             if d.get("undo") and mw.undo_stack:
                 mw.undo_stack.pop()
+        elif kind == "make-arc":
+            sh = mw.shape_by_id(d["sid"])
+            if sh is not None:
+                sh["subpaths"] = copy.deepcopy(d["orig"])
+            if d.get("undo") and mw.undo_stack:
+                mw.undo_stack.pop()
         elif kind == "guide":
             guides = mw.doc.get("guides", {}).get(d["axis"], [])
             if d["index"] < len(guides):
@@ -2445,7 +2508,7 @@ class CanvasWidget(QWidget):
             return
         if tool in ("rect", "ellipse", "line", "polygon", "star", "arrow", "text", "knife",
                     "eraser", "measure", "vtext", "blocktext", "arctext", "addpoint",
-                    "delpoint", "scissors", "startpoint"):
+                    "delpoint", "scissors", "startpoint", "makearc"):
             self._set_cursor(Qt.CrossCursor)
             return
         if tool in ("pathtext", "vpathtext"):

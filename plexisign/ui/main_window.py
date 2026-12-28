@@ -10,7 +10,7 @@ import subprocess
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColorDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog,
                                QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
@@ -37,6 +37,8 @@ TOOL_DEFS = [
     ("scissors", "Scissors", "Scissors — click a point or a path to cut it open there"),
     ("startpoint", "Change Start Point", "Change Start Point — click a point to make the "
      "path start (and the cutter begin) there"),
+    ("makearc", "Make Arc", "Make Arc — drag a segment to bend it into an arc; hold Shift for "
+     "a half circle"),
     ("knife", "Cleaver", "Cleaver / Knife — drag a line across shapes to cut them apart (K)"),
     ("pen", "Pen", "Pen tool — click for corners, drag for curves (P)"),
     ("eraser", "Eraser", "Vector eraser — drag to erase parts of shapes (X)"),
@@ -63,7 +65,10 @@ SHAPE_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in SHAPE_TOOLS]
 TOOL_LABELS = {key: label for key, label, _tip in TOOL_DEFS}
 SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S", "arrow": "W"}
 TEXT_TOOLS = ("text", "vtext", "blocktext", "arctext", "pathtext", "vpathtext")
-PATH_EDIT_TOOLS = ("node", "addpoint", "delpoint", "scissors", "startpoint", "knife")
+PATH_EDIT_TOOLS = ("node", "addpoint", "delpoint", "scissors", "startpoint", "makearc",
+                   "knife")
+# Path Edit tools that show and work on points (everything but the Cleaver)
+POINT_TOOLS = ("node", "addpoint", "delpoint", "scissors", "startpoint", "makearc")
 PATH_EDIT_DEFS = [d for d in TOOL_DEFS if d[0] in PATH_EDIT_TOOLS]
 PATH_EDIT_SHORTCUTS = {"node": "A", "knife": "K"}
 # Point commands: (key, icon, label, tooltip, method name, needs selected points)
@@ -125,6 +130,7 @@ TOOL_HINTS = {
     "addpoint": "Add Point: click on a path to add a point there",
     "delpoint": "Delete Point: click a point to remove it",
     "scissors": "Scissors: click a point, or anywhere on a path, to cut the path open there",
+    "makearc": "Make Arc: drag a segment sideways to bend it into an arc of any depth, on either side · hold Shift for a half circle · Esc cancels",
     "startpoint": "Change Start Point: click a point to make the path (and the cut) start there; an open path can only start at an end",
     "node": "Select Point: drag anchors and handles · Shift+click adds nodes · double-click a segment to insert a node · Alt+drag breaks a handle",
     "pen": "Pen: click for corners, click-drag for curves · click the first node to close · Enter or double-click finishes · Esc cancels",
@@ -1738,6 +1744,7 @@ class MainWindow(QMainWindow):
         self.canvas.measurement = None
         if tool not in PATH_EDIT_TOOLS:
             self.sel_nodes = set()
+        self._last_span = None
         self._sync_tool_buttons()
         self._status_override = None
         self.hint_label.setText(TOOL_HINTS.get(tool, ""))
@@ -1904,8 +1911,7 @@ class MainWindow(QMainWindow):
             self.shape_empty_lbl.setVisible(n == 0 and not show_tool_opts)
             # the new / selected shape's properties show under the tool options
             self.shape_box.setVisible(n > 0)
-            self.node_box.setVisible(n > 0 and self.tool in PATH_EDIT_TOOLS
-                                     and self.tool != "knife")
+            self.node_box.setVisible(n > 0 and self.tool in POINT_TOOLS)
             if n == 0:
                 self.sel_size_lbl.setText("")
                 return
@@ -3233,19 +3239,51 @@ class MainWindow(QMainWindow):
         sh, si, a = targets[0]
         return sh, si, a, targets[1][2]
 
-    def _span_command(self, fn, done):
+    def _span_command(self, fn, done, longer=None):
         pair = self._two_points()
         if pair is None:
             self.show_status("Select two points on the same path (Shift+click the second).")
             return
+        if longer is None:  # Shift+click the command to go the longer way round
+            longer = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
         sh, si, a, b = pair
+        self._apply_span(fn, done, sh["id"], si, a, b, longer)
+
+    def _apply_span(self, fn, done, sid, si, a, b, longer):
+        sh = self.shape_by_id(sid)
+        sub = sh["subpaths"][si]
         self.push_undo()
         self._prepare_path(sh)
-        if not fn(sh["subpaths"][si], a, b):
+        if not fn(sh["subpaths"][si], a, b, longer):
             self.undo_stack.pop()
+            self._last_span = None
             self.show_status(f"{done}: nothing to change between those points.")
             return
-        self._finish_point_edit(f"{done} between the two points.")
+        closed = bool(sub.get("closed"))
+        self._finish_point_edit(
+            f"{done} between the two points"
+            + (f" ({'longer' if longer else 'shorter'} way round) — press Tab to use the "
+               "other side." if closed else "."))
+        # remember it so Tab can redo it the other way round
+        self._last_span = {"fn": fn, "done": done, "sid": sid, "si": si, "a": a, "b": b,
+                           "longer": longer, "closed": closed, "after": self._snap(self.doc)}
+
+    def can_swap_span_side(self):
+        last = getattr(self, "_last_span", None)
+        return bool(last) and last["after"] == self._snap(self.doc)
+
+    def swap_span_side(self):
+        """Redo the last curve / arc replacement the other way round the path."""
+        if not self.can_swap_span_side():
+            return False
+        last = self._last_span
+        if not last["closed"]:
+            self.show_status("An open path has only one way between two points.")
+            return True
+        self.undo()
+        self._apply_span(last["fn"], last["done"], last["sid"], last["si"], last["a"],
+                         last["b"], not last["longer"])
+        return True
 
     def node_smooth_arc(self):
         self._span_command(pathedit.smooth_arc_span, "Smooth arc")
