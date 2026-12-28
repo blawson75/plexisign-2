@@ -26,7 +26,9 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   (`A`), **Add Point** (click a path), **Delete Point** (click a point),
   **Scissors** (click a point or a path to cut it open there), **Change
   Start Point** (click a point; the start shows as a double square and the
-  cut begins there) and the **Cleaver** (`K`, the knife). Below them, and as
+  cut begins there), **Make Arc** (drag a segment sideways to bend it into an
+  arc of any depth, on either side; Shift for a half circle; Esc cancels) and
+  the **Cleaver** (`K`, the knife). Below them, and as
   icons in the Shape panel's NODES section, are the point commands for the
   selected points: **Cusp**, **Smooth** (handles in line, own lengths) and
   **Symmetric** (in line, same length) points; **To Line** / **To Curve**
@@ -39,7 +41,9 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   them becomes one fitted curve), **Optimize by Smooth Arc** (an arc that
   flows on from the path) and **Optimize by 3-Point Arc** (an arc through
   both points and the middle of the old path) — on a closed path the shorter
-  way round between the points is replaced; **Straighten Points** and
+  way round between the points is replaced: press **Tab** straight after to
+  use the other way round (Tab again swaps back), or **Shift+click** the
+  command to start with the longer way; **Straighten Points** and
   **Remove Tiny Objects…** (also on whole selected shapes). Adding a point
   to a straight segment keeps it straight.
 - **Selecting points** — with Select Point, drag in empty space to box-select
