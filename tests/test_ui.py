@@ -2007,6 +2007,54 @@ class UITestCase(unittest.TestCase):
         self.win.node_break()
         self.assertIn("Select points first", self.win.hint_label.text())
 
+    def test_right_panel_is_resizable_and_remembered(self):
+        from plexisign import preferences
+        sp = self.win.splitter
+        side = self.win.sidebar_scroll
+        self.assertIs(sp.widget(1), side)
+        self.assertEqual(sp.sizes()[1], preferences.SIDEBAR_DEFAULT_WIDTH)
+        canvas_w = self.c.width()
+        # narrower panel -> wider canvas
+        self.win.set_sidebar_width(260)
+        app.processEvents()
+        self.assertEqual(sp.sizes()[1], 260)
+        self.assertGreater(self.c.width(), canvas_w + 60)
+        # dragging the divider updates and saves the width
+        sp.moveSplitter(sp.width() - 500, 1)
+        app.processEvents()
+        self.assertEqual(self.win.sidebar_width, sp.sizes()[1])
+        self.assertGreater(self.win.sidebar_width, 260)
+        self.win._sidebar_save_timer.timeout.emit()
+        self.assertEqual(preferences.load_preferences()["sidebar_width"], self.win.sidebar_width)
+        # limits: never wider than the maximum; 0 hides the panel completely
+        self.win.set_sidebar_width(5000)
+        self.assertEqual(sp.sizes()[1], preferences.SIDEBAR_MAX_WIDTH)
+        self.win.set_sidebar_width(0)
+        app.processEvents()
+        self.assertEqual(sp.sizes()[1], 0)
+        self.assertTrue(sp.isCollapsible(1))
+        self.assertFalse(sp.isCollapsible(0))
+        self.assertEqual(preferences.sidebar_width_from({"sidebar_width": 100}),
+                         preferences.SIDEBAR_MIN_WIDTH)
+        self.assertEqual(preferences.sidebar_width_from({"sidebar_width": "x"}),
+                         preferences.SIDEBAR_DEFAULT_WIDTH)
+        # a narrow panel scrolls sideways instead of clipping its contents
+        self.assertEqual(side.horizontalScrollBarPolicy(), Qt.ScrollBarAsNeeded)
+        self.win.set_sidebar_width(preferences.SIDEBAR_DEFAULT_WIDTH)
+        # a new window starts with the remembered width
+        self.win.set_sidebar_width(300)
+        self.win._save_preferences()
+        win2 = MainWindow()
+        try:
+            win2.resize(1440, 900)
+            win2.show()
+            app.processEvents()
+            self.assertEqual(win2.splitter.sizes()[1], 300)
+        finally:
+            win2.dirty = False
+            win2.close()
+            win2.deleteLater()
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

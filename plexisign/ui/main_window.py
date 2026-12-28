@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColo
                                QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter,
                                QSpinBox, QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, cutters, fonts, formats, geometry, importers, model,
@@ -199,6 +199,7 @@ class MainWindow(QMainWindow):
         self.grid_on = preferences.grid_from(self.prefs)
         self.proportional = preferences.proportional_from(self.prefs)
         self.snap_on = preferences.snap_from(self.prefs)
+        self.sidebar_width = preferences.sidebar_width_from(self.prefs)
         self.preview_on = False
         self.toolpath = None
         self.current_path = None
@@ -270,9 +271,31 @@ class MainWindow(QMainWindow):
         cf.addWidget(self.h_ruler, 0, 1)
         cf.addWidget(self.v_ruler, 1, 0)
         cf.addWidget(self.canvas, 1, 1)
-        body.addWidget(canvas_frame, 1)
 
-        body.addWidget(self._build_sidebar())
+        # Canvas | panel, with a draggable divider so the panel can be made
+        # narrower (more canvas), wider, or hidden by dragging it to the edge.
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setObjectName("SidebarSplitter")
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(6)
+        self.splitter.addWidget(canvas_frame)
+        self.splitter.addWidget(self._build_sidebar())
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setCollapsible(0, False)
+        self.splitter.setCollapsible(1, True)
+        self.splitter.handle(1).setToolTip(
+            "Drag to resize the panel — drag it to the right edge to hide it")
+        self.splitter.handle(1).setCursor(Qt.SplitHCursor)
+        self.splitter.setStyleSheet(
+            "QSplitter#SidebarSplitter::handle { background: #d5dde7; }"
+            "QSplitter#SidebarSplitter::handle:hover { background: #93c5fd; }")
+        self._sidebar_save_timer = QTimer(self)
+        self._sidebar_save_timer.setSingleShot(True)
+        self._sidebar_save_timer.setInterval(400)
+        self._sidebar_save_timer.timeout.connect(self._save_preferences)
+        self.splitter.splitterMoved.connect(self._on_sidebar_resized)
+        body.addWidget(self.splitter, 1)
         outer.addLayout(body, 1)
 
         sb = QStatusBar()
@@ -678,8 +701,10 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(344)
+        # narrower than its contents? scroll sideways rather than clip
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setMinimumWidth(preferences.SIDEBAR_MIN_WIDTH)
+        scroll.setMaximumWidth(preferences.SIDEBAR_MAX_WIDTH)
         scroll.setStyleSheet("QScrollArea { background: #edf0f5; border-left: 1px solid #d5dde7; }")
         inner = QWidget()
         inner.setObjectName("SidebarInner")
@@ -2100,6 +2125,21 @@ class MainWindow(QMainWindow):
         self.canvas.update()
         self._save_preferences()
 
+    def set_sidebar_width(self, width):
+        """Resize the right panel (0 hides it); the canvas gets the rest."""
+        width = preferences.sidebar_width_from({"sidebar_width": width})
+        total = sum(self.splitter.sizes()) or max(self.splitter.width(), width + 400)
+        self.splitter.setSizes([max(1, total - width), width])
+        self.sidebar_width = width
+        self.canvas.update()
+
+    def _on_sidebar_resized(self, *_):
+        sizes = self.splitter.sizes()
+        if len(sizes) == 2:
+            self.sidebar_width = int(sizes[1])
+            self._sidebar_save_timer.start()
+        self.canvas.update()
+
     def _on_snap_toggled(self, checked):
         self.snap_on = bool(checked)
         self._save_preferences()
@@ -2162,7 +2202,8 @@ class MainWindow(QMainWindow):
         settings["profile"] = self.default_profile
         return preferences.build_preferences(
             settings, self.units.system, self.grid_on,
-            self.proportional_chk.isChecked(), getattr(self, "snap_on", False))
+            self.proportional_chk.isChecked(), getattr(self, "snap_on", False),
+            getattr(self, "sidebar_width", preferences.SIDEBAR_DEFAULT_WIDTH))
 
     def _save_preferences(self):
         """Persist current cutter/preview/UI choices as startup defaults."""
@@ -4484,6 +4525,9 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not getattr(self, "_sidebar_applied", False):
+            self._sidebar_applied = True
+            self.set_sidebar_width(self.sidebar_width)
         if self._fit_pending:
             QTimer.singleShot(0, self._finish_initial_fit)
 

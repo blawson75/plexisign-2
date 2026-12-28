@@ -192,7 +192,13 @@ def save_preferences(data, path=None):
         return False
 
 
-def build_preferences(settings, units="metric", grid=True, proportional=True, snap=False):
+SIDEBAR_DEFAULT_WIDTH = 344
+SIDEBAR_MIN_WIDTH = 240
+SIDEBAR_MAX_WIDTH = 720
+
+
+def build_preferences(settings, units="metric", grid=True, proportional=True, snap=False,
+                      sidebar_width=SIDEBAR_DEFAULT_WIDTH):
     """Create the serializable preferences payload."""
     return {
         "version": 1,
@@ -201,7 +207,19 @@ def build_preferences(settings, units="metric", grid=True, proportional=True, sn
         "grid": bool(grid),
         "proportional": bool(proportional),
         "snap": bool(snap),
+        "sidebar_width": sidebar_width_from({"sidebar_width": sidebar_width}),
     }
+
+
+def sidebar_width_from(preferences, default=SIDEBAR_DEFAULT_WIDTH):
+    """Saved right-panel width in pixels (0 = hidden), clamped to a usable range."""
+    value = preferences.get("sidebar_width") if isinstance(preferences, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return int(default)
+    value = int(round(value))
+    if value <= 0:
+        return 0
+    return max(SIDEBAR_MIN_WIDTH, min(SIDEBAR_MAX_WIDTH, value))
 
 
 def snap_from(preferences, default=False):

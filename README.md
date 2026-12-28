@@ -170,6 +170,10 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   common sign-vinyl colours (white, black, reds, blues, greens, metallics…).
 - **Measure tool** (`M`) — drag between two points to read the distance,
   ΔX, ΔY and angle on the canvas and in the status bar (Shift snaps to 45°).
+- **Resizable panel** — drag the divider between the canvas and the right
+  panel to make the panel narrower (more canvas) or wider (240–720 px), or
+  drag it all the way to the right edge to hide it; drag it back out to show
+  it again. The width is remembered between sessions.
 - **Rulers and actual size** — horizontal and vertical rulers stay fixed on
   the top and left edges of the canvas at every zoom level and pan position,
   with tick spacing that adapts to the zoom and the selected units. The
