@@ -87,6 +87,7 @@ def boolean_op(op, shape_subpaths, tol=FLATTEN_TOL):
     ``weld``      union of all shapes
     ``subtract``  first shape minus the union of the remaining shapes
     ``intersect`` intersection of all shapes
+    ``exclude``   exclusive or: areas covered by an odd number of shapes
     """
     geoms = []
     for subpaths in shape_subpaths:
@@ -111,6 +112,10 @@ def boolean_op(op, shape_subpaths, tol=FLATTEN_TOL):
             result = _clean(result.intersection(g))
             if result is None:
                 break
+    elif op == "exclude":
+        result = geoms[0]
+        for g in geoms[1:]:
+            result = _clean(result.symmetric_difference(g)) if result is not None else g
     else:
         raise ValueError(f"unknown boolean operation: {op}")
     if result is None:
@@ -128,6 +133,45 @@ def offset_subpaths(subpaths, distance, join="round", miter_limit=4.0,
     result = geom.buffer(float(distance), quad_segs=quad_segs,
                          join_style=join_style, mitre_limit=float(miter_limit))
     result = _clean(result)
+    if result is None:
+        return []
+    return geometry_to_subpaths(result)
+
+
+def shadow_subpaths(shape_subpaths, dx, dy, style="drop", knockout=True,
+                    tol=FLATTEN_TOL):
+    """Outline of a shadow for one or more shapes (each a subpath list).
+
+    ``drop``  the artwork's silhouette moved by (dx, dy)
+    ``block`` the silhouette swept from its original place to (dx, dy),
+              giving a solid extruded / 3-D block shadow
+    With ``knockout`` the area covered by the artwork itself is removed so
+    the shadow vinyl does not sit underneath the letters.
+    """
+    geoms = [g for g in (evenodd_geometry(s, tol) for s in shape_subpaths) if g is not None]
+    if not geoms:
+        return []
+    base = _clean(unary_union(geoms))
+    if base is None:
+        return []
+    from shapely import affinity
+    dist = math.hypot(dx, dy)
+    if style == "block" and dist > 1e-9:
+        # Exact sweep: the outline at both ends plus every edge dragged
+        # along the offset vector (a parallelogram per edge).
+        parts = [base, affinity.translate(base, dx, dy)]
+        for poly in _polygons(base):
+            for ring in [poly.exterior] + list(poly.interiors):
+                coords = list(ring.coords)
+                for (ax, ay), (bx, by) in zip(coords, coords[1:]):
+                    quad = Polygon([(ax, ay), (bx, by), (bx + dx, by + dy), (ax + dx, ay + dy)])
+                    if quad.area > 1e-12:
+                        parts.append(quad)
+        result = _clean(unary_union(parts))
+    else:
+        result = _clean(affinity.translate(base, dx, dy))
+    if result is not None and knockout:
+        result = _clean(result.difference(base))
     if result is None:
         return []
     return geometry_to_subpaths(result)

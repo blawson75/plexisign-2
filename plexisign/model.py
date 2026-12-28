@@ -42,6 +42,11 @@ DEFAULT_SETTINGS = {
     "copies": 1,
     "copy_spacing_x": 0.0,
     "copy_spacing_y": 0.0,
+    "weed_border": False,
+    "weed_margin": 5.0,
+    "weed_lines_h": False,
+    "weed_lines_v": False,
+    "cut_passes": 1,
     "baud": 9600,
     "data_bits": 8,
     "parity": "none",
@@ -273,6 +278,31 @@ def ellipse_subpaths(cx, cy, rx, ry):
     return [{"nodes": nodes, "closed": True}]
 
 
+def arrow_subpaths(x0, y0, x1, y1, shaft=0.5, head=None):
+    """Block arrow filling the box from (x0, y0) to (x1, y1).
+
+    It points from the drag start towards the drag end horizontally (right
+    when x1 > x0, left otherwise).  ``shaft`` is the shaft thickness as a
+    fraction of the height; ``head`` the head length (default: the smaller of
+    the height and 45 % of the length).
+    """
+    left, right = min(x0, x1), max(x0, x1)
+    top, bottom = min(y0, y1), max(y0, y1)
+    w, h = right - left, bottom - top
+    if head is None:
+        head = min(h, w * 0.45)
+    head = max(0.0, min(float(head), w))
+    cy = (top + bottom) / 2.0
+    half = h * max(0.05, min(1.0, float(shaft))) / 2.0
+    neck = right - head
+    pts = [(left, cy - half), (neck, cy - half), (neck, top), (right, cy),
+           (neck, bottom), (neck, cy + half), (left, cy + half)]
+    if x1 < x0:  # point left: mirror about the box centre
+        cx = (left + right) / 2.0
+        pts = [(2 * cx - x, y) for x, y in reversed(pts)]
+    return [{"nodes": [node(x, y) for x, y in pts], "closed": True}]
+
+
 def line_subpaths(x1, y1, x2, y2):
     return [{"nodes": [node(x1, y1), node(x2, y2)], "closed": False}]
 
@@ -457,6 +487,9 @@ def translate_shape(shape, dx, dy):
     if shape.get("type") == "text":
         shape["x"] = shape.get("x", 0.0) + dx
         shape["y"] = shape.get("y", 0.0) + dy
+        pt = shape.get("path_text")
+        if pt and pt.get("path"):
+            pt["path"] = translate_subpaths(pt["path"], dx, dy)
 
 
 def clone_shape(shape, new_ids=True):

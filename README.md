@@ -30,7 +30,8 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   path, Esc to cancel. Curve point handles are shown while drawing and after
   the path is finished, and can be clicked and dragged to reshape the curve.
 - **Primitives** — the **Shapes** dropdown in the left rail holds Rectangle
-  (R), Ellipse (E), Polygon (G) and Star (S); its button shows the icon of
+  (R), Ellipse (E), Polygon (G), Star (S) and Arrow (W — a block arrow that
+  points the way you drag); its button shows the icon of
   the currently selected shape. Line (L) is its own separate tool. Shift
   constrains while drawing in any direction, and the current shape stays
   active until you pick another from the dropdown. Rectangles and squares
@@ -53,12 +54,43 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   automatically; **To Curves** does it explicitly; undo restores live text.
   Formatting settings are saved in project files, and older projects without
   them load with normal-width, non-bold, non-italic, non-underlined defaults.
+- **Path Text tool** (`Shift+T`) — like FlexiSign's Path Text tool: click any
+  shape or open path and the text runs along its outline, starting where you
+  clicked. **Side** puts the letters *Outside / above* the outline (standing
+  on it) or *Inside / below* (hanging inside the shape, tops touching the
+  outline). **Flip** reverses the reading direction so text along the bottom
+  of a circle or badge reads right way up. Slide the text along the path by
+  dragging the ◆ handle (Select tool) or dragging the text itself (Path Text
+  tool), or type a **Position** (% of the path); **Align** (left / center /
+  right) sets which part of the text sits at that point, and **Distance**
+  spaces it away from the outline. Glyphs are placed rigidly (never
+  distorted) and stay live text: edit wording, font, size and style at any
+  time. The text re-flows when its shape is moved or edited, remembers its
+  path if the shape is deleted, and **Straighten** takes it off the path.
+  **Text on Path** in *Arrange & Modify* puts an existing text object on the
+  outline of another selected shape. Text past the end of an open path
+  continues straight along the last direction.
 - **Modify** — icon toolbar with hover tooltips: Weld (union), Subtract
-  (topmost minus those below), Intersect, Outline/Offset (round, miter or
+  (topmost minus those below), Intersect, Exclude (keep only the areas that
+  don't overlap), Outline/Offset (round, miter or
   bevel joins, positive or negative distance), Simplify (node reduction with
   tolerance), To Curves, Break Apart (split compound paths), Close/Open,
   Reverse cut direction, align 6 ways, Flip H/V, Rotate 90° CW/CCW, Bring to
-  Front / Send to Back, Centre on page.
+  Front / Send to Back, Centre on page, and **Distribute** horizontally or
+  vertically (equal gaps between three or more items).
+- **Group / Ungroup** (`Ctrl+G` / `Ctrl+Shift+G`) — clicking any member
+  selects the whole group, which then moves, sizes, aligns and distributes as
+  one; Shift+click removes the whole group from the selection; duplicates of
+  a group form a new group.
+- **Step and Repeat** — make a columns × rows grid of copies with set gaps.
+  **Serialize** adds to the last number in each copied text object while
+  keeping leading zeros (`No. 008` → `No. 009`, `No. 010`, …), for numbered
+  plates, tags and tickets.
+- **Shadow** — adds a shadow shape behind the selection in its own colour:
+  **Drop** (offset copy of the outline) or **Block** (the outline extruded
+  along the offset into a solid 3-D shadow). *Cut out under the artwork*
+  removes the hidden part so vinyl layers don't overlap.
+- **Change case** — UPPER, lower and Title buttons in the Text section.
 - **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
   Rename, Lock/Unlock, Delete. Hidden and locked layers are excluded from the
   cut path.
@@ -100,6 +132,14 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   pass and the preview drawn in the real cut colours. HP-GL output selects
   the matching pen (`SP1`…`SP8`) at each pass; G-code inserts `M0` pauses with
   a comment naming the next colour so vinyl or pen can be changed.
+- **Weeding aids** — *Weed border* cuts a rectangle a set margin around the
+  artwork (per colour when separating passes); *Horizontal / Vertical weed
+  lines* cut through every gap that runs right across the job between rows
+  or columns without touching the artwork. Weeding cuts run after the
+  artwork in each pass and are included in copies and the cutter preview.
+- **Multi-pass cutting** — *Passes* cuts every contour up to 10 times in a
+  row for thick or hard media (open paths go back and forth, so there is no
+  extra travel).
 - **Preview** — overlay showing cut order (numbered markers), cut direction
   arrows, pen-up travel (dashed) and live statistics: contours, points, cut
   length, travel length and estimated time.
@@ -246,7 +286,10 @@ it:
    size, spacing and width, and toggle Bold / Italic / Underline as needed.
    Text cuts as outlines right away; **To Curves** makes it permanently
    editable as paths. Use the **Units** selector in the Document panel to
-   switch the interface between millimetres and inches.
+   switch the interface between millimetres and inches. For lettering around
+   a badge, choose **Path Text** (`Shift+T`), click the top of a circle, type,
+   then click its bottom with Side *Inside* and tick **Flip**; drag the ◆
+   handle to slide either line along the circle.
 5. Have a logo only as a bitmap? Press **Trace Image**, choose the file, tune
    threshold / smoothing / simplify / width in the live preview and place the
    traced outlines on the page.
@@ -268,6 +311,9 @@ it:
 | Keys | Action |
 | --- | --- |
 | `V` `A` `P` `R` `E` `G` `S` `L` `T` | Select, Nodes, Pen, Rectangle, Ellipse, Polygon, Star, Line, Text |
+| `W` | Arrow shape |
+| `Shift+T` | Path Text tool |
+| `Ctrl+G` / `Ctrl+Shift+G` | Group / Ungroup |
 | `F` | Fit page to window |
 | Wheel | Zoom at cursor (toolbar − / + zoom at centre) |
 | Space + drag, middle-drag | Pan |
@@ -476,5 +522,10 @@ docs/screenshots/        rendered application screenshots
 - There is no on-canvas text typing overlay (text is typed in the Shape panel,
   which focuses automatically when you place text, double-click a text object,
   or click existing text with the Text tool).
+- Path text follows one subpath of its guide (the longest one). Letters can
+  crowd together around tight inside curves or corners, as in other sign
+  software; increase Distance or reposition the text. Underlined path text is
+  underlined glyph by glyph. Scaling, rotating or flipping path text bakes it
+  to curves, like straight text.
 - `.plexisign` is this application's own project format and is not intended
   to be read by other software.

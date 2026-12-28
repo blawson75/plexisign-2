@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColo
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy,
                                QSpinBox, QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, cutters, fonts, formats, geometry, model, preferences, serial_send, updater
+from .. import (APP_NAME, __version__, cutters, fonts, formats, geometry, model, preferences,
+               serial_send, textpath, updater)
 from . import theme
 from .canvas import CanvasWidget
 from .cutter_preview import CutterPreviewDialog
@@ -35,14 +36,17 @@ TOOL_DEFS = [
     ("ellipse", "Ellipse", "Draw ellipses (E)"),
     ("polygon", "Polygon", "Draw a regular polygon (G)"),
     ("star", "Star", "Draw a star (S)"),
+    ("arrow", "Arrow", "Draw a block arrow — drag left or right to set its direction (W)"),
     ("line", "Line", "Draw lines (L)"),
     ("text", "Text", "Place text (T)"),
+    ("pathtext", "Path Text",
+     "Path text — click a shape or path to run text along it or inside it (Shift+T)"),
 ]
 
-SHAPE_TOOLS = ("rect", "ellipse", "polygon", "star")
+SHAPE_TOOLS = ("rect", "ellipse", "polygon", "star", "arrow")
 SHAPE_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in SHAPE_TOOLS]
 TOOL_LABELS = {key: label for key, label, _tip in TOOL_DEFS}
-SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S"}
+SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S", "arrow": "W"}
 
 TOOL_HINTS = {
     "select": "Select: click to pick · Shift+click to add · drag to move · handles resize/rotate · double-click edits nodes or text",
@@ -53,7 +57,9 @@ TOOL_HINTS = {
     "polygon": "Polygon: drag out the size · set sides in Tool options before drawing or in the Shape panel after",
     "star": "Star: drag out the size · set points and inner radius in Tool options or the Shape panel",
     "line": "Line: drag to draw · hold Shift to snap to 45°",
+    "arrow": "Arrow: drag out the arrow's box — it points the way you drag (left or right); rotate it afterwards for other directions",
     "text": "Text: click the page to place text · click existing text to edit its wording or spacing in the Shape panel",
+    "pathtext": "Path Text: click a shape or path to run text along it (choose Outside or Inside in Tool options) · drag path text to slide it along the path",
 }
 
 FLOW_LABELS = [("none", "None"), ("xonxoff", "XON/XOFF"), ("rtscts", "RTS/CTS"), ("dsrdtr", "DSR/DTR")]
@@ -439,6 +445,25 @@ class MainWindow(QMainWindow):
         sp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         return sp
 
+    @staticmethod
+    def _path_side_combo():
+        cb = QComboBox()
+        cb.addItem("Outside / above", "outside")
+        cb.addItem("Inside / below", "inside")
+        cb.setToolTip("Outside: letters sit outside the shape (above an open path). "
+                      "Inside: letters sit inside the shape (below an open path).")
+        return cb
+
+    @staticmethod
+    def _path_align_combo():
+        cb = QComboBox()
+        cb.addItem("Left", "left")
+        cb.addItem("Center", "center")
+        cb.addItem("Right", "right")
+        cb.setCurrentIndex(1)
+        cb.setToolTip("Which part of the text sits at the position point on the path")
+        return cb
+
     def _build_sidebar(self):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -564,6 +589,25 @@ class MainWindow(QMainWindow):
         stb.addWidget(self.star_inner_spin, 1, 1)
         stb.setColumnStretch(1, 1)
         tob.addWidget(self.star_tool_box)
+
+        self.pathtext_tool_box = QWidget()
+        pttb = QGridLayout(self.pathtext_tool_box)
+        pttb.setContentsMargins(0, 0, 0, 0)
+        pttb.setHorizontalSpacing(6)
+        pttb.setVerticalSpacing(6)
+        self.pt_tool_side = self._path_side_combo()
+        self.pt_tool_align = self._path_align_combo()
+        for r, (text, w) in enumerate((("Side", self.pt_tool_side),
+                                       ("Align", self.pt_tool_align))):
+            lbl = QLabel(text)
+            lbl.setObjectName("Muted")
+            pttb.addWidget(lbl, r, 0)
+            pttb.addWidget(w, r, 1)
+        pttb.addWidget(self._muted(
+            "Click a shape or path to put text on it. The click point sets "
+            "where the text sits; drag the text later to slide it."), 2, 0, 1, 2)
+        pttb.setColumnStretch(1, 1)
+        tob.addWidget(self.pathtext_tool_box)
         self.tool_options_box.setVisible(False)
         lay.addWidget(self.tool_options_box)
 
@@ -732,6 +776,80 @@ class MainWindow(QMainWindow):
             style_row.addWidget(chk)
         style_row.addStretch(1)
         tb.addLayout(style_row)
+        case_row = QHBoxLayout()
+        case_row.setSpacing(6)
+        clbl = QLabel("Case"); clbl.setObjectName("Muted")
+        case_row.addWidget(clbl)
+        self.case_buttons = {}
+        for mode, label, tip in (("upper", "UPPER", "Change the text to UPPER CASE"),
+                                 ("lower", "lower", "Change the text to lower case"),
+                                 ("title", "Title", "Capitalise Each Word")):
+            b = QPushButton(label)
+            b.setObjectName("Tiny")
+            b.setToolTip(tip)
+            self._no_focus(b)
+            b.clicked.connect(lambda checked=False, m=mode: self.change_case(m))
+            self.case_buttons[mode] = b
+            case_row.addWidget(b)
+        case_row.addStretch(1)
+        tb.addLayout(case_row)
+
+        # path text (text on a path / inside a shape)
+        self.path_text_box = QWidget()
+        ptb2 = QVBoxLayout(self.path_text_box)
+        ptb2.setContentsMargins(0, 4, 0, 0)
+        ptb2.setSpacing(6)
+        ptl = QLabel("PATH TEXT")
+        ptl.setObjectName("SectionTitle")
+        ptb2.addWidget(ptl)
+        pg = QGridLayout()
+        pg.setHorizontalSpacing(6)
+        pg.setVerticalSpacing(6)
+        self.pt_side_combo = self._path_side_combo()
+        self.pt_align_combo = self._path_align_combo()
+        self.pt_pos_spin = QDoubleSpinBox()
+        self.pt_pos_spin.setRange(0, 100)
+        self.pt_pos_spin.setDecimals(1)
+        self.pt_pos_spin.setSingleStep(1.0)
+        self.pt_pos_spin.setSuffix(" %")
+        self.pt_pos_spin.setKeyboardTracking(False)
+        self.pt_pos_spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.pt_pos_spin.setToolTip(
+            "Where the text sits along the path (percent of the path length); "
+            "you can also drag the ◆ handle or the text itself on the canvas")
+        self.pt_offset_spin = self._mm_spin(-1000, 1000, 2, 0.5, value=0.0)
+        self.units.register(self.pt_offset_spin, -1000, 1000, 2, 0.5, 0.0)
+        self.pt_offset_spin.setToolTip("Distance between the path and the text")
+        rows = (("Side", self.pt_side_combo, "Align", self.pt_align_combo),
+                ("Position", self.pt_pos_spin, "Distance", self.pt_offset_spin))
+        for r, (l1, w1, l2, w2) in enumerate(rows):
+            a = QLabel(l1); a.setObjectName("Muted")
+            b = QLabel(l2); b.setObjectName("Muted")
+            pg.addWidget(a, r, 0)
+            pg.addWidget(w1, r, 1)
+            pg.addWidget(b, r, 2)
+            pg.addWidget(w2, r, 3)
+        pg.setColumnStretch(1, 1)
+        pg.setColumnStretch(3, 1)
+        ptb2.addLayout(pg)
+        prow = QHBoxLayout()
+        prow.setSpacing(6)
+        self.pt_flip_chk = QCheckBox("Flip")
+        self.pt_flip_chk.setToolTip(
+            "Reverse the reading direction — use it for text along the bottom of a "
+            "circle or shape so it reads right way up")
+        self.pt_detach_btn = QPushButton("Straighten")
+        self.pt_detach_btn.setObjectName("Tiny")
+        self.pt_detach_btn.setToolTip("Take the text off its path and make it straight again")
+        self._no_focus(self.pt_detach_btn)
+        prow.addWidget(self.pt_flip_chk)
+        prow.addStretch(1)
+        prow.addWidget(self.pt_detach_btn)
+        ptb2.addLayout(prow)
+        self.pt_info = self._muted(
+            "Drag the ◆ handle on the path to slide the text along it.")
+        ptb2.addWidget(self.pt_info)
+        tb.addWidget(self.path_text_box)
         vb.addWidget(self.text_box)
 
         # node actions
@@ -776,6 +894,8 @@ class MainWindow(QMainWindow):
              lambda: self._apply_boolean("subtract")),
             ("intersect", "Intersect: keep only the overlapping area of selected shapes",
              lambda: self._apply_boolean("intersect")),
+            ("exclude", "Exclude: keep the areas covered by only one shape and cut away "
+             "where they overlap", lambda: self._apply_boolean("exclude")),
             ("outline", "Outline / Offset: grow or shrink closed shapes by a distance",
              self.outline_selection),
             ("simplify", "Simplify: reduce nodes within a tolerance",
@@ -788,6 +908,17 @@ class MainWindow(QMainWindow):
              self.toggle_closed),
             ("reverse", "Reverse: reverse the cut direction of selected paths",
              self.reverse_selection),
+            ("text-path", "Text on Path: run the selected text along the outline of the "
+             "other selected shape (select one text object and one shape)",
+             self.fit_text_to_path),
+            ("group", "Group (Ctrl+G): select, move and size the selected shapes as one",
+             self.group_selection),
+            ("ungroup", "Ungroup (Ctrl+Shift+G): split the selected groups back into "
+             "separate shapes", self.ungroup_selection),
+            ("shadow", "Shadow: add a drop or block (3-D) shadow behind the selection, "
+             "cut as its own colour", self.add_shadow),
+            ("step-repeat", "Step and Repeat: make a grid of copies, optionally numbering "
+             "text automatically (serialize)", self.step_and_repeat),
         ]
         for i, (icon_name, tip, slot) in enumerate(ops):
             b = self._icon_tool_button(icon_name, tip, slot, size=20)
@@ -834,6 +965,10 @@ class MainWindow(QMainWindow):
             ("align-top", "Align top edges", "top"),
             ("align-vcenter", "Align vertical centres", "vcenter"),
             ("align-bottom", "Align bottom edges", "bottom"),
+            ("distribute-h", "Distribute horizontally: equal gaps between three or more "
+             "shapes, left to right", "dist-h"),
+            ("distribute-v", "Distribute vertically: equal gaps between three or more "
+             "shapes, top to bottom", "dist-v"),
         ]
         for icon_name, tip, mode in align_icons:
             b = self._icon_tool_button(
@@ -953,6 +1088,43 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.sort_chk)
         lay.addWidget(self.unify_chk)
         lay.addWidget(self.color_chk)
+
+        weed_title = QLabel("WEEDING & PASSES")
+        weed_title.setObjectName("SectionTitle")
+        lay.addWidget(weed_title)
+        wg = QGridLayout()
+        wg.setHorizontalSpacing(6)
+        wg.setVerticalSpacing(6)
+        self.weed_border_chk = QCheckBox("Weed border")
+        self.weed_border_chk.setToolTip(
+            "Cut a rectangle around the artwork (per colour when separating passes) "
+            "so the waste vinyl peels away cleanly")
+        self.weed_margin_spin = self._mm_spin(0, 500, 2, 0.5, value=5.0)
+        self.units.register(self.weed_margin_spin, 0, 500, 2, 0.5, 5.0)
+        self.weed_margin_spin.setToolTip("Distance between the artwork and the weed border")
+        self.weed_h_chk = QCheckBox("Horizontal weed lines")
+        self.weed_h_chk.setToolTip(
+            "Cut lines between rows of text or objects wherever a line can run right "
+            "across the job without touching the artwork")
+        self.weed_v_chk = QCheckBox("Vertical weed lines")
+        self.weed_v_chk.setToolTip(
+            "Cut lines between characters or objects wherever a line can run from top "
+            "to bottom without touching the artwork")
+        plbl = QLabel("Passes"); plbl.setObjectName("Muted")
+        self.passes_spin = QSpinBox()
+        self.passes_spin.setRange(1, 10)
+        self.passes_spin.setValue(1)
+        self.passes_spin.setToolTip(
+            "Cut every contour this many times — for thick or hard media "
+            "that won't cut through in one pass")
+        wg.addWidget(self.weed_border_chk, 0, 0)
+        wg.addWidget(self.weed_margin_spin, 0, 1)
+        wg.addWidget(self.weed_h_chk, 1, 0, 1, 2)
+        wg.addWidget(self.weed_v_chk, 2, 0, 1, 2)
+        wg.addWidget(plbl, 3, 0)
+        wg.addWidget(self.passes_spin, 3, 1)
+        wg.setColumnStretch(1, 1)
+        lay.addLayout(wg)
 
         self.cutter_preview_btn = QPushButton(" Cutter preview / Production Manager…")
         self.cutter_preview_btn.setIcon(make_icon("preview"))
@@ -1113,6 +1285,12 @@ class MainWindow(QMainWindow):
         self.bold_chk.toggled.connect(self._on_text_prop_changed)
         self.italic_chk.toggled.connect(self._on_text_prop_changed)
         self.underline_chk.toggled.connect(self._on_text_prop_changed)
+        self.pt_side_combo.currentIndexChanged.connect(self._on_path_text_prop_changed)
+        self.pt_align_combo.currentIndexChanged.connect(self._on_path_text_prop_changed)
+        self.pt_pos_spin.valueChanged.connect(self._on_path_text_prop_changed)
+        self.pt_offset_spin.valueChanged.connect(self._on_path_text_prop_changed)
+        self.pt_flip_chk.toggled.connect(self._on_path_text_prop_changed)
+        self.pt_detach_btn.clicked.connect(self.detach_path_text)
         self.btn_smooth.clicked.connect(self.smooth_nodes)
         self.btn_corner.clicked.connect(self.corner_nodes)
         self.btn_del_node.clicked.connect(self.delete_selected_nodes)
@@ -1134,6 +1312,14 @@ class MainWindow(QMainWindow):
         self.sort_chk.toggled.connect(lambda c: self._on_setting_edited("sort", bool(c)))
         self.unify_chk.toggled.connect(lambda c: self._on_setting_edited("unify", bool(c)))
         self.color_chk.toggled.connect(lambda c: self._on_setting_edited("by_color", bool(c)))
+        self.weed_border_chk.toggled.connect(
+            lambda c: self._on_setting_edited("weed_border", bool(c)))
+        self.weed_margin_spin.valueChanged.connect(
+            lambda v: self._on_setting_edited("weed_margin", self.units.mm(self.weed_margin_spin)))
+        self.weed_h_chk.toggled.connect(lambda c: self._on_setting_edited("weed_lines_h", bool(c)))
+        self.weed_v_chk.toggled.connect(lambda c: self._on_setting_edited("weed_lines_v", bool(c)))
+        self.passes_spin.valueChanged.connect(
+            lambda v: self._on_setting_edited("cut_passes", int(v)))
         self.cutter_preview_btn.clicked.connect(self.open_cutter_preview)
         self.preview_btn.toggled.connect(self.toggle_preview)
         self.save_cut_btn.clicked.connect(self.save_cutter_file)
@@ -1200,8 +1386,20 @@ class MainWindow(QMainWindow):
         self.canvas.update()
         self.canvas.setFocus(Qt.OtherFocusReason)
 
+    def group_members(self, sid):
+        """Ids of every shape in ``sid``'s group (just ``[sid]`` if ungrouped)."""
+        sh = self.shape_by_id(sid)
+        gid = sh.get("group") if sh else None
+        if not gid:
+            return [sid]
+        return [s["id"] for s in self.doc["shapes"] if s.get("group") == gid]
+
     def set_selection(self, ids):
         wanted = set(ids)
+        groups = {s.get("group") for s in self.doc["shapes"] if s["id"] in wanted} - {None}
+        if groups:
+            # Picking any member of a group picks the whole group.
+            wanted |= {s["id"] for s in self.doc["shapes"] if s.get("group") in groups}
         self.selection = [s["id"] for s in self.doc["shapes"] if s["id"] in wanted]
         allowed = set(self.selection)
         self.sel_nodes = {n for n in self.sel_nodes if n[0] in allowed}
@@ -1258,6 +1456,7 @@ class MainWindow(QMainWindow):
         """Called after any committed document change."""
         self.dirty = True
         self._prune_selection()
+        self._sync_path_texts()
         if self.preview_on:
             self._refresh_preview()
         self._sync_shape_panel()
@@ -1270,6 +1469,7 @@ class MainWindow(QMainWindow):
     def on_live_change(self):
         """Called continuously during drags / typing; lighter than doc_changed."""
         self.dirty = True
+        self._sync_path_texts()
         if self.preview_on:
             self._refresh_preview()
         self._sync_shape_panel()
@@ -1333,11 +1533,14 @@ class MainWindow(QMainWindow):
         try:
             shapes = self.selected_shapes()
             n = len(shapes)
-            show_tool_opts = self.tool in ("rect", "polygon", "star")
+            editing_path_text = n == 1 and bool(shapes[0].get("path_text"))
+            show_tool_opts = (self.tool in ("rect", "polygon", "star")
+                              or (self.tool == "pathtext" and not editing_path_text))
             self.tool_options_box.setVisible(show_tool_opts)
             self.rect_tool_box.setVisible(self.tool == "rect")
             self.polygon_tool_box.setVisible(self.tool == "polygon")
             self.star_tool_box.setVisible(self.tool == "star")
+            self.pathtext_tool_box.setVisible(self.tool == "pathtext")
             self.shape_empty_lbl.setVisible(n == 0 and not show_tool_opts)
             self.shape_box.setVisible(n > 0 and not show_tool_opts)
             self.node_box.setVisible(n > 0 and self.tool == "node" and not show_tool_opts)
@@ -1419,6 +1622,21 @@ class MainWindow(QMainWindow):
                 self.bold_chk.setChecked(bool(single.get("bold", False)))
                 self.italic_chk.setChecked(bool(single.get("italic", False)))
                 self.underline_chk.setChecked(bool(single.get("underline", False)))
+            pt = single.get("path_text") if is_text else None
+            self.path_text_box.setVisible(bool(pt))
+            if pt:
+                self.pt_side_combo.setCurrentIndex(
+                    max(0, self.pt_side_combo.findData(pt.get("side", "outside"))))
+                self.pt_align_combo.setCurrentIndex(
+                    max(0, self.pt_align_combo.findData(pt.get("align", "center"))))
+                self.pt_pos_spin.setValue(float(pt.get("start", 0.0)) * 100.0)
+                self.units.set_mm(self.pt_offset_spin, float(pt.get("offset", 0.0)))
+                self.pt_flip_chk.setChecked(bool(pt.get("flip", False)))
+                src = self.shape_by_id(pt.get("source_id")) if pt.get("source_id") else None
+                self.pt_info.setText(
+                    f"On “{src.get('name', 'Shape')}”. Drag the ◆ handle or the text "
+                    "to slide it; editing the shape reshapes the text." if src else
+                    "Drag the ◆ handle or the text to slide it along its path.")
             has_nodes = bool(self.sel_nodes)
             self.btn_smooth.setEnabled(has_nodes)
             self.btn_corner.setEnabled(has_nodes)
@@ -1437,6 +1655,8 @@ class MainWindow(QMainWindow):
             self.layers.clear()
             for sh in reversed(self.doc["shapes"]):
                 text = sh.get("name") or "Shape"
+                if sh.get("group"):
+                    text += "   · grouped"
                 if sh.get("locked"):
                     text += "   · locked"
                 if not sh.get("visible", True):
@@ -1493,6 +1713,11 @@ class MainWindow(QMainWindow):
             self.sort_chk.setChecked(bool(s.get("sort", True)))
             self.unify_chk.setChecked(bool(s.get("unify", True)))
             self.color_chk.setChecked(bool(s.get("by_color", False)))
+            self.weed_border_chk.setChecked(bool(s.get("weed_border", False)))
+            self.units.set_mm(self.weed_margin_spin, float(s.get("weed_margin", 5.0)))
+            self.weed_h_chk.setChecked(bool(s.get("weed_lines_h", False)))
+            self.weed_v_chk.setChecked(bool(s.get("weed_lines_v", False)))
+            self.passes_spin.setValue(max(1, int(s.get("cut_passes", 1) or 1)))
             bidx = self.baud_combo.findData(int(s.get("baud", 9600)))
             self.baud_combo.setCurrentIndex(bidx if bidx >= 0 else 0)
             fidx = self.flow_combo.findData(s.get("flow", "none"))
@@ -1984,18 +2209,12 @@ class MainWindow(QMainWindow):
 
     def _reoutline_text(self, sh):
         try:
-            local = fonts.outline_text(
-                sh["text"], sh["font"], float(sh["size"]),
-                float(sh.get("tracking", 0.0)), float(sh.get("line_spacing", 1.2)),
-                width=float(sh.get("width", 1.0)),
-                bold=bool(sh.get("bold", False)),
-                italic=bool(sh.get("italic", False)),
-                underline=bool(sh.get("underline", False)))
+            subpaths = textpath.text_shape_subpaths(sh)
         except Exception as exc:  # noqa: BLE001
             self.show_status(f"Text error: {exc}")
             return False
-        from ..model import translate_subpaths
-        sh["subpaths"] = translate_subpaths(local, sh["x"], sh["y"])
+        sh["subpaths"] = subpaths
+        textpath.sync_anchor(sh)
         lines = sh["text"].splitlines()
         first = lines[0][:24] if lines else ""
         sh["name"] = ("Text: " + first) if first.strip() else "Text"
@@ -2083,13 +2302,145 @@ class MainWindow(QMainWindow):
             if sh.get("type") == "text":
                 sh["type"] = "path"
                 for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y",
-                          "width", "bold", "italic", "underline"):
+                          "width", "bold", "italic", "underline", "path_text"):
                     sh.pop(k, None)
                 base = sh.get("name") or "Text"
                 if not base.endswith("(curves)"):
                     sh["name"] = base + " (curves)"
                 changed = True
         return changed
+
+    # ------------------------------------------------------------------
+    # path text (text on a path / inside a shape)
+    # ------------------------------------------------------------------
+    def path_tool_options(self):
+        return {"side": self.pt_tool_side.currentData() or "outside",
+                "align": self.pt_tool_align.currentData() or "center"}
+
+    def _sync_path_texts(self):
+        """Re-flow path text whose source shape has been edited."""
+        shapes = self.doc.get("shapes", [])
+        if not any(s.get("path_text") for s in shapes):
+            return
+        by_id = {s["id"]: s for s in shapes}
+        for sh in shapes:
+            pt = sh.get("path_text")
+            if not pt or sh.get("type") != "text" or not pt.get("source_id"):
+                continue
+            src = by_id.get(pt["source_id"])
+            if src is None or src.get("type") == "text":
+                continue  # guide deleted: the text keeps its stored path
+            sig = textpath.path_signature(src.get("subpaths", []))
+            if sig == pt.get("source_sig"):
+                continue
+            pt["path"] = copy.deepcopy(src.get("subpaths", []))
+            pt["source_sig"] = sig
+            self._reoutline_text(sh)
+
+    def make_path_text(self, guide, at=None, side=None, align=None, text="Text"):
+        """Create a new path text object on ``guide`` (a shape) and select it."""
+        font_id = self.current_font_id()
+        if not font_id:
+            self.show_status("No fonts available. Add .ttf or .otf files to the fonts folder.")
+            return None
+        opts = self.path_tool_options()
+        style = self.text_style()
+        sh = model.make_text_shape(
+            text, font_id, style["size"], 0.0, 0.0, [],
+            tracking=style["tracking"], width=style["width"], bold=style["bold"],
+            italic=style["italic"], underline=style["underline"])
+        textpath.attach(sh, guide.get("subpaths", []), source_id=guide["id"],
+                        side=side or opts["side"], align=align or opts["align"], at=at)
+        if not self._reoutline_text(sh):
+            return None
+        self.push_undo()
+        self.doc["shapes"].append(sh)
+        self.set_selection([sh["id"]])
+        self.doc_changed()
+        return sh
+
+    def fit_text_to_path(self):
+        """Put the selected text on the outline of the other selected shape."""
+        shapes = self.selected_shapes()
+        texts = [s for s in shapes if s.get("type") == "text"]
+        guides = [s for s in shapes if s.get("type") != "text"]
+        if len(texts) != 1 or len(guides) != 1:
+            self.show_status("Select one text object and one shape or path, then choose Text on Path.")
+            return
+        sh, guide = texts[0], guides[0]
+        if textpath.PathMeasure.from_subpaths(guide.get("subpaths", [])) is None:
+            self.show_status("That shape has no outline to put text on.")
+            return
+        self.push_undo()
+        old = copy.deepcopy(sh)
+        prev = sh.get("path_text") or {}
+        textpath.attach(sh, guide.get("subpaths", []), source_id=guide["id"],
+                        side=prev.get("side", "outside"), align="center",
+                        offset=prev.get("offset", 0.0))
+        if not self._reoutline_text(sh):
+            sh.clear()
+            sh.update(old)
+            self.undo_stack.pop()
+            return
+        self.set_selection([sh["id"]])
+        self.doc_changed()
+        self.show_status("Text now follows the shape. Drag the ◆ handle to slide it; "
+                         "use Side and Flip in the Shape panel to move it inside or under.")
+
+    def detach_path_text(self):
+        shapes = self.selected_shapes()
+        if len(shapes) != 1 or not shapes[0].get("path_text"):
+            return
+        sh = shapes[0]
+        bb = model.subpaths_bbox(sh.get("subpaths", []))
+        self.push_undo()
+        sh.pop("path_text", None)
+        if bb:
+            sh["x"] = bb[0]
+            sh["y"] = (bb[1] + bb[3]) / 2.0 + float(sh.get("size", 10.0)) * 0.35
+        self._reoutline_text(sh)
+        self.doc_changed()
+        self.show_status("Text taken off its path.")
+
+    def _on_path_text_prop_changed(self, *_):
+        if self.updating:
+            return
+        shapes = self.selected_shapes()
+        if len(shapes) != 1 or not shapes[0].get("path_text"):
+            return
+        sh = shapes[0]
+        pt = sh["path_text"]
+        new = {
+            "side": self.pt_side_combo.currentData() or "outside",
+            "align": self.pt_align_combo.currentData() or "center",
+            "start": self.pt_pos_spin.value() / 100.0,
+            "offset": self.units.mm(self.pt_offset_spin),
+            "flip": self.pt_flip_chk.isChecked(),
+        }
+        if (new["side"] == pt.get("side") and new["align"] == pt.get("align")
+                and abs(new["start"] - float(pt.get("start", 0.0))) < 1e-6
+                and abs(new["offset"] - float(pt.get("offset", 0.0))) < 1e-9
+                and new["flip"] == bool(pt.get("flip", False))):
+            return
+        self.push_undo()
+        old = dict(pt)
+        pt.update(new)
+        if self._reoutline_text(sh):
+            self.doc_changed()
+        else:
+            pt.clear()
+            pt.update(old)
+            self._sync_shape_panel()
+
+    def slide_path_text(self, sh, start):
+        """Set the anchor of path text ``sh`` (fraction of its path) without undo."""
+        pt = sh.get("path_text")
+        if not pt:
+            return
+        pm = textpath.PathMeasure.from_subpaths(pt.get("path"))
+        closed = pm.closed if pm is not None else False
+        pt["start"] = textpath.clamp_start(start, closed)
+        self._reoutline_text(sh)
 
     # ==================================================================
     # node operations
@@ -2207,7 +2558,8 @@ class MainWindow(QMainWindow):
         removed = {s["id"] for s in shapes}
         before = sum(1 for s in self.doc["shapes"][:insert_orig_idx] if s["id"] in removed)
         remaining = [s for s in self.doc["shapes"] if s["id"] not in removed]
-        names = {"weld": "Weld", "subtract": "Subtract", "intersect": "Intersect"}
+        names = {"weld": "Weld", "subtract": "Subtract", "intersect": "Intersect",
+                 "exclude": "Exclude"}
         if subs:
             fill = top.get("fill")
             stroke = top.get("stroke")
@@ -2365,24 +2717,64 @@ class MainWindow(QMainWindow):
         self.doc_changed()
         self.show_status("Reversed cut direction of selected path(s).")
 
+    def _selection_units(self):
+        """Selected shapes bundled per group: ``[(shapes, bbox), ...]``."""
+        units = {}
+        order = []
+        for sh in self.selected_shapes():
+            key = sh.get("group") or sh["id"]
+            if key not in units:
+                units[key] = []
+                order.append(key)
+            units[key].append(sh)
+        out = []
+        for key in order:
+            boxes = [b for b in (model.subpaths_bbox(s.get("subpaths", []))
+                                 for s in units[key]) if b]
+            if boxes:
+                out.append((units[key], (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                         max(b[2] for b in boxes), max(b[3] for b in boxes))))
+        return out
+
+    def distribute_selection(self, axis):
+        """Equal gaps between three or more shapes (groups count as one)."""
+        units = self._selection_units()
+        if len(units) < 3:
+            self.show_status("Select three or more shapes to distribute them.")
+            return
+        lo, hi = (0, 2) if axis == "h" else (1, 3)
+        units.sort(key=lambda u: (u[1][lo] + u[1][hi]) / 2.0)
+        span = units[-1][1][hi] - units[0][1][lo]
+        total = sum(u[1][hi] - u[1][lo] for u in units)
+        gap = (span - total) / (len(units) - 1)
+        self.push_undo()
+        pos = units[0][1][lo]
+        for shapes, bb in units:
+            delta = pos - bb[lo]
+            if abs(delta) > 1e-9:
+                for sh in shapes:
+                    model.translate_shape(sh, delta if axis == "h" else 0.0,
+                                          delta if axis == "v" else 0.0)
+            pos += (bb[hi] - bb[lo]) + gap
+        self.doc_changed()
+        self.show_status(f"Distributed {len(units)} items with "
+                         f"{self.units.label(gap, 2)} gaps.")
+
     def align_selection(self, mode):
-        shapes = self.selected_shapes()
-        if len(shapes) < 2:
+        if mode in ("dist-h", "dist-v"):
+            self.distribute_selection(mode[-1])
+            return
+        units = self._selection_units()
+        if len(units) < 2:
             self.show_status("Select two or more shapes to align them.")
             return
-        items = []
-        for sh in shapes:
-            bb = model.subpaths_bbox(sh.get("subpaths", []))
-            if bb:
-                items.append((sh, bb))
-        if len(items) < 2:
-            return
+        items = units
         ux0 = min(b[0] for _, b in items)
         uy0 = min(b[1] for _, b in items)
         ux1 = max(b[2] for _, b in items)
         uy1 = max(b[3] for _, b in items)
         self.push_undo()
-        for sh, bb in items:
+        for group_shapes, bb in items:
             dx = dy = 0.0
             if mode == "left":
                 dx = ux0 - bb[0]
@@ -2397,7 +2789,8 @@ class MainWindow(QMainWindow):
             elif mode == "vcenter":
                 dy = (uy0 + uy1) / 2.0 - (bb[1] + bb[3]) / 2.0
             if dx or dy:
-                model.translate_shape(sh, dx, dy)
+                for sh in group_shapes:
+                    model.translate_shape(sh, dx, dy)
         self.doc_changed()
 
     def center_on_page(self):
@@ -2512,9 +2905,11 @@ class MainWindow(QMainWindow):
             return
         self.push_undo()
         new_ids = []
+        regroup = {}
         for sh in shapes:
             dup = model.clone_shape(sh, new_ids=True)
             dup["locked"] = False
+            self._regroup(dup, regroup)
             model.translate_shape(dup, 5.0, 5.0)
             self.doc["shapes"].append(dup)
             new_ids.append(dup["id"])
@@ -2524,6 +2919,182 @@ class MainWindow(QMainWindow):
         self.doc_changed()
         self.show_status(
             f"Duplicated {len(new_ids)} shape(s) (+{self.units.label(5.0, 1)} offset).")
+
+    @staticmethod
+    def _regroup(shape, mapping):
+        """Give a copied shape a fresh group id (shared by copies of one group)."""
+        gid = shape.get("group")
+        if gid:
+            if gid not in mapping:
+                mapping[gid] = model.new_id("g")
+            shape["group"] = mapping[gid]
+
+    # ------------------------------------------------------------------
+    # group / ungroup
+    # ------------------------------------------------------------------
+    def group_selection(self):
+        shapes = self.selected_shapes()
+        if len(shapes) < 2:
+            self.show_status("Select two or more shapes to group them.")
+            return
+        self.push_undo()
+        gid = model.new_id("g")
+        ids = {s["id"] for s in shapes}
+        for sh in shapes:
+            sh["group"] = gid
+        # Members become neighbours in the stacking order, at the level of
+        # the front-most member (as in other sign software).
+        doc_shapes = self.doc["shapes"]
+        top = max(i for i, s in enumerate(doc_shapes) if s["id"] in ids)
+        members = [s for s in doc_shapes if s["id"] in ids]
+        below = [s for s in doc_shapes[:top + 1] if s["id"] not in ids]
+        above = doc_shapes[top + 1:]
+        self.doc["shapes"] = below + members + above
+        self.doc_changed()
+        self.show_status(f"Grouped {len(shapes)} shapes. Click any of them to select the group; "
+                         "Ungroup (Ctrl+Shift+G) splits it again.")
+
+    def ungroup_selection(self):
+        shapes = [s for s in self.selected_shapes() if s.get("group")]
+        if not shapes:
+            self.show_status("The selection has no groups to ungroup.")
+            return
+        self.push_undo()
+        n = len({s["group"] for s in shapes})
+        for sh in shapes:
+            sh.pop("group", None)
+        self.doc_changed()
+        self.show_status(f"Ungrouped {n} group(s).")
+
+    # ------------------------------------------------------------------
+    # step and repeat / serialize
+    # ------------------------------------------------------------------
+    @staticmethod
+    def serialize_text(text, offset):
+        """Add ``offset`` to the last number in ``text``, keeping zero padding."""
+        import re
+        matches = list(re.finditer(r"\d+", text))
+        if not matches:
+            return text
+        m = matches[-1]
+        digits = m.group(0)
+        value = max(0, int(digits) + int(offset))
+        new = str(value).zfill(len(digits)) if digits.startswith("0") else str(value)
+        return text[:m.start()] + new + text[m.end():]
+
+    def step_and_repeat(self, columns=None, rows=None, gap_x=None, gap_y=None,
+                        serialize=None, increment=1):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select something to step and repeat.")
+            return
+        if columns is None:
+            from .dialogs import StepRepeatDialog
+            has_number = any(s.get("type") == "text" and any(ch.isdigit() for ch in s.get("text", ""))
+                             for s in shapes)
+            dlg = StepRepeatDialog(self, serialize_default=has_number)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            columns, rows, gap_x, gap_y, serialize, increment = dlg.values()
+        columns, rows = max(1, int(columns)), max(1, int(rows))
+        gap_x, gap_y = float(gap_x or 0.0), float(gap_y or 0.0)
+        if columns * rows < 2:
+            self.show_status("Step and Repeat needs at least two copies (columns × rows).")
+            return
+        bb = self._selection_bbox()
+        if bb is None:
+            return
+        step_x = (bb[2] - bb[0]) + gap_x
+        step_y = (bb[3] - bb[1]) + gap_y
+        self.push_undo()
+        new_ids = [s["id"] for s in shapes]
+        numbered = 0
+        index = 0
+        for r in range(rows):
+            for c in range(columns):
+                if r == 0 and c == 0:
+                    continue
+                index += 1
+                regroup = {}
+                for sh in shapes:
+                    dup = model.clone_shape(sh, new_ids=True)
+                    dup["locked"] = False
+                    self._regroup(dup, regroup)
+                    model.translate_shape(dup, c * step_x, r * step_y)
+                    if serialize and dup.get("type") == "text":
+                        new_text = self.serialize_text(dup.get("text", ""), index * increment)
+                        if new_text != dup.get("text"):
+                            dup["text"] = new_text
+                            self._reoutline_text(dup)
+                            numbered += 1
+                    self.doc["shapes"].append(dup)
+                    new_ids.append(dup["id"])
+        self.selection = new_ids
+        self.sel_nodes = set()
+        self._text_undo_pushed = False
+        self.doc_changed()
+        msg = f"Step and Repeat: {columns} × {rows} = {columns * rows} copies."
+        if serialize:
+            msg += f" Numbered {numbered} text object(s)." if numbered else \
+                " No numbers found in the selected text to serialize."
+        self.show_status(msg)
+
+    # ------------------------------------------------------------------
+    # shadow
+    # ------------------------------------------------------------------
+    def add_shadow(self, style=None, dx=None, dy=None, color=None, knockout=True):
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select the shapes or text to add a shadow to.")
+            return
+        if style is None:
+            from .dialogs import ShadowDialog
+            dlg = ShadowDialog(self)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            style, dx, dy, color, knockout = dlg.values()
+        subs = geometry.shadow_subpaths([s.get("subpaths", []) for s in shapes],
+                                        float(dx), float(dy), style=style, knockout=knockout)
+        if not subs:
+            self.show_status("The shadow came out empty — try a larger offset or turn off Cut out.")
+            return
+        self.push_undo()
+        shadow = model.make_shape(subpaths=subs, name="Block shadow" if style == "block"
+                                  else "Drop shadow", fill=color or "#475569", stroke=None,
+                                  stroke_width=0.0)
+        ids = {s["id"] for s in shapes}
+        lowest = min(i for i, s in enumerate(self.doc["shapes"]) if s["id"] in ids)
+        self.doc["shapes"].insert(lowest, shadow)
+        self.selection = [shadow["id"]]
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"{shadow['name']} added behind the selection as a separate colour "
+                         "(turn on Separate passes by colour to cut it as its own pass).")
+
+    # ------------------------------------------------------------------
+    # text case
+    # ------------------------------------------------------------------
+    def change_case(self, mode):
+        texts = [s for s in self.selected_shapes() if s.get("type") == "text"]
+        if not texts:
+            self.show_status("Select text to change its case.")
+            return
+        if self.text_timer.isActive():
+            # commit any typing still waiting to be applied first
+            self.text_timer.stop()
+            self._apply_text_edit()
+            texts = [s for s in self.selected_shapes() if s.get("type") == "text"]
+        if self.text_edit.hasFocus():
+            self.canvas.setFocus(Qt.OtherFocusReason)
+        conv = {"upper": str.upper, "lower": str.lower, "title": str.title}[mode]
+        changed = [s for s in texts if conv(s.get("text", "")) != s.get("text", "")]
+        if not changed:
+            return
+        self.push_undo()
+        for sh in changed:
+            sh["text"] = conv(sh.get("text", ""))
+            self._reoutline_text(sh)
+        self.doc_changed()
 
     def select_all(self):
         ids = [s["id"] for s in self.doc["shapes"] if s.get("visible", True) and not s.get("locked")]

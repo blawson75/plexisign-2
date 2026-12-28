@@ -10,7 +10,7 @@ from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QPainter, QPainterPat
                            QPainterPathStroker, QPen, QPolygonF, QTransform)
 from PySide6.QtWidgets import QApplication, QWidget
 
-from .. import cutters, fonts, geometry, model
+from .. import cutters, fonts, geometry, model, textpath
 from ..model import (ellipse_subpaths, flatten_cubic, iter_segments, line_subpaths, node,
                      rect_subpaths, subpaths_bbox, translate_subpaths)
 from . import theme
@@ -239,6 +239,9 @@ class CanvasWidget(QWidget):
                     p.drawRect(QRectF(min(x0, x1), min(y0, y1), w, h))
             elif tool == "ellipse":
                 p.drawEllipse(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+            elif tool == "arrow":
+                if abs(x1 - x0) > 1e-6 and abs(y1 - y0) > 1e-6:
+                    p.drawPath(subpaths_to_qpath(model.arrow_subpaths(x0, y0, x1, y1)))
             elif tool in ("polygon", "star"):
                 dx, dy = x1 - x0, y1 - y0
                 if self._shift_active():
@@ -305,6 +308,8 @@ class CanvasWidget(QWidget):
         contours = tp.get("contours", [])
         show_numbers = len(contours) <= 40
         for c in contours:
+            if c.get("repeat", 1) > 1:
+                continue  # repeated passes share the first pass's marker
             color = self._preview_color(c, colors)
             # keep marker numbers legible even on very light pass colours
             lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
@@ -471,8 +476,10 @@ class CanvasWidget(QWidget):
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawPath(subpaths_to_qpath(sh["subpaths"]))
+        self._paint_path_text_guides(p, accent)
 
         if tool != "select":
+            self._paint_path_text_handle(p, accent)
             return
         bb = self.selection_bbox()
         if bb is None:
@@ -511,6 +518,8 @@ class CanvasWidget(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(accent)
                 p.drawEllipse(QPointF(cx, cy), rd, rd)
+        # the path-text slide handle sits on top of the resize handles
+        self._paint_path_text_handle(p, accent)
 
     # ------------------------------------------------------------------
     # hit testing
@@ -746,11 +755,13 @@ class CanvasWidget(QWidget):
             self._press_node(w, event.modifiers())
         elif tool == "pen":
             self._press_pen(w, event.modifiers())
-        elif tool in ("rect", "ellipse", "line", "polygon", "star"):
+        elif tool in ("rect", "ellipse", "line", "polygon", "star", "arrow"):
             self.drag = {"kind": "create", "start": (w.x(), w.y()), "cur": (w.x(), w.y()), "tool": tool}
             self.update()
         elif tool == "text":
             self._press_text(w)
+        elif tool == "pathtext":
+            self._press_pathtext(w)
 
     def _press_text(self, w):
         """Edit an existing text object, otherwise place a new one."""
@@ -797,6 +808,142 @@ class CanvasWidget(QWidget):
         mw.focus_text_edit(select_all=True)
         mw.show_status("Text placed — type to replace it, then pick a font, size and tracking in the Shape panel.")
 
+    # ------------------------------------------------------------------
+    # path text
+    # ------------------------------------------------------------------
+    def _press_pathtext(self, w):
+        """Path Text tool: slide existing path text, or put new text on a shape."""
+        mw = self.mw
+        hit = self.hit_shape(w)
+        sh = mw.shape_by_id(hit) if hit is not None else None
+        if sh is not None and sh.get("path_text"):
+            mw.set_selection([sh["id"]])
+            self._start_path_text_slide(sh, w)
+            mw.show_status("Drag to slide the text along its path.")
+            return
+        if sh is None or sh.get("type") == "text":
+            guide = self._outline_near(w)
+            if guide is None:
+                mw.show_status("Click on a shape or path to put text on it.")
+                return
+            sh = guide
+        if textpath.PathMeasure.from_subpaths(sh.get("subpaths", [])) is None:
+            mw.show_status("That shape has no outline to put text on.")
+            return
+        new = mw.make_path_text(sh, at=(w.x(), w.y()))
+        if new is None:
+            return
+        mw.set_tool("select")
+        mw.focus_text_edit(select_all=True)
+        mw.show_status("Path text placed — type to replace it. Drag the ◆ handle to slide "
+                       "it along the shape; Side, Flip and Distance are in the Shape panel.")
+
+    def _outline_near(self, w):
+        """Topmost non-text shape whose outline passes near ``w``."""
+        tol = self._n(8)
+        stroker = QPainterPathStroker()
+        stroker.setWidth(tol * 2)
+        for shape in reversed(self.mw.doc["shapes"]):
+            if not shape.get("visible", True) or shape.get("locked") or shape.get("type") == "text":
+                continue
+            path = subpaths_to_qpath(shape.get("subpaths", []))
+            if not path.isEmpty() and stroker.createStroke(path).contains(w):
+                return shape
+        return None
+
+    def _overlay_path_text(self):
+        """The single selected path text shape, if handles should show for it."""
+        if self.mw.tool not in ("select", "pathtext"):
+            return None
+        shapes = self.mw.selected_shapes()
+        if len(shapes) != 1 or not shapes[0].get("path_text"):
+            return None
+        return shapes[0]
+
+    def _path_text_handle_at(self, w):
+        sh = self._overlay_path_text()
+        if sh is None:
+            return None
+        ap = textpath.anchor_point(sh["path_text"])
+        if ap is None:
+            return None
+        if math.hypot(w.x() - ap[0], w.y() - ap[1]) <= self._n(8):
+            return sh
+        return None
+
+    def _start_path_text_slide(self, sh, w):
+        pm = textpath.PathMeasure.from_subpaths(sh["path_text"].get("path"))
+        if pm is None or pm.length < 1e-9:
+            return
+        start = float(sh["path_text"].get("start", 0.0))
+        self.drag = {
+            "kind": "path-text-slide", "sid": sh["id"], "pm": pm,
+            "last_s": pm.project(w.x(), w.y()), "pos": start * pm.length,
+            "orig": {sh["id"]: copy.deepcopy(sh)}, "undo": False, "moved": False,
+        }
+        self.update()
+
+    def _drag_path_text(self, w):
+        d = self.drag
+        mw = self.mw
+        sh = mw.shape_by_id(d["sid"])
+        if sh is None or not sh.get("path_text"):
+            return
+        pm = d["pm"]
+        L = pm.length
+        s_now = pm.project(w.x(), w.y())
+        delta = s_now - d["last_s"]
+        if pm.closed:
+            # take the short way round when crossing the path's seam
+            if delta > L / 2.0:
+                delta -= L
+            elif delta < -L / 2.0:
+                delta += L
+        d["last_s"] = s_now
+        if abs(delta) < 1e-9:
+            return
+        self._ensure_undo(d)
+        d["moved"] = True
+        d["pos"] += delta
+        if not pm.closed:
+            d["pos"] = max(0.0, min(L, d["pos"]))
+        mw.slide_path_text(sh, d["pos"] / L)
+        mw.on_live_change()
+        mw.set_status_override(
+            f"Path text position  {sh['path_text']['start'] * 100.0:.1f}%")
+
+    def _paint_path_text_guides(self, p, accent):
+        sh = self._overlay_path_text()
+        if sh is None:
+            return
+        pt = sh["path_text"]
+        gp = QPen(QColor(37, 99, 235, 150))
+        gp.setCosmetic(True)
+        gp.setWidthF(1.0)
+        gp.setStyle(Qt.DashLine)
+        p.setPen(gp)
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(subpaths_to_qpath(pt.get("path", [])))
+
+    def _paint_path_text_handle(self, p, accent):
+        sh = self._overlay_path_text()
+        if sh is None:
+            return
+        ap = textpath.anchor_point(sh["path_text"])
+        if ap is None:
+            return
+        x, y, tx, ty = ap
+        r = self._n(6.0)
+        # diamond aligned with the path direction
+        pts = [QPointF(x + tx * r, y + ty * r), QPointF(x - ty * r, y + tx * r),
+               QPointF(x - tx * r, y - ty * r), QPointF(x + ty * r, y - tx * r)]
+        hp = QPen(QColor("#ffffff"))
+        hp.setCosmetic(True)
+        hp.setWidthF(1.5)
+        p.setPen(hp)
+        p.setBrush(accent)
+        p.drawPolygon(QPolygonF(pts))
+
     def _shift_active(self, mods=Qt.NoModifier):
         """True while Shift is held, even if a move event omits the modifier."""
         if mods & Qt.ShiftModifier or self._shift_key_down:
@@ -806,6 +953,10 @@ class CanvasWidget(QWidget):
     def _press_select(self, w, mods):
         shift = self._shift_active(mods)
         mw = self.mw
+        pt_hit = self._path_text_handle_at(w)
+        if pt_hit is not None:
+            self._start_path_text_slide(pt_hit, w)
+            return
         corner_hit = self._corner_handle_at(w)
         if corner_hit is not None:
             idx, info = corner_hit
@@ -848,7 +999,8 @@ class CanvasWidget(QWidget):
         if hit is not None:
             if shift:
                 if hit in mw.selection:
-                    mw.set_selection([i for i in mw.selection if i != hit])
+                    drop = set(mw.group_members(hit))
+                    mw.set_selection([i for i in mw.selection if i not in drop])
                 else:
                     mw.set_selection(mw.selection + [hit])
             else:
@@ -1029,6 +1181,8 @@ class CanvasWidget(QWidget):
             self._rotate_selected(w, self._shift_active(mods))
         elif kind == "corner-radius":
             self._drag_corner_radius(w)
+        elif kind == "path-text-slide":
+            self._drag_path_text(w)
         elif kind == "node-move":
             self._move_nodes(w)
         elif kind == "node-handle":
@@ -1060,6 +1214,8 @@ class CanvasWidget(QWidget):
             if sh.get("type") == "text":
                 sh["x"] = new["x"]
                 sh["y"] = new["y"]
+                if "path_text" in new:
+                    sh["path_text"] = new["path_text"]
         mw.on_live_change()
 
     def _scale_selected(self, w, shift):
@@ -1307,7 +1463,7 @@ class CanvasWidget(QWidget):
                 mw.set_selection([d["collapse"]])
             self.update()
             return
-        if kind in ("scale", "rotate", "corner-radius"):
+        if kind in ("scale", "rotate", "corner-radius", "path-text-slide"):
             self.drag = None
             mw.set_status_override(None)
             if d["moved"]:
@@ -1369,6 +1525,13 @@ class CanvasWidget(QWidget):
                 shape = model.make_shape(subpaths=ellipse_subpaths(cx, cy, rx, ry), name="Ellipse",
                                          fill=model.DEFAULT_FILL, stroke=model.DEFAULT_STROKE,
                                          stroke_width=model.DEFAULT_STROKE_WIDTH)
+        elif tool == "arrow":
+            if abs(dx) >= 0.5 and abs(dy) >= 0.5:
+                shape = model.make_shape(subpaths=model.arrow_subpaths(x0, y0, x1, y1),
+                                         name="Arrow", fill=model.DEFAULT_FILL,
+                                         stroke=model.DEFAULT_STROKE,
+                                         stroke_width=model.DEFAULT_STROKE_WIDTH,
+                                         shape_kind="arrow")
         elif tool in ("polygon", "star"):
             if shift:
                 side = max(abs(dx), abs(dy))
@@ -1611,6 +1774,12 @@ class CanvasWidget(QWidget):
             if key == Qt.Key_D:
                 mw.duplicate_selection()
                 return
+            if key == Qt.Key_G:
+                if mods & Qt.ShiftModifier:
+                    mw.ungroup_selection()
+                else:
+                    mw.group_selection()
+                return
             super().keyPressEvent(event)
             return
         if mods & (Qt.AltModifier | Qt.MetaModifier):
@@ -1619,10 +1788,13 @@ class CanvasWidget(QWidget):
         if key == Qt.Key_F:
             mw.fit_view()
             return
+        if key == Qt.Key_T and mods & Qt.ShiftModifier:
+            mw.set_tool("pathtext")
+            return
         keymap = {
             Qt.Key_V: "select", Qt.Key_A: "node", Qt.Key_P: "pen", Qt.Key_R: "rect",
             Qt.Key_E: "ellipse", Qt.Key_G: "polygon", Qt.Key_S: "star",
-            Qt.Key_L: "line", Qt.Key_T: "text",
+            Qt.Key_L: "line", Qt.Key_T: "text", Qt.Key_W: "arrow",
         }
         if key in keymap:
             mw.set_tool(keymap[key])
@@ -1665,7 +1837,7 @@ class CanvasWidget(QWidget):
                         sh["corner_radius"] = d["orig_radius"]
             if d.get("undo") and mw.undo_stack:
                 mw.undo_stack.pop()
-        elif kind in ("move", "scale", "rotate", "node-move"):
+        elif kind in ("move", "scale", "rotate", "node-move", "path-text-slide"):
             orig = d.get("orig") or {}
             for sid, orig_shape in orig.items():
                 sh = mw.shape_by_id(sid)
@@ -1700,8 +1872,18 @@ class CanvasWidget(QWidget):
         if self.space_down:
             self._set_cursor(Qt.OpenHandCursor)
             return
-        if tool in ("rect", "ellipse", "line", "polygon", "star", "text"):
+        if tool in ("rect", "ellipse", "line", "polygon", "star", "arrow", "text"):
             self._set_cursor(Qt.CrossCursor)
+            return
+        if tool == "pathtext":
+            hit = self.hit_shape(w)
+            sh = self.mw.shape_by_id(hit) if hit is not None else None
+            if sh is not None and sh.get("path_text"):
+                self._set_cursor(Qt.SizeHorCursor)
+            elif sh is not None and sh.get("type") != "text":
+                self._set_cursor(Qt.IBeamCursor)
+            else:
+                self._set_cursor(Qt.CrossCursor)
             return
         if tool == "pen":
             if self._pen_handle_at(w) is not None:
@@ -1710,6 +1892,9 @@ class CanvasWidget(QWidget):
                 self._set_cursor(Qt.CrossCursor)
             return
         if tool == "select":
+            if self._path_text_handle_at(w) is not None:
+                self._set_cursor(Qt.SizeHorCursor)
+                return
             if self._corner_handle_at(w) is not None:
                 self._set_cursor(Qt.PointingHandCursor)
                 return

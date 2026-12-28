@@ -923,6 +923,240 @@ class FormatTests(unittest.TestCase):
             self.assertFalse(sh["underline"])
 
 
+class SignToolsTests(unittest.TestCase):
+    """Exclude, shadows, arrows, weeding aids and multi-pass cutting."""
+
+    def _area(self, subs):
+        g = geometry.evenodd_geometry(subs)
+        return 0.0 if g is None else g.area
+
+    def test_exclude_keeps_only_non_overlapping_areas(self):
+        a = rect_subpaths(0, 0, 20, 20)
+        b = rect_subpaths(10, 0, 20, 20)
+        subs = geometry.boolean_op("exclude", [a, b])
+        self.assertAlmostEqual(self._area(subs), 400.0, delta=0.5)  # 2 × (10×20)
+        bb = subpaths_bbox(subs)
+        self.assertAlmostEqual(bb[0], 0, places=3)
+        self.assertAlmostEqual(bb[2], 30, places=3)
+
+    def test_drop_and_block_shadows(self):
+        sq = rect_subpaths(0, 0, 10, 10)
+        drop = geometry.shadow_subpaths([sq], 3, 4, "drop", knockout=False)
+        self.assertEqual(subpaths_bbox(drop), (3.0, 4.0, 13.0, 14.0))
+        cut = geometry.shadow_subpaths([sq], 3, 4, "drop", knockout=True)
+        self.assertAlmostEqual(self._area(cut), 100 - 7 * 6, delta=0.01)
+        block = geometry.shadow_subpaths([sq], 5, 5, "block", knockout=False)
+        # square swept by (5, 5): its area plus (width across the sweep ×
+        # sweep length) = 100 + (20 / √2) × (5√2) = 200
+        self.assertAlmostEqual(self._area(block), 200.0, delta=0.5)
+        self.assertEqual(subpaths_bbox(block), (0.0, 0.0, 15.0, 15.0))
+        self.assertEqual(len(block), 1)  # one solid outline, no slivers
+        knocked = geometry.shadow_subpaths([sq], 5, 5, "block", knockout=True)
+        self.assertAlmostEqual(self._area(knocked), self._area(block) - 100, delta=0.5)
+        self.assertEqual(geometry.shadow_subpaths([[]], 1, 1), [])
+
+    def test_arrow_points_the_way_it_was_dragged(self):
+        right = model.arrow_subpaths(0, 0, 100, 40)
+        nodes = right[0]["nodes"]
+        self.assertEqual(len(nodes), 7)
+        tip = max(nodes, key=lambda n: n["x"])
+        self.assertEqual((tip["x"], tip["y"]), (100.0, 20.0))
+        self.assertEqual(subpaths_bbox(right), (0.0, 0.0, 100.0, 40.0))
+        left = model.arrow_subpaths(100, 0, 0, 40)
+        tip = min(left[0]["nodes"], key=lambda n: n["x"])
+        self.assertEqual((tip["x"], tip["y"]), (0.0, 20.0))
+
+    def _letters(self):
+        return [rect_shape(10, 10, 20, 10), rect_shape(40, 10, 20, 10),
+                rect_shape(10, 30, 20, 10), rect_shape(40, 30, 20, 10)]
+
+    def test_weed_border_and_lines(self):
+        shapes = self._letters()
+        page = {"w": 200, "h": 200}
+        tp = cutters.build_toolpath(shapes, page, {
+            "weed_border": True, "weed_margin": 4, "weed_lines_h": True, "weed_lines_v": True})
+        weeds = [c for c in tp["contours"] if c.get("weed")]
+        art = [c for c in tp["contours"] if not c.get("weed")]
+        self.assertEqual(len(art), 4)
+        # weeding is cut after the artwork
+        self.assertTrue(all(c["order"] > a["order"] for c in weeds for a in art))
+        border = [c for c in weeds if c["closed"]]
+        self.assertEqual(len(border), 1)
+        xs = [p[0] for p in border[0]["points"]]
+        ys = [p[1] for p in border[0]["points"]]
+        self.assertEqual((min(xs), min(ys), max(xs), max(ys)), (6, 6, 64, 44))
+        lines = [c for c in weeds if not c["closed"]]
+        horizontal = [c for c in lines if c["points"][0][1] == c["points"][1][1]]
+        vertical = [c for c in lines if c["points"][0][0] == c["points"][1][0]]
+        self.assertEqual([c["points"][0][1] for c in horizontal], [25.0])
+        self.assertEqual([c["points"][0][0] for c in vertical], [35.0])
+        self.assertEqual(sorted(p[0] for p in horizontal[0]["points"]), [6, 64])
+        # a bar spanning both columns blocks the vertical line
+        tp = cutters.build_toolpath(shapes + [rect_shape(10, 50, 50, 5)], page,
+                                    {"weed_lines_v": True})
+        self.assertFalse([c for c in tp["contours"] if c.get("weed")])
+        # per colour pass when separating colours
+        red = [rect_shape(10, 10, 10, 10, fill="#ff0000"), rect_shape(100, 100, 10, 10, fill="#0000ff")]
+        tp = cutters.build_toolpath(red, page, {"weed_border": True, "weed_margin": 2,
+                                                "by_color": True})
+        borders = [c for c in tp["contours"] if c.get("weed")]
+        self.assertEqual(len(borders), 2)
+        self.assertEqual({c["color"] for c in borders}, {"#ff0000", "#0000ff"})
+        out = cutters.generate_output(tp, page, {"weed_border": True, "by_color": True})
+        self.assertIn("SP2;", out)
+
+    def test_multi_pass_cutting_repeats_each_contour(self):
+        shapes = [rect_shape(10, 10, 20, 10),
+                  make_shape(subpaths=model.line_subpaths(50, 50, 80, 50), fill=None,
+                             stroke="#000000")]
+        page = {"w": 200, "h": 200}
+        one = cutters.build_toolpath(shapes, page)
+        three = cutters.build_toolpath(shapes, page, {"cut_passes": 3})
+        self.assertEqual(three["stats"]["contours"], 6)
+        self.assertAlmostEqual(three["stats"]["cut_length_mm"],
+                               one["stats"]["cut_length_mm"] * 3, places=2)
+        self.assertAlmostEqual(three["stats"]["travel_length_mm"],
+                               one["stats"]["travel_length_mm"], places=2)
+        reps = [c.get("repeat", 1) for c in three["contours"]]
+        self.assertEqual(reps, [1, 2, 3, 1, 2, 3])
+        line_passes = [c["points"] for c in three["contours"] if not c["closed"]]
+        self.assertEqual(line_passes[1], list(reversed(line_passes[0])))  # back and forth
+        out = cutters.generate_output(three, page, {"cut_passes": 3})
+        self.assertEqual(out.count("PD"), 6)
+        # nonsense values fall back safely
+        self.assertEqual(cutters.build_toolpath(shapes, page, {"cut_passes": "x"})
+                         ["stats"]["contours"], 2)
+
+    def test_new_cut_settings_persist_in_preferences(self):
+        from plexisign import preferences
+        for key in ("weed_border", "weed_margin", "weed_lines_h", "weed_lines_v", "cut_passes"):
+            self.assertIn(key, preferences.PERSISTENT_SETTINGS_KEYS)
+            self.assertIn(key, model.DEFAULT_SETTINGS)
+            self.assertIn(key, cutters.DEFAULT_SETTINGS)
+
+
+class PathTextTests(unittest.TestCase):
+    """Text laid out along a path or inside a shape (plexisign.textpath)."""
+
+    CX, CY, R = 100.0, 100.0, 50.0
+
+    def setUp(self):
+        from plexisign import textpath
+        self.tp = textpath
+        self.font = fonts.list_fonts()[0]["id"]
+        self.circle = ellipse_subpaths(self.CX, self.CY, self.R, self.R)
+
+    def _text(self, text="HELLO", size=10, **opts):
+        sh = make_text_shape(text, self.font, size, 0, 0, [])
+        self.tp.attach(sh, opts.pop("guide", self.circle), **opts)
+        sh["subpaths"] = self.tp.text_shape_subpaths(sh)
+        return sh
+
+    def _radii(self, subs):
+        return [math.hypot(nd["x"] - self.CX, nd["y"] - self.CY)
+                for sub in subs for nd in sub["nodes"]]
+
+    def test_closed_guides_are_walked_clockwise(self):
+        ccw = model.reverse_subpath(self.circle[0])
+        for subs in (self.circle, [ccw]):
+            pts, closed = self.tp.guide_polyline(subs)
+            self.assertTrue(closed)
+            self.assertGreater(self.tp._signed_area(pts), 0)
+
+    def test_measure_point_and_projection_round_trip(self):
+        pm = self.tp.PathMeasure.from_subpaths(self.circle)
+        self.assertAlmostEqual(pm.length, 2 * math.pi * self.R, delta=0.5)
+        for frac in (0.1, 0.37, 0.8):
+            x, y, tx, ty = pm.point_at(frac * pm.length)
+            self.assertAlmostEqual(math.hypot(x - self.CX, y - self.CY), self.R, delta=0.05)
+            self.assertAlmostEqual(math.hypot(tx, ty), 1.0, places=6)
+            self.assertAlmostEqual(pm.project(x, y), frac * pm.length, delta=0.05)
+        # closed paths wrap; open paths extend straight past their ends
+        self.assertAlmostEqual(pm.point_at(pm.length + 3)[0], pm.point_at(3)[0], places=6)
+        line = self.tp.PathMeasure.from_subpaths(model.line_subpaths(0, 0, 10, 0))
+        self.assertEqual(line.point_at(15)[:2], (15.0, 0.0))
+        self.assertEqual(line.point_at(-5)[:2], (-5.0, 0.0))
+
+    def test_outside_inside_and_flip_place_text_on_the_right_side(self):
+        tol = 0.6
+        top = self._text(side="outside")  # default start: top of the circle
+        r = self._radii(top["subpaths"])
+        self.assertGreaterEqual(min(r), self.R - tol)
+        self.assertLess(subpaths_bbox(top["subpaths"])[3], self.CY)
+
+        inside = self._text(side="inside")
+        r = self._radii(inside["subpaths"])
+        self.assertLessEqual(max(r), self.R + tol)
+        self.assertLess(min(r), self.R - 5)
+        self.assertLess(subpaths_bbox(inside["subpaths"])[3], self.CY)
+
+        # Flip keeps the side but reverses reading direction (bottom text).
+        for side, outside in (("outside", True), ("inside", False)):
+            bottom = self._text(side=side, flip=True, start=0.5)
+            bb = subpaths_bbox(bottom["subpaths"])
+            self.assertGreater(bb[1], self.CY)
+            r = self._radii(bottom["subpaths"])
+            if outside:
+                self.assertGreaterEqual(min(r), self.R - tol)
+            else:
+                self.assertLessEqual(max(r), self.R + tol)
+
+    def test_text_reads_left_to_right_and_distance_moves_it_away(self):
+        sh = make_text_shape("IL", self.font, 10, 0, 0, [])
+        layout = fonts.layout_glyphs("IL", self.font, 10)
+        self.assertEqual(len(layout["lines"][0]["glyphs"]), 2)
+        self.assertGreater(layout["cap_height"], 4)
+        self.tp.attach(sh, self.circle, side="outside")
+        subs = self.tp.text_shape_subpaths(sh)
+        first = subpaths_bbox(subs[:1])
+        last = subpaths_bbox(subs[-1:])
+        self.assertLess(first[0], last[0])  # "I" left of "L" on top of circle
+        near = min(self._radii(subs))
+        sh["path_text"]["offset"] = 4.0
+        far = min(self._radii(self.tp.text_shape_subpaths(sh)))
+        self.assertAlmostEqual(far - near, 4.0, delta=0.3)
+
+    def test_sliding_start_moves_text_along_path_and_alignment(self):
+        a = self._text(start=0.0)
+        b = self._text(start=0.25)
+        ba, bb_ = subpaths_bbox(a["subpaths"]), subpaths_bbox(b["subpaths"])
+        # a quarter turn clockwise from the top is the right-hand side
+        self.assertGreater((bb_[0] + bb_[2]) / 2, (ba[0] + ba[2]) / 2 + 30)
+        # alignment on an open path: center straddles the anchor
+        guide = model.line_subpaths(0, 50, 200, 50)
+        c = self._text(guide=guide, start=0.5, align="center")
+        bb = subpaths_bbox(c["subpaths"])
+        self.assertAlmostEqual((bb[0] + bb[2]) / 2, 100, delta=1.5)
+        self.assertLess(bb[3], 50.5)  # above the line
+        left = self._text(guide=guide, start=0.5, align="left")
+        self.assertAlmostEqual(subpaths_bbox(left["subpaths"])[0], 100, delta=1.5)
+        below = self._text(guide=guide, start=0.5, side="inside")
+        self.assertGreater(subpaths_bbox(below["subpaths"])[1], 49.5)
+        # anchor point / x,y follow the start
+        self.assertAlmostEqual(c["x"], 100, places=3)
+        self.assertAlmostEqual(c["y"], 50, places=3)
+
+    def test_multiline_underline_and_translate(self):
+        one = self._text("AB")
+        two = self._text("AB\nCD")
+        self.assertGreater(len(two["subpaths"]), len(one["subpaths"]))
+        ul = make_text_shape("AB", self.font, 10, 0, 0, [], underline=True)
+        self.tp.attach(ul, self.circle)
+        self.assertGreater(len(self.tp.text_shape_subpaths(ul)), len(one["subpaths"]))
+        sh = self._text("AB")
+        before = subpaths_bbox(sh["path_text"]["path"])
+        model.translate_shape(sh, 10, -5)
+        after = subpaths_bbox(sh["path_text"]["path"])
+        self.assertAlmostEqual(after[0], before[0] + 10, places=6)
+        self.assertAlmostEqual(after[1], before[1] - 5, places=6)
+        relaid = self.tp.text_shape_subpaths(sh)
+        self.assertAlmostEqual(subpaths_bbox(relaid)[0], subpaths_bbox(sh["subpaths"])[0],
+                               delta=1e-6)
+        # still valid cut geometry
+        tp = cutters.build_toolpath([sh], {"w": 600, "h": 600}, dict(model.DEFAULT_SETTINGS))
+        self.assertGreaterEqual(tp["stats"]["contours"], 2)
+
+
 class ColorPassTests(unittest.TestCase):
     def _doc(self):
         doc = new_document(300, 200)

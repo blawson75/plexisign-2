@@ -268,6 +268,23 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setFont(f)
         p.setPen(QColor(color))
         p.drawText(QRectF(0, 0, 24, 24), Qt.AlignCenter, "T")
+    elif name in ("pathtext", "text-path"):
+        # Letters standing on a curved path.
+        curve = QPainterPath()
+        curve.moveTo(3, 20.5)
+        curve.quadTo(12, 7.5, 21, 20.5)
+        p.drawPath(curve)
+        f = QFont("DejaVu Sans", 1)
+        f.setPixelSize(9)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor(color))
+        for x, y, ang, ch in ((6.2, 12.6, -42, "A"), (12, 9.2, 0, "B"), (17.8, 12.6, 42, "C")):
+            p.save()
+            p.translate(x, y)
+            p.rotate(ang)
+            p.drawText(QRectF(-4.5, -6, 9, 9), Qt.AlignCenter, ch)
+            p.restore()
     elif name in ("undo", "redo"):
         p.save()
         if name == "redo":
@@ -353,6 +370,56 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(color))
         p.drawPath(a.intersected(b))
+    elif name == "exclude":
+        a = QPainterPath()
+        a.addRoundedRect(QRectF(4, 5, 11.5, 12), 1.8, 1.8)
+        b = QPainterPath()
+        b.addRoundedRect(QRectF(9, 8.5, 11.5, 12), 1.8, 1.8)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawPath(a.united(b).subtracted(a.intersected(b)))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(_pen(color, 1.2))
+        p.drawPath(a.intersected(b))
+    elif name in ("group", "ungroup"):
+        if name == "group":
+            p.setPen(QPen(QColor(color), 1.2, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawRect(QRectF(2.5, 2.5, 19, 19))
+            p.setPen(_pen(color))
+            p.drawRect(QRectF(5.5, 5.5, 7, 7))
+            p.drawEllipse(QRectF(11.5, 11.5, 7, 7))
+        else:
+            p.drawRect(QRectF(3, 3, 8, 8))
+            p.drawEllipse(QRectF(13, 13, 8, 8))
+            p.setPen(QPen(QColor(color), 1.2, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawRect(QRectF(1.5, 1.5, 11, 11))
+            p.drawRect(QRectF(11.5, 11.5, 11, 11))
+    elif name == "shadow":
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.setOpacity(0.45)
+        p.drawRoundedRect(QRectF(8, 8, 12, 12), 1.5, 1.5)
+        p.setOpacity(1.0)
+        p.setBrush(QColor(checked_color) if color == checked_color else QColor("#ffffff"))
+        p.setPen(_pen(color))
+        p.drawRoundedRect(QRectF(4, 4, 12, 12), 1.5, 1.5)
+    elif name == "step-repeat":
+        for r in range(2):
+            for c in range(3):
+                p.drawRect(QRectF(3 + c * 6.5, 6 + r * 7, 4.5, 5))
+    elif name in ("distribute-h", "distribute-v"):
+        p.save()
+        if name == "distribute-v":
+            p.translate(24, 0)
+            p.rotate(90)
+        line(3.5, 4, 3.5, 20)
+        line(20.5, 4, 20.5, 20)
+        p.setBrush(QColor(color)); p.setPen(Qt.NoPen)
+        p.drawRect(QRectF(6, 8, 3.5, 8)); p.drawRect(QRectF(10.25, 6, 3.5, 12))
+        p.drawRect(QRectF(14.5, 9, 3.5, 6))
+        p.restore()
+    elif name == "arrow":
+        poly([(3, 9.5), (13, 9.5), (13, 5), (21, 12), (13, 19), (13, 14.5), (3, 14.5)])
     elif name == "outline":
         p.drawRoundedRect(QRectF(4, 4, 16, 16), 2.5, 2.5)
         p.setPen(_pen(color, 1.5))

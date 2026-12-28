@@ -156,6 +156,10 @@ DEFAULT_SETTINGS = {
     "job_rotate": 0, "job_mirror_h": False, "job_mirror_v": False,
     "job_scale": 1.0, "job_x": None, "job_y": None,
     "copies": 1, "copy_spacing_x": 0.0, "copy_spacing_y": 0.0,
+    # Weeding aids and repeated cutting.
+    "weed_border": False, "weed_margin": 5.0,
+    "weed_lines_h": False, "weed_lines_v": False,
+    "cut_passes": 1,
 }
 
 
@@ -211,6 +215,59 @@ def _rotate_start(points, target):
     if best == 0:
         return points
     return points[best:] + points[:best]
+
+
+def _merge_intervals(intervals):
+    merged = []
+    for lo, hi in sorted(intervals):
+        if merged and lo <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return merged
+
+
+def weed_contours(contours, margin=5.0, border=True, lines_h=False, lines_v=False,
+                  min_gap=0.2):
+    """Weeding aids for one colour's contours.
+
+    ``border``  a rectangle ``margin`` mm outside everything
+    ``lines_h`` horizontal weed lines through every gap that runs right
+                across the job between rows of artwork (never touching it)
+    ``lines_v`` vertical weed lines between columns / characters
+    Lines run out to the border's edges.  Returns open/closed contour dicts.
+    """
+    pts = [p for c in contours for p in c["points"]]
+    if not pts:
+        return []
+    margin = max(0.0, float(margin))
+    x0 = min(p[0] for p in pts) - margin
+    y0 = min(p[1] for p in pts) - margin
+    x1 = max(p[0] for p in pts) + margin
+    y1 = max(p[1] for p in pts) + margin
+    boxes = []
+    for c in contours:
+        xs = [p[0] for p in c["points"]]
+        ys = [p[1] for p in c["points"]]
+        boxes.append((min(xs), min(ys), max(xs), max(ys)))
+    out = []
+
+    def gaps(intervals):
+        merged = _merge_intervals(intervals)
+        for (_, a_hi), (b_lo, _) in zip(merged, merged[1:]):
+            if b_lo - a_hi >= min_gap:
+                yield (a_hi + b_lo) / 2.0
+
+    if lines_h:
+        for y in gaps([(b[1], b[3]) for b in boxes]):
+            out.append({"points": [[x0, y], [x1, y]], "closed": False, "weed": True})
+    if lines_v:
+        for x in gaps([(b[0], b[2]) for b in boxes]):
+            out.append({"points": [[x, y0], [x, y1]], "closed": False, "weed": True})
+    if border:
+        out.append({"points": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                    "closed": True, "weed": True})
+    return out
 
 
 def build_toolpath(shapes, page, settings=None, tol=0.05):
@@ -275,6 +332,7 @@ def build_toolpath(shapes, page, settings=None, tol=0.05):
     else:
         groups = [(None, contours)]
 
+    weed_on = any(bool(settings.get(k)) for k in ("weed_border", "weed_lines_h", "weed_lines_v"))
     cur = [0.0, 0.0]
     travels = []
     ordered = []
@@ -320,6 +378,45 @@ def build_toolpath(shapes, page, settings=None, tol=0.05):
                 ordered.append({"points": c["points"], "closed": c["closed"], "reversed": False,
                                 "color": color, "pass": pass_no})
                 cur = c["points"][-1] if not c["closed"] else c["points"][0]
+        if weed_on and group:
+            # Weed lines and border are cut last in each pass, after the
+            # artwork, so the vinyl stays put while the letters are cut.
+            for w in weed_contours(group, settings.get("weed_margin", 5.0),
+                                   bool(settings.get("weed_border")),
+                                   bool(settings.get("weed_lines_h")),
+                                   bool(settings.get("weed_lines_v"))):
+                pts = w["points"]
+                if not w["closed"] and math.dist(cur, pts[-1]) < math.dist(cur, pts[0]):
+                    pts = _reverse(pts)
+                elif w["closed"]:
+                    pts = _rotate_start(pts, cur)
+                ordered.append({"points": pts, "closed": w["closed"], "reversed": False,
+                                "color": color,
+                                "pass": pass_no, "weed": True})
+                cur = pts[-1] if not w["closed"] else pts[0]
+
+    # Multi-pass cutting: cut every contour several times in a row (open
+    # paths go back and forth so there is no travel between repeats).
+    try:
+        repeats = max(1, min(10, int(settings.get("cut_passes", 1) or 1)))
+    except (TypeError, ValueError):
+        repeats = 1
+    if repeats > 1:
+        expanded = []
+        for c in ordered:
+            pts = c["points"]
+            for k in range(repeats):
+                item = dict(c)
+                item["points"] = pts if (c["closed"] or k % 2 == 0) else _reverse(pts)
+                item["repeat"] = k + 1
+                expanded.append(item)
+        ordered = expanded
+    travels = []
+    cur = [0.0, 0.0]
+    for c in ordered:
+        pts = c["points"]
+        travels.append({"from": list(cur), "to": list(pts[0]), "length": math.dist(cur, pts[0])})
+        cur = pts[-1] if not c["closed"] else pts[0]
 
     cut_len = 0.0
     travel_len = 0.0
@@ -339,6 +436,10 @@ def build_toolpath(shapes, page, settings=None, tol=0.05):
             "color": c["color"],
             "pass": c["pass"],
         }
+        if c.get("weed"):
+            entry["weed"] = True
+        if c.get("repeat", 1) > 1:
+            entry["repeat"] = c["repeat"]
         result.append(entry)
         if by_color:
             st = color_stats.setdefault((c["pass"], c["color"]),

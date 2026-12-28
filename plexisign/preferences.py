@@ -21,6 +21,7 @@ PERSISTENT_SETTINGS_KEYS = (
     "media_w", "media_h", "media_margin_left", "media_margin_right",
     "job_rotate", "job_mirror_h", "job_mirror_v",
     "job_scale", "job_x", "job_y", "copies", "copy_spacing_x", "copy_spacing_y",
+    "weed_border", "weed_margin", "weed_lines_h", "weed_lines_v", "cut_passes",
     "baud", "data_bits", "parity", "stop_bits", "flow", "port",
 )
 

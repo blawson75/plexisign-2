@@ -52,6 +52,109 @@ class OffsetDialog(QDialog):
         return self._units.mm(self.distance), self.join.currentData()
 
 
+def _dialog_frame(dlg, title, text):
+    dlg.setWindowTitle(title)
+    dlg.setModal(True)
+    dlg.setMinimumWidth(360)
+    lay = QVBoxLayout(dlg)
+    lay.setContentsMargins(16, 16, 16, 14)
+    lay.setSpacing(10)
+    info = QLabel(text)
+    info.setWordWrap(True)
+    info.setObjectName("Muted")
+    lay.addWidget(info)
+    form = QFormLayout()
+    form.setSpacing(8)
+    lay.addLayout(form)
+    parent_units = getattr(dlg.parent(), "units", None)
+    units = UnitManager(parent_units.system if parent_units is not None else "metric")
+    return lay, form, units
+
+
+def _dialog_buttons(dlg, lay, ok_text="Apply"):
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    buttons.button(QDialogButtonBox.Ok).setText(ok_text)
+    buttons.accepted.connect(dlg.accept)
+    buttons.rejected.connect(dlg.reject)
+    lay.addWidget(buttons)
+
+
+class StepRepeatDialog(QDialog):
+    """Grid of copies with optional automatic numbering (serialize)."""
+
+    def __init__(self, parent=None, serialize_default=False):
+        super().__init__(parent)
+        lay, form, self._units = _dialog_frame(
+            self, "Step and Repeat",
+            "Makes a grid of copies of the selection. The gaps are the space between "
+            "copies. Serialize adds to the last number in each text object, keeping "
+            "leading zeros (e.g. 001, 002, 003…).")
+        self.columns = QSpinBox()
+        self.columns.setRange(1, 200)
+        self.columns.setValue(3)
+        self.rows = QSpinBox()
+        self.rows.setRange(1, 200)
+        self.rows.setValue(1)
+        self.gap_x = QDoubleSpinBox()
+        self._units.register(self.gap_x, -5000.0, 5000.0, 2, 1.0, 5.0)
+        self.gap_y = QDoubleSpinBox()
+        self._units.register(self.gap_y, -5000.0, 5000.0, 2, 1.0, 5.0)
+        self.serialize = QCheckBox("Serialize numbers in text")
+        self.serialize.setChecked(bool(serialize_default))
+        self.increment = QSpinBox()
+        self.increment.setRange(-1000, 1000)
+        self.increment.setValue(1)
+        self.increment.setEnabled(self.serialize.isChecked())
+        self.serialize.toggled.connect(self.increment.setEnabled)
+        form.addRow("Columns", self.columns)
+        form.addRow("Rows", self.rows)
+        form.addRow("Horizontal gap", self.gap_x)
+        form.addRow("Vertical gap", self.gap_y)
+        form.addRow(self.serialize)
+        form.addRow("Increment", self.increment)
+        _dialog_buttons(self, lay)
+
+    def values(self):
+        return (self.columns.value(), self.rows.value(), self._units.mm(self.gap_x),
+                self._units.mm(self.gap_y), self.serialize.isChecked(), self.increment.value())
+
+
+class ShadowDialog(QDialog):
+    """Drop or block (extruded) shadow settings."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay, form, self._units = _dialog_frame(
+            self, "Shadow",
+            "Adds a shadow shape behind the selection in its own colour. Drop moves a "
+            "copy of the outline; Block extrudes it into a solid 3-D shadow. Cut out "
+            "removes the part hidden under the artwork so the vinyl layers don't overlap.")
+        self.style = QComboBox()
+        self.style.addItem("Drop shadow", "drop")
+        self.style.addItem("Block shadow (3-D)", "block")
+        self.dx = QDoubleSpinBox()
+        self._units.register(self.dx, -1000.0, 1000.0, 2, 0.5, 2.0)
+        self.dy = QDoubleSpinBox()
+        self._units.register(self.dy, -1000.0, 1000.0, 2, 0.5, 2.0)
+        self.color = QComboBox()
+        for name, value in (("Slate grey", "#475569"), ("Black", "#000000"),
+                            ("White", "#ffffff"), ("Red", "#dc2626"), ("Blue", "#2563eb"),
+                            ("Gold", "#ca8a04"), ("Green", "#16a34a")):
+            self.color.addItem(name, value)
+        self.knockout = QCheckBox("Cut out under the artwork")
+        self.knockout.setChecked(True)
+        form.addRow("Style", self.style)
+        form.addRow("Offset X", self.dx)
+        form.addRow("Offset Y", self.dy)
+        form.addRow("Colour", self.color)
+        form.addRow(self.knockout)
+        _dialog_buttons(self, lay, "Add shadow")
+
+    def values(self):
+        return (self.style.currentData(), self._units.mm(self.dx), self._units.mm(self.dy),
+                self.color.currentData(), self.knockout.isChecked())
+
+
 class SimplifyDialog(QDialog):
     def __init__(self, parent=None, initial=0.2):
         super().__init__(parent)

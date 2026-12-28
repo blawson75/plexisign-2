@@ -220,6 +220,95 @@ def _handle(path):
     return h
 
 
+def _glyph_subpaths(h, gid, ox, oy, scale, width, italic, bold_mm):
+    """Outline one shaped glyph with its origin placed at (ox, oy)."""
+    if not 0 <= gid < len(h.glyph_order):
+        return []
+    glyph_name = h.glyph_order[gid]
+
+    def transform(x, y):
+        gx = x * scale * width
+        gy = -y * scale
+        if italic:
+            gx -= ITALIC_SHEAR * gy
+        return (ox + gx, oy + gy)
+
+    pen = _OutlinePen(h.glyph_set, transform)
+    try:
+        h.glyph_set[glyph_name].draw(pen)
+    except Exception:
+        pass
+    pen._finish(False)
+    if bold_mm:
+        return geometry.offset_subpaths(pen.subpaths, bold_mm, join="round")
+    return pen.subpaths
+
+
+def _shape_line(h, line):
+    buf = hb.Buffer()
+    buf.add_str(line)
+    buf.guess_segment_properties()
+    hb.shape(h.hb_font, buf, {
+        "kern": True, "liga": False, "clig": False, "dlig": False, "calt": False,
+    })
+    return buf
+
+
+def cap_height(font_id, size):
+    """Height of capital letters in mm for ``font_id`` at ``size``."""
+    h = _handle(font_path(font_id))
+    cap = 0
+    try:
+        cap = int(getattr(h.tt["OS/2"], "sCapHeight", 0) or 0)
+    except Exception:  # noqa: BLE001
+        cap = 0
+    if cap <= 0:
+        cap = int(h.upem * 0.7)
+    return float(size) * cap / h.upem
+
+
+def layout_glyphs(text, font_id, size, tracking=0.0, width=1.0, bold=False,
+                  italic=False, underline=False):
+    """Shape ``text`` and return each glyph's outline separately.
+
+    Used for text that follows a path, where every glyph is placed and
+    rotated on its own.  Returns ``{"lines": [...], "cap_height", "size",
+    "underline"}``; each line is ``{"glyphs": [...], "width"}`` and each glyph
+    ``{"x", "advance", "subpaths"}`` with subpaths in line coordinates (the
+    baseline at y = 0, the line starting at x = 0).  ``underline`` is
+    ``(y_offset, thickness)`` when underlining is on, otherwise ``None``.
+    """
+    path = font_path(font_id)
+    size = float(size)
+    tracking = float(tracking)
+    width = float(width)
+    h = _handle(path)
+    scale = size / h.upem
+    bold_mm = max(size * 0.03, 0.12) if bold else 0.0
+    out_lines = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        glyphs = []
+        cursor_x = 0.0
+        if line:
+            buf = _shape_line(h, line)
+            for info, pos in zip(buf.glyph_infos, buf.glyph_positions):
+                adv = pos.x_advance * scale * width
+                subs = _glyph_subpaths(h, info.codepoint,
+                                       cursor_x + pos.x_offset * scale * width,
+                                       -pos.y_offset * scale, scale, width,
+                                       bool(italic), bold_mm)
+                glyphs.append({"x": cursor_x, "advance": adv, "subpaths": subs})
+                cursor_x += adv + tracking
+        out_lines.append({"glyphs": glyphs,
+                          "width": max(cursor_x - tracking, 0.0) if glyphs else 0.0})
+    return {
+        "lines": out_lines,
+        "size": size,
+        "cap_height": cap_height(font_id, size),
+        "underline": (size * 0.12, max(size * 0.06, 0.2)) if underline else None,
+    }
+
+
 def outline_text(text, font_id, size, tracking=0.0, line_spacing=1.2,
                  width=1.0, bold=False, italic=False, underline=False):
     """Return subpaths (mm, y down) for ``text`` with baseline origin at 0,0.
@@ -254,39 +343,14 @@ def outline_text(text, font_id, size, tracking=0.0, line_spacing=1.2,
     for line_no, line in enumerate(lines):
         if not line:
             continue
-        buf = hb.Buffer()
-        buf.add_str(line)
-        buf.guess_segment_properties()
-        hb.shape(h.hb_font, buf, {
-            "kern": True, "liga": False, "clig": False, "dlig": False, "calt": False,
-        })
+        buf = _shape_line(h, line)
         cursor_x = 0.0
         base_y = line_no * size * line_spacing
         for info, pos in zip(buf.glyph_infos, buf.glyph_positions):
-            gid = info.codepoint
-            if 0 <= gid < len(h.glyph_order):
-                glyph_name = h.glyph_order[gid]
-                ox = cursor_x + pos.x_offset * scale * width
-                oy = base_y - pos.y_offset * scale
-
-                def transform(x, y, ox=ox, oy=oy):
-                    gx = x * scale * width
-                    gy = -y * scale
-                    if italic:
-                        gx -= ITALIC_SHEAR * gy
-                    return (ox + gx, oy + gy)
-
-                pen = _OutlinePen(h.glyph_set, transform)
-                try:
-                    h.glyph_set[glyph_name].draw(pen)
-                except Exception:
-                    pass
-                pen._finish(False)
-                if bold_mm:
-                    glyph_subs = geometry.offset_subpaths(pen.subpaths, bold_mm, join="round")
-                else:
-                    glyph_subs = pen.subpaths
-                subpaths.extend(glyph_subs)
+            ox = cursor_x + pos.x_offset * scale * width
+            oy = base_y - pos.y_offset * scale
+            subpaths.extend(_glyph_subpaths(h, info.codepoint, ox, oy, scale, width,
+                                            italic, bold_mm))
             cursor_x += pos.x_advance * scale * width + tracking
         if underline_mm:
             line_width = max(cursor_x - tracking, 0.0)
