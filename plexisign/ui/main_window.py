@@ -26,7 +26,7 @@ from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog, Upda
 from .rulers import RULER_THICKNESS, RulerWidget
 from .theme import checked_icon, make_icon
 from .units import SYSTEMS, UnitManager
-from .widgets import ColorButton, install_vinyl_palette, install_wheel_guard
+from .widgets import ColorButton, DownwardSpinBox, install_vinyl_palette, install_wheel_guard
 
 TOOL_DEFS = [
     ("select", "Select", "Select and transform (V)"),
@@ -446,8 +446,8 @@ class MainWindow(QMainWindow):
         return lbl
 
     @staticmethod
-    def _mm_spin(lo, hi, decimals=2, step=1.0, suffix=" mm", value=0.0):
-        sp = QDoubleSpinBox()
+    def _mm_spin(lo, hi, decimals=2, step=1.0, suffix=" mm", value=0.0, cls=QDoubleSpinBox):
+        sp = cls()
         sp.setRange(lo, hi)
         sp.setDecimals(decimals)
         sp.setSingleStep(step)
@@ -665,7 +665,9 @@ class MainWindow(QMainWindow):
         geo.setHorizontalSpacing(6)
         geo.setVerticalSpacing(6)
         self.spin_x = self._mm_spin(-100000, 100000, 2, 1.0)
-        self.spin_y = self._mm_spin(-100000, 100000, 2, 1.0)
+        self.spin_y = self._mm_spin(-100000, 100000, 2, 1.0, cls=DownwardSpinBox)
+        self.spin_y.setToolTip("Top edge position — Up moves the selection up the page, "
+                               "Down moves it down")
         self.spin_w = self._mm_spin(0.01, 100000, 2, 1.0)
         self.spin_h = self._mm_spin(0.01, 100000, 2, 1.0)
         self.units.register(self.spin_x, -100000, 100000, 2, 1.0)

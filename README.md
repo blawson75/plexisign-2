@@ -132,6 +132,9 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   the measure tool and node dragging snap onto other shapes' nodes, then to
   guides and, when the grid is shown, its 10 mm lines; moving a selection
   snaps its edges and centre to guides and grid. Guides are saved in projects.
+- **Y position field** — in the Shape panel, Up (arrow key, spin button or
+  wheel) lowers Y and Down raises it, so the selection moves up and down the
+  page the same way as arrow-key nudging on the canvas.
 - **No accidental wheel changes** — dropdowns and number fields ignore the
   mouse wheel until you click them; until then the wheel scrolls the panel.
 - **Vinyl colour palette** — the colour picker's *Custom colors* hold 16

@@ -1680,6 +1680,36 @@ class UITestCase(unittest.TestCase):
         start = self.win.doc["shapes"][-1]["subpaths"][0]["nodes"][0]
         self.assertGreater(abs(start["x"] - corner[0]), 1.0)
 
+    def test_y_field_up_arrow_moves_selection_up(self):
+        sh = self.make_rect(50, 100, 150, 150)
+        self.win.set_selection([sh["id"]])
+        top = self.bbox(sh)[1]
+        y = self.win.spin_y
+        self.assertAlmostEqual(y.value(), top, places=2)
+        y.setFocus()
+        app.processEvents()
+        QTest.keyClick(y, Qt.Key_Up)
+        app.processEvents()
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(sh["id"]))[1], top - 1.0, places=2)
+        self.assertAlmostEqual(y.value(), top - 1.0, places=2)
+        QTest.keyClick(y, Qt.Key_Down)
+        QTest.keyClick(y, Qt.Key_Down)
+        app.processEvents()
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(sh["id"]))[1], top + 1.0, places=2)
+        # the X field is unchanged: Up still increases X
+        x = self.win.spin_x
+        left = self.bbox(self.win.shape_by_id(sh["id"]))[0]
+        x.setFocus()
+        QTest.keyClick(x, Qt.Key_Up)
+        app.processEvents()
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(sh["id"]))[0], left + 1.0, places=2)
+        # buttons stay usable at the limits, mirrored: at the minimum only Up is blocked
+        y.setValue(y.minimum())
+        from PySide6.QtWidgets import QAbstractSpinBox
+        flags = y.stepEnabled()
+        self.assertFalse(flags & QAbstractSpinBox.StepUpEnabled)
+        self.assertTrue(flags & QAbstractSpinBox.StepDownEnabled)
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

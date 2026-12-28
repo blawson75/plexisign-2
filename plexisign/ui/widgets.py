@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSpinBox, QApplication,
-                               QColorDialog, QComboBox, QPushButton)
+                               QColorDialog, QComboBox, QDoubleSpinBox, QPushButton)
 
 # Widgets that only take the mouse wheel after being clicked.
 _WHEEL_GUARDED = (QComboBox, QAbstractSpinBox)
@@ -26,6 +26,28 @@ def install_vinyl_palette():
     """Put the vinyl colours in the colour picker's custom colour slots."""
     for i, (_name, value) in enumerate(VINYL_COLOURS[:QColorDialog.customCount()]):
         QColorDialog.setCustomColor(i, QColor(value))
+
+
+class DownwardSpinBox(QDoubleSpinBox):
+    """A number field whose Up arrow lowers the value and Down arrow raises it.
+
+    Used for Y positions: the page's Y axis points down, so Up (key, arrow
+    button or wheel) moves the shape up the page and Down moves it down.
+    """
+
+    def stepBy(self, steps):
+        super().stepBy(-steps)
+
+    def stepEnabled(self):
+        flags = super().stepEnabled()
+        up = bool(flags & QAbstractSpinBox.StepUpEnabled)
+        down = bool(flags & QAbstractSpinBox.StepDownEnabled)
+        out = QAbstractSpinBox.StepNone
+        if down:
+            out |= QAbstractSpinBox.StepUpEnabled
+        if up:
+            out |= QAbstractSpinBox.StepDownEnabled
+        return out
 
 
 class WheelGuard(QObject):
