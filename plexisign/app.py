@@ -71,16 +71,11 @@ def main(argv=None):
     win = MainWindow()
     win.show()
 
+    supported = (".plexisign", ".svg", ".dxf", ".pdf", ".ai", ".eps", ".ps", ".png", ".webp",
+                 ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff")
     for arg in argv[1:]:
-        if not os.path.isfile(arg):
-            continue
-        low = arg.lower()
-        if low.endswith(".plexisign"):
+        if os.path.isfile(arg) and arg.lower().endswith(supported):
             win.open_path(arg)
-            QTimer.singleShot(0, win.fit_view)
-            break
-        if low.endswith(".svg"):
-            win.import_svg_path(arg)
             QTimer.singleShot(0, win.fit_view)
             break
 

@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColo
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy,
                                QSpinBox, QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import (APP_NAME, __version__, cutters, fonts, formats, geometry, model, preferences,
-               serial_send, textpath, updater)
+from .. import (APP_NAME, __version__, cutters, fonts, formats, geometry, importers, model,
+               preferences, serial_send, textpath, updater)
 from . import theme
 from .canvas import CanvasWidget
 from .cutter_preview import CutterPreviewDialog
@@ -72,6 +72,20 @@ TOOL_HINTS = {
 TEXT_ONLY_KEYS = ("text", "font", "size", "tracking", "line_spacing", "x", "y", "width",
                   "bold", "italic", "underline", "path_text", "align", "block_width",
                   "vertical", "kerning")
+
+# File types that can be opened or imported (the same set the app exports).
+_IMAGE_GLOBS = "*.png *.webp *.jpg *.jpeg *.bmp *.gif *.tif *.tiff"
+OPEN_FILTERS = ";;".join([
+    f"All supported files (*.plexisign *.svg *.dxf *.pdf *.ai *.eps *.ps {_IMAGE_GLOBS})",
+    "PlexiSign projects (*.plexisign)",
+    "SVG artwork (*.svg)",
+    "DXF drawings (*.dxf)",
+    "PDF documents (*.pdf)",
+    "Adobe Illustrator (*.ai)",
+    "EPS / PostScript (*.eps *.ps)",
+    f"Images to trace ({_IMAGE_GLOBS})",
+    "All files (*)",
+])
 
 FLOW_LABELS = [("none", "None"), ("xonxoff", "XON/XOFF"), ("rtscts", "RTS/CTS"), ("dsrdtr", "DSR/DTR")]
 PARITY_LABELS = [("none", "None"), ("even", "Even"), ("odd", "Odd"),
@@ -270,7 +284,9 @@ class MainWindow(QMainWindow):
 
         lay.addWidget(self._toolbar_button("New", "New design (Ctrl+N)", self.new_document))
         lay.addWidget(self._toolbar_button("Open", "Open project (Ctrl+O)", self.open_project))
-        lay.addWidget(self._toolbar_button("Import SVG", "Import vector artwork from an SVG file", self.import_svg))
+        lay.addWidget(self._toolbar_button(
+            "Import", "Add artwork from a file to this design: PlexiSign, SVG, DXF, PDF, AI, "
+            "EPS, or an image (PNG, WebP, JPG…) to trace", self.import_file))
         lay.addWidget(self._toolbar_button("Trace Image", "Convert a bitmap (PNG, JPG…) into cut outlines", self.trace_image_dialog))
         save_btn = self._toolbar_button(
             "Save", "Save project or choose the file format (Ctrl+S)", self.save_project)
@@ -4013,13 +4029,16 @@ class MainWindow(QMainWindow):
             return
         if not path:
             start_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
-            path, _ = QFileDialog.getOpenFileName(self, "Open project", start_dir,
-                                                  f"{APP_NAME} projects (*.plexisign);;All files (*)")
+            path, _ = QFileDialog.getOpenFileName(self, "Open", start_dir, OPEN_FILTERS)
             if not path:
                 return
         self.open_path(path)
 
     def open_path(self, path):
+        """Open a project, or any importable file as a new untitled document."""
+        ext = os.path.splitext(path)[1].lower()
+        if ext and ext != ".plexisign":
+            return self._open_as_new_document(path)
         try:
             doc = formats.load_project(path)
         except Exception as exc:  # noqa: BLE001
@@ -4110,6 +4129,106 @@ class MainWindow(QMainWindow):
             pass
         self._update_title()
         self.show_status(f"Saved {path}.")
+        return True
+
+    def _open_as_new_document(self, path):
+        """Start a new document from an SVG / DXF / PDF / AI / EPS file or image."""
+        ext = os.path.splitext(path)[1].lower()
+        page = None
+        res = None
+        if ext in importers.IMAGE_EXTENSIONS:
+            if QPixmap(path).isNull():
+                QMessageBox.critical(self, "Open failed", f"Could not read {path} as an image.")
+                return False
+        elif ext != ".svg":
+            try:
+                res = importers.load_vector_file(path, page_h=float(self.doc["page"]["h"]))
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.critical(self, "Open failed", f"Could not open {path}:\n{exc}")
+                return False
+            if not res["shapes"]:
+                msg = "No drawable shapes were found in this file."
+                if res.get("notes"):
+                    msg += "\n\n" + "\n".join(res["notes"][:3])
+                QMessageBox.information(self, "Open", msg)
+                return False
+            page = res.get("page")
+        keep_page = dict(self.doc["page"])
+        doc = self._apply_saved_preferences(model.new_document())
+        doc["page"] = ({"w": max(1.0, round(page["w"], 3)), "h": max(1.0, round(page["h"], 3))}
+                       if page else keep_page)
+        self.doc = doc
+        self.current_path = None
+        self._reset_editor_state()
+        self.set_tool("select")
+        if ext in importers.IMAGE_EXTENSIONS:
+            ok = self.trace_image_path(path)
+        elif ext == ".svg":
+            ok = self.import_svg_path(path)
+        else:
+            ok = self._add_imported(res, path)
+        # the file is the starting point of the new document, not an undo step
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._update_undo_buttons()
+        self.dirty = bool(self.doc["shapes"])
+        self._update_title()
+        return ok
+
+    def import_file(self):
+        start_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
+        path, _ = QFileDialog.getOpenFileName(self, "Import", start_dir, OPEN_FILTERS)
+        if not path:
+            return
+        self.import_path(path)
+
+    def import_path(self, path):
+        """Add the artwork in ``path`` to the current design."""
+        ext = os.path.splitext(path)[1].lower()
+        if ext == ".svg":
+            return self.import_svg_path(path)
+        if ext in importers.IMAGE_EXTENSIONS:
+            return self.trace_image_path(path)
+        if ext == ".plexisign":
+            try:
+                other = formats.load_project(path)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.critical(self, "Import failed", f"Could not import {path}:\n{exc}")
+                return False
+            regroup = {}
+            shapes = []
+            for sh in other["shapes"]:
+                dup = model.clone_shape(sh, new_ids=True)
+                self._regroup(dup, regroup)
+                shapes.append(dup)
+            return self._add_imported({"shapes": shapes, "notes": []}, path)
+        try:
+            res = importers.load_vector_file(path, page_h=float(self.doc["page"]["h"]))
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Import failed", f"Could not import {path}:\n{exc}")
+            return False
+        return self._add_imported(res, path)
+
+    def _add_imported(self, res, path):
+        shapes = res["shapes"]
+        if not shapes:
+            msg = "No drawable shapes were found in this file."
+            if res.get("notes"):
+                msg += "\n\n" + "\n".join(res["notes"][:3])
+            QMessageBox.information(self, "Import", msg)
+            return False
+        importers.place_on_page(shapes, self.doc["page"])
+        self.push_undo()
+        self.doc["shapes"].extend(shapes)
+        self.selection = [s["id"] for s in shapes]
+        self.sel_nodes = set()
+        self._text_undo_pushed = False
+        self.doc_changed()
+        self.fit_view()
+        msg = f"Imported {len(shapes)} shape(s) from {os.path.basename(path)}."
+        if res.get("notes"):
+            msg += " Note: " + res["notes"][0]
+        self.show_status(msg)
         return True
 
     def import_svg(self):

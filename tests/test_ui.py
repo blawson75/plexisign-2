@@ -1758,6 +1758,80 @@ class UITestCase(unittest.TestCase):
             self.assertLessEqual(right, viewport.width(), name)
             self.assertGreaterEqual(btn.width(), btn.iconSize().width(), name)
 
+    def test_open_and_import_every_exported_format(self):
+        from plexisign import formats
+        from plexisign.ui import main_window as mwmod
+        for ext in (".plexisign", ".svg", ".dxf", ".pdf", ".ai", ".eps", ".png", ".webp"):
+            self.assertIn("*" + ext, mwmod.OPEN_FILTERS)
+        src = model.new_document(320, 210)
+        src["shapes"] = [model.make_shape(subpaths=model.rect_subpaths(20, 30, 100, 50),
+                                          fill="#ff0000", stroke=None, stroke_width=0.0),
+                         model.make_shape(subpaths=model.ellipse_subpaths(200, 100, 40, 30),
+                                          fill="#0000ff", stroke=None, stroke_width=0.0)]
+        d = self._prefs_tmp.name
+        paths = {}
+        for ext, writer in ((".pdf", formats.export_pdf), (".ai", formats.export_ai),
+                            (".eps", formats.export_eps)):
+            paths[ext] = os.path.join(d, "art" + ext)
+            writer(src, paths[ext])
+        paths[".dxf"] = os.path.join(d, "art.dxf")
+        with open(paths[".dxf"], "w") as fh:
+            fh.write(formats.export_dxf(src))
+        paths[".svg"] = os.path.join(d, "art.svg")
+        with open(paths[".svg"], "w") as fh:
+            fh.write(formats.export_svg(src))
+        paths[".plexisign"] = os.path.join(d, "art.plexisign")
+        formats.save_project(src, paths[".plexisign"])
+        # Open: a new untitled document with the file's page size
+        for ext in (".pdf", ".ai", ".eps"):
+            self.win.dirty = False
+            self.assertTrue(self.win.open_path(paths[ext]), ext)
+            self.assertIsNone(self.win.current_path)
+            self.assertAlmostEqual(self.win.doc["page"]["w"], 320, delta=0.5)
+            self.assertEqual(len(self.win.doc["shapes"]), 2, ext)
+            self.assertBBoxAlmost(self.bbox(self.win.doc["shapes"][0]), (20, 30, 120, 80),
+                                  delta=0.01)
+            self.assertEqual(self.win.doc["shapes"][1]["fill"], "#0000ff")
+            self.assertEqual(self.win.undo_stack, [])  # undo doesn't empty the new document
+            self.assertTrue(self.win.dirty)
+        self.win.dirty = False
+        self.win.doc["page"]["h"] = 210.0
+        self.assertTrue(self.win.open_path(paths[".dxf"]))
+        boxes = sorted(tuple(round(v, 2) for v in self.bbox(s)) for s in self.win.doc["shapes"])
+        self.assertEqual(boxes[0], (20.0, 30.0, 120.0, 80.0))
+        # Import adds into the current design (undoable), from every format
+        self.win.dirty = False
+        self.win.new_document()
+        for ext in (".pdf", ".ai", ".eps", ".dxf", ".svg", ".plexisign"):
+            before = len(self.win.doc["shapes"])
+            self.assertTrue(self.win.import_path(paths[ext]), ext)
+            self.assertEqual(len(self.win.doc["shapes"]), before + 2, ext)
+        ids = [s["id"] for s in self.win.doc["shapes"]]
+        self.assertEqual(len(ids), len(set(ids)))  # imported projects get fresh ids
+        n = len(self.win.doc["shapes"])
+        self.win.undo()
+        self.assertEqual(len(self.win.doc["shapes"]), n - 2)
+        # images go through Trace Image (both Open and Import)
+        img = os.path.join(d, "logo.png")
+        from PySide6.QtGui import QImage
+        im = QImage(64, 64, QImage.Format_RGB32)
+        im.fill(QColor("#ffffff"))
+        im.save(img)
+        with mock.patch.object(self.win, "trace_image_path", return_value=True) as tr:
+            self.assertTrue(self.win.import_path(img))
+            tr.assert_called_once_with(img)
+        with mock.patch.object(self.win, "trace_image_path", return_value=True) as tr:
+            self.win.dirty = False
+            self.win.open_path(img)
+            tr.assert_called_once_with(img)
+        # broken files report an error instead of crashing
+        bad = os.path.join(d, "broken.pdf")
+        with open(bad, "wb") as fh:
+            fh.write(b"not really a pdf")
+        with mock.patch.object(QMessageBox, "critical") as crit:
+            self.assertFalse(self.win.import_path(bad))
+            self.assertTrue(crit.called)
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

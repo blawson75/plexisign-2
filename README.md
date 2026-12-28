@@ -262,9 +262,23 @@ cut order, and send plotter output straight to a cutter over USB or serial.
 ### Files
 - `.plexisign` project files (JSON: shapes, page, cutter settings) — Save and
   Open.
-- **Import SVG** — paths (including arcs and cubic/quadratic curves),
+- **Open and Import every format PlexiSign saves** — `.plexisign`, SVG, DXF,
+  PDF, AI, EPS (and `.ps`), plus PNG / WebP / JPG / BMP / GIF / TIFF images.
+  **Open** starts a new untitled document (with the file's page size for
+  PDF / AI / EPS) so saving never overwrites the original; **Import** adds the
+  artwork to the current design. Images go through **Trace Image**.
+- **SVG** — paths (including arcs and cubic/quadratic curves),
   transforms, style attributes, `rect`, `circle`, `ellipse`, `line`,
   `polyline`, `polygon`; unsupported elements are reported in the status bar.
+- **DXF** (ASCII) — LINE, LWPOLYLINE / POLYLINE with arc bulges, CIRCLE, ARC,
+  ELLIPSE, SPLINE and block INSERTs, scaled by the drawing's units; closed
+  outlines become shapes with their holes, open ones stroked lines.
+- **PDF / AI / EPS** — filled and stroked paths with their colours from the
+  first page (compressed streams, object streams and form XObjects
+  included; PDF-based and PostScript-based AI files both work). Complex
+  PostScript programs, and PDFs the built-in reader can't handle, are
+  converted with Ghostscript when it is installed. Text, images and
+  gradients are not imported — convert text to outlines before exporting.
 - **Export SVG** for artwork and **Export DXF** (cut polylines on the cut
   layer) for CAD or other cutter software.
 
@@ -550,6 +564,7 @@ plexisign/
   updater.py             update checking, git/archive install and restart command
   serial_send.py         port listing, pyserial send loop with flow control, size polling
   formats.py             SVG import/export, DXF export, .plexisign projects
+  importers.py           DXF, PDF / AI and EPS import
   app.py, __main__.py    QApplication entry points
   ui/
     theme.py             palette, stylesheet, painted vector icons

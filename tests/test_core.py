@@ -1322,6 +1322,205 @@ class ParagraphTextTests(unittest.TestCase):
         self.assertLess(bb[2] - bb[0], 10)
 
 
+class ImportTests(unittest.TestCase):
+    """Reading DXF, PDF / AI and EPS files (the formats PlexiSign exports)."""
+
+    def _doc(self):
+        doc = new_document(300, 200)
+        doc["shapes"] = [
+            make_shape(subpaths=rect_subpaths(20, 30, 100, 50), fill="#ff0000",
+                       stroke="#0000ff", stroke_width=1.0),
+            make_shape(subpaths=ellipse_subpaths(200, 100, 40, 30), fill="#00aa00",
+                       stroke=None, stroke_width=0.0),
+            make_shape(subpaths=model.line_subpaths(10, 180, 290, 150), fill=None,
+                       stroke="#000000", stroke_width=0.5),
+        ]
+        return doc
+
+    def _summary(self, shapes):
+        return [(s["fill"], s["stroke"], round(float(s.get("stroke_width") or 0), 2),
+                 tuple(round(v, 2) for v in subpaths_bbox(s["subpaths"]))) for s in shapes]
+
+    def test_pdf_ai_and_eps_round_trip(self):
+        from plexisign import importers
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        doc = self._doc()
+        want = self._summary(doc["shapes"])
+        for name, res in (("pdf", importers.parse_pdf(formats.export_pdf(doc))),
+                          ("ai", importers.parse_pdf(formats.export_ai(doc))),
+                          ("eps", importers.parse_eps(formats.export_eps(doc).encode()))):
+            self.assertEqual(self._summary(res["shapes"]), want, name)
+            self.assertAlmostEqual(res["page"]["w"], 300, delta=0.5, msg=name)
+            self.assertAlmostEqual(res["page"]["h"], 200, delta=0.5, msg=name)
+            self.assertEqual(res["notes"], [], name)
+
+    def test_dxf_round_trip_and_islands(self):
+        from plexisign import importers
+        doc = self._doc()
+        f = fonts.list_fonts()[0]["id"]
+        doc["shapes"].append(make_shape(subpaths=model.translate_subpaths(
+            fonts.outline_text("O", f, 30), 150, 40)))
+        res = importers.parse_dxf(formats.export_dxf(doc), page_h=200)
+        boxes = [tuple(round(v, 1) for v in subpaths_bbox(s["subpaths"])) for s in res["shapes"]]
+        self.assertIn((20.0, 30.0, 120.0, 80.0), boxes)
+        self.assertIn((160.0, 70.0, 240.0, 130.0), boxes)
+        self.assertIn((10.0, 150.0, 290.0, 180.0), boxes)
+        letter = [s for s in res["shapes"] if len(s["subpaths"]) == 2]
+        self.assertEqual(len(letter), 1)  # the O keeps its hole in one shape
+        lines = [s for s in res["shapes"] if s["fill"] is None]
+        self.assertEqual(len(lines), 1)
+
+    def test_dxf_entities_units_and_blocks(self):
+        from plexisign import importers
+        dxf = "\n".join([
+            "0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "1", "0", "ENDSEC",
+            "0", "SECTION", "2", "BLOCKS",
+            "0", "BLOCK", "2", "SQ", "10", "0", "20", "0",
+            "0", "LWPOLYLINE", "8", "B", "90", "4", "70", "1",
+            "10", "0", "20", "0", "10", "1", "20", "0", "10", "1", "20", "1", "10", "0", "20", "1",
+            "0", "ENDBLK", "0", "ENDSEC",
+            "0", "SECTION", "2", "ENTITIES",
+            "0", "CIRCLE", "8", "L1", "62", "1", "10", "2", "20", "2", "40", "1",
+            "0", "ARC", "8", "L1", "10", "5", "20", "2", "40", "1", "50", "0", "51", "180",
+            "0", "LWPOLYLINE", "8", "L2", "90", "2", "70", "0",
+            "10", "0", "20", "5", "42", "1", "10", "2", "20", "5",
+            "0", "INSERT", "2", "SQ", "10", "6", "20", "6", "41", "2", "42", "2",
+            "0", "TEXT", "8", "L1", "1", "hello",
+            "0", "ENDSEC", "0", "EOF", ""])
+        res = importers.parse_dxf(dxf, page_h=300)
+        by = {}
+        for s in res["shapes"]:
+            by.setdefault(s["name"], []).append(s)
+        circle = by["DXF L1"][0]
+        self.assertEqual(circle["fill"], "#ff0000")
+        cb = subpaths_bbox(circle["subpaths"])
+        self.assertAlmostEqual(cb[2] - cb[0], 50.8, delta=0.1)       # inches -> mm
+        self.assertAlmostEqual(cb[3], 300 - 25.4, delta=0.1)          # y flipped
+        arc = by["DXF L1 (lines)"][0]
+        ab = subpaths_bbox(arc["subpaths"])
+        self.assertAlmostEqual(ab[1], 300 - 3 * 25.4, delta=0.1)      # arc top at y = 3 in
+        bulge = by["DXF L2 (lines)"][0]
+        bb = subpaths_bbox(bulge["subpaths"])
+        self.assertAlmostEqual(bb[3] - bb[1], 25.4, delta=0.2)        # semicircle, r = 1 in
+        sq = by["DXF B"][0]
+        self.assertEqual(tuple(round(v, 1) for v in subpaths_bbox(sq["subpaths"])),
+                         tuple(round(v, 1) for v in (152.4, 300 - 8 * 25.4, 203.2,
+                                                     300 - 6 * 25.4)))
+        self.assertIn("text", res["notes"][0])
+        with self.assertRaises(importers.ImportError_):
+            importers.parse_dxf("", 100)
+
+    def test_eps_with_procedure_prolog(self):
+        from plexisign import importers
+        eps = b"""%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 0 0 200 100
+/m { moveto } bind def /l { lineto } bind def /h { closepath } bind def
+/re { exch dup neg 3 1 roll 5 3 roll moveto 0 rlineto 0 exch rlineto 0 rlineto closepath } bind def
+/rg { setrgbcolor } bind def /f { fill } bind def /S { stroke } bind def
+/cm { 6 array astore concat } bind def
+gsave 1 0 0 rg 10 10 50 20 re f grestore
+0 0 1 rg 2 setlinewidth 100 10 m 150 90 l S
+1 0 0 1 10 0 cm 0 1 0 rg 0 50 20 20 re f
+/Helvetica findfont 12 scalefont setfont 10 10 moveto (hi) show
+showpage
+%%EOF
+"""
+        res = importers.parse_eps(eps)
+        shapes = res["shapes"]
+        self.assertEqual(len(shapes), 3)
+        red, line, green = shapes
+        self.assertEqual(red["fill"], "#ff0000")
+        pt = 25.4 / 72
+        self.assertEqual(tuple(round(v, 2) for v in subpaths_bbox(red["subpaths"])),
+                         tuple(round(v, 2) for v in (10 * pt, 70 * pt, 60 * pt, 90 * pt)))
+        self.assertEqual(line["stroke"], "#0000ff")
+        self.assertAlmostEqual(line["stroke_width"], 2 * pt, places=6)
+        self.assertAlmostEqual(subpaths_bbox(green["subpaths"])[0], 10 * pt, places=6)
+        self.assertIn("text", res["notes"][0])
+        self.assertAlmostEqual(res["page"]["w"], 200 * pt)
+        with self.assertRaises(importers.ImportError_):
+            importers.parse_eps(b"not postscript")
+
+    def test_fill_and_stroke_of_one_outline_merge(self):
+        from plexisign import importers
+        p = importers._PathPainter(lambda x, y: (x, y))
+
+        def square(order):
+            pts = [(0, 0), (10, 0), (10, 10), (0, 10)]
+            pts = [pts[i] for i in order]
+            p.move(*pts[0])
+            for q in pts[1:]:
+                p.line(*q)
+        square([0, 1, 2, 3])
+        p.paint("#ff0000")            # fill closes implicitly
+        square([2, 1, 0, 3])          # stroked from another corner, other direction
+        p.close()
+        p.paint(None, "#0000ff", 0.5)
+        self.assertEqual(len(p.shapes), 1)
+        self.assertEqual((p.shapes[0]["fill"], p.shapes[0]["stroke"]), ("#ff0000", "#0000ff"))
+        square([0, 1, 2, 3])
+        p.paint(None, "#00ff00", 0.5)  # open stroke on its own stays separate
+        self.assertEqual(len(p.shapes), 2)
+
+    def test_ghostscript_fallback_for_complex_postscript(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from plexisign import importers
+        if not shutil.which("gs"):
+            self.skipTest("Ghostscript is not installed")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        doc = self._doc()
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "in.pdf")
+            out = os.path.join(td, "complex.eps")
+            formats.export_pdf(doc, src)
+            subprocess.run(["gs", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=eps2write",
+                            "-sOutputFile=" + out, src], check=True, timeout=60)
+            with open(out, "rb") as fh:
+                self.assertEqual(importers.parse_eps(fh.read())["shapes"], [])  # too complex
+            res = importers.load_vector_file(out)
+            self.assertIn("Converted with Ghostscript.", res["notes"])
+            self.assertEqual([(s["fill"], s["stroke"]) for s in res["shapes"]],
+                             [("#ff0000", "#0000ff"), ("#00aa00", None), (None, "#000000")])
+
+    def test_pdf_compressed_forms_and_object_streams(self):
+        import zlib
+        from plexisign import importers
+        content = zlib.compress(b"q 1 0 0 rg 10 10 100 50 re f Q /Fm1 Do BT /F1 12 Tf ET")
+        form = b"0 0 1 RG 3 w 0 0 m 50 0 l S"
+        objstm_body = b"5 0 << /XObject << /Fm1 6 0 R >> >>"
+        pdf = (b"%PDF-1.5\n"
+               b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+               b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >> endobj\n"
+               b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R "
+               b"/Resources 5 0 R >> endobj\n"
+               b"4 0 obj << /Length " + str(len(content)).encode() + b" /Filter /FlateDecode >>\n"
+               b"stream\n" + content + b"\nendstream endobj\n"
+               b"6 0 obj << /Type /XObject /Subtype /Form /Matrix [1 0 0 1 20 100] /Length "
+               + str(len(form)).encode() + b" >>\nstream\n" + form + b"\nendstream endobj\n"
+               b"7 0 obj << /Type /ObjStm /N 1 /First 4 /Length "
+               + str(len(objstm_body)).encode() + b" >>\nstream\n" + objstm_body
+               + b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n")
+        res = importers.parse_pdf(pdf)
+        pt = 25.4 / 72
+        self.assertEqual(len(res["shapes"]), 2)
+        rect, line = res["shapes"]
+        self.assertEqual(rect["fill"], "#ff0000")
+        self.assertEqual(tuple(round(v, 3) for v in subpaths_bbox(rect["subpaths"])),
+                         tuple(round(v, 3) for v in (10 * pt, 140 * pt, 110 * pt, 190 * pt)))
+        self.assertEqual(line["stroke"], "#0000ff")
+        self.assertEqual(tuple(round(v, 3) for v in subpaths_bbox(line["subpaths"])),
+                         tuple(round(v, 3) for v in (20 * pt, 100 * pt, 70 * pt, 100 * pt)))
+        self.assertIn("text", res["notes"][0])
+        with self.assertRaises(importers.ImportError_):
+            importers.parse_pdf(b"hello")
+
+
 class PathTextTests(unittest.TestCase):
     """Text laid out along a path or inside a shape (plexisign.textpath)."""
 
