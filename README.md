@@ -160,6 +160,14 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   port with progress and status feedback. Preview/job settings are saved in
   project files, and Save cutter file / Send to cutter use the same transformed
   job.
+- **Tiling / paneling** — in the cutter preview, tick *Split into panels*
+  to cut a job wider (or longer) than the media as overlapping panels. Panel
+  width defaults to the usable media width; set a panel length to split along
+  the roll too, plus the overlap between neighbouring panels. Artwork that
+  crosses a seam is cut in both panels so they can be overlapped on the
+  wall; *Cut panel edges* cuts around each panel (5 mm clear of the outside
+  of the job) so it lifts off the roll on its own. Cut *all panels stacked
+  down the roll* in one job (with a set gap) or *one panel at a time*.
 - **Startup preferences** — the cutter profile, speed/force, overcut and origin,
   sorting/colour-pass options, USB / serial port and framing, cutter-preview
   substrate/job layout including left/right roller margins, unit system,
@@ -217,6 +225,12 @@ cut order, and send plotter output straight to a cutter over USB or serial.
 | Trace Image dialog | Colour-separated cut passes |
 | --- | --- |
 | ![Trace Image](docs/screenshots/trace.png) | ![Colour passes](docs/screenshots/color_passes.png) |
+
+## Roadmap
+
+Planned features — including printer, colour-management and print-and-cut
+support for future development — are tracked in
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Running
 

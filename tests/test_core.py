@@ -1035,6 +1035,80 @@ class SignToolsTests(unittest.TestCase):
             self.assertIn(key, cutters.DEFAULT_SETTINGS)
 
 
+class TilingTests(unittest.TestCase):
+    """Splitting jobs wider than the media into overlapping panels."""
+
+    PAGE = {"w": 600, "h": 600}
+    MEDIA = {"media_w": 300, "media_h": 3000, "media_margin_left": 0,
+             "media_margin_right": 0}
+
+    def test_tile_rects_cover_bbox_with_overlap(self):
+        rects = cutters.tile_rects((0, 0, 500, 100), 200, 0, 20)
+        self.assertEqual([r[2] for r in rects],
+                         [(0, 0, 200, 100), (180, 0, 380, 100), (360, 0, 500, 100)])
+        self.assertEqual([(r[0], r[1]) for r in rects], [(0, 0), (0, 1), (0, 2)])
+        grid = cutters.tile_rects((0, 0, 300, 300), 200, 200, 0)
+        self.assertEqual(len(grid), 4)
+        self.assertEqual(cutters.tile_rects((0, 0, 50, 50), 200, 0, 10),
+                         [(0, 0, (0, 0, 50, 50))])
+
+    def test_clip_contour_cuts_closed_shapes_at_the_seam(self):
+        sq = {"points": [[0, 0], [100, 0], [100, 50], [0, 50]], "closed": True, "color": "#000"}
+        self.assertEqual(cutters.clip_contour(sq, (-1, -1, 200, 200)), [sq])
+        self.assertEqual(cutters.clip_contour(sq, (150, 0, 200, 50)), [])
+        left = cutters.clip_contour(sq, (0, 0, 60, 50))
+        self.assertEqual(len(left), 1)  # the seam start joins into one piece
+        self.assertFalse(left[0]["closed"])
+        xs = [p[0] for p in left[0]["points"]]
+        self.assertEqual((min(xs), max(xs)), (0.0, 60.0))
+        self.assertAlmostEqual(geometry.arc_length(left[0]["points"], False), 60 + 50 + 60,
+                               places=6)
+
+    def _job(self, **extra):
+        shapes = [rect_shape(10, 10, 500, 100), make_shape(subpaths=ellipse_subpaths(300, 60, 30, 30))]
+        settings = {**self.MEDIA, "tile_enabled": True, "tile_overlap": 10, **extra}
+        return shapes, settings, cutters.build_preview(shapes, self.PAGE, settings)
+
+    def test_stacked_panels_fit_the_media(self):
+        _, settings, pv = self._job()
+        tp = pv["toolpath"]
+        self.assertEqual(len(tp["tiles"]), 2)
+        self.assertEqual(pv["stats"]["tiles"], 2)
+        self.assertTrue(pv["fits"])
+        bb = tp["job"]["all_bbox"]
+        self.assertLessEqual(bb[2], 300 + 1e-6)
+        # panels go down the roll with the gap between them
+        p1, p2 = (t["placed"] for t in tp["tiles"])
+        self.assertAlmostEqual(p2[1] - p1[3], 20.0, places=6)
+        borders = [c for c in tp["contours"] if c.get("tile_border")]
+        self.assertEqual(len(borders), 2)
+        # the panels overlap by 10 mm in the artwork
+        r1, r2 = (t["rect"] for t in tp["tiles"])
+        self.assertAlmostEqual(r1[2] - r2[0], 10.0, places=6)
+        # the ellipse straddling the seam is in both panels as open pieces
+        ell = [c for c in tp["contours"] if not c.get("tile_border") and len(c["points"]) > 8]
+        self.assertEqual({c["tile"] for c in ell}, {1, 2})
+        self.assertTrue(all(not c["closed"] for c in ell))
+        out = cutters.generate_output(tp, self.PAGE, settings)
+        self.assertEqual(out.count("PD"), len(tp["contours"]))
+
+    def test_single_panel_mode_and_options(self):
+        _, _, pv = self._job(tile_mode="single", tile_index=2, tile_border=False)
+        tp = pv["toolpath"]
+        self.assertEqual(len(tp["tiles"]), 2)
+        self.assertTrue(all(c["tile"] == 2 for c in tp["contours"]))
+        self.assertFalse([c for c in tp["contours"] if c.get("tile_border")])
+        self.assertAlmostEqual(tp["job"]["all_bbox"][0], 0.0, places=6)
+        # panel length limit makes a grid; disabled tiling is unchanged
+        _, _, grid = self._job(tile_w=200, tile_h=60)
+        self.assertEqual({(t["row"], t["col"]) for t in grid["toolpath"]["tiles"]},
+                         {(r, c) for r in (1, 2, 3) for c in (1, 2, 3)})
+        shapes, settings, _ = self._job()
+        plain = cutters.build_preview(shapes, self.PAGE, {**settings, "tile_enabled": False})
+        self.assertEqual(plain["toolpath"]["tiles"], [])
+        self.assertFalse(plain["fits"])  # 500 mm job on 300 mm media
+
+
 class PathTextTests(unittest.TestCase):
     """Text laid out along a path or inside a shape (plexisign.textpath)."""
 

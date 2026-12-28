@@ -1241,6 +1241,43 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.win.doc["settings"]["cut_passes"], 1)
         self.assertEqual(self.win.passes_spin.value(), 1)
 
+    def test_production_manager_tiling_panels(self):
+        from plexisign.ui.cutter_preview import CutterPreviewDialog
+        self.make_rect(20, 20, 520, 120)
+        self.win.doc["settings"].update({"media_w": 300.0, "media_h": 3000.0,
+                                         "media_margin_left": 0.0, "media_margin_right": 0.0})
+        dlg = CutterPreviewDialog(self.win, self.win.doc)
+        try:
+            self.assertFalse(dlg.preview()["fits"])
+            self.assertFalse(dlg.tile_w_spin.isEnabled())
+            self.assertIn("one piece", dlg.tile_info.text())
+            dlg.tile_chk.setChecked(True)
+            app.processEvents()
+            data = dlg.preview()
+            self.assertTrue(data["fits"])
+            self.assertEqual(len(data["toolpath"]["tiles"]), 2)
+            self.assertIn("2 panels", dlg.tile_info.text())
+            self.assertEqual(dlg.tile_w_spin.text(), "Usable media width")
+            self.assertFalse(dlg.tile_index_spin.isEnabled())
+            dlg.tile_mode_combo.setCurrentIndex(dlg.tile_mode_combo.findData("single"))
+            dlg.tile_index_spin.setValue(2)
+            app.processEvents()
+            self.assertTrue(dlg.tile_index_spin.isEnabled())
+            self.assertIn("cutting panel 2", dlg.tile_info.text())
+            self.assertEqual(dlg.tile_index_spin.maximum(), 2)
+            vals = dlg.values()
+            self.assertTrue(vals["tile_enabled"])
+            self.assertEqual(vals["tile_mode"], "single")
+            self.assertEqual(vals["tile_index"], 2)
+            self.assertAlmostEqual(vals["tile_overlap"], 10.0)
+        finally:
+            dlg.deleteLater()
+        # accepted settings drive the saved cutter file
+        self.win.doc["settings"].update(vals)
+        tp, out = self.win._build_cutter_output()
+        self.assertTrue(all(c["tile"] == 2 for c in tp["contours"]))
+        self.assertIn("PD", out)
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

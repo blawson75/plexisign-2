@@ -160,7 +160,13 @@ DEFAULT_SETTINGS = {
     "weed_border": False, "weed_margin": 5.0,
     "weed_lines_h": False, "weed_lines_v": False,
     "cut_passes": 1,
+    # Tiling / paneling for jobs larger than the media.  0 width means the
+    # usable media width; 0 length means no limit along the roll.
+    "tile_enabled": False, "tile_w": 0.0, "tile_h": 0.0, "tile_overlap": 10.0,
+    "tile_border": True, "tile_gap": 20.0, "tile_mode": "stack", "tile_index": 1,
 }
+
+TILE_EDGE_PAD = 5.0  # border clearance around the outside of a tiled job (mm)
 
 
 class CutterError(Exception):
@@ -268,6 +274,128 @@ def weed_contours(contours, margin=5.0, border=True, lines_h=False, lines_v=Fals
         out.append({"points": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
                     "closed": True, "weed": True})
     return out
+
+
+def tile_rects(bbox, tile_w, tile_h=0.0, overlap=0.0):
+    """Panel rectangles covering ``bbox``: ``[(row, col, (x0, y0, x1, y1)), ...]``.
+
+    Panels are at most ``tile_w`` × ``tile_h`` (``tile_h`` <= 0 means one row)
+    and neighbouring panels overlap by ``overlap``.  The last panel in each
+    direction is shortened to end at the bbox edge.
+    """
+    x0, y0, x1, y1 = bbox
+
+    def spans(lo, hi, size):
+        if size <= 0 or hi - lo <= size + 1e-9:
+            return [(lo, hi)]
+        step = max(1.0, size - max(0.0, overlap))
+        out = []
+        a = lo
+        while True:
+            b = min(a + size, hi)
+            out.append((a, b))
+            if b >= hi - 1e-9:
+                return out
+            a += step
+
+    rects = []
+    for r, (ya, yb) in enumerate(spans(y0, y1, tile_h)):
+        for c, (xa, xb) in enumerate(spans(x0, x1, tile_w)):
+            rects.append((r, c, (xa, ya, xb, yb)))
+    return rects
+
+
+def clip_contour(contour, rect):
+    """Parts of a contour inside ``rect`` as contour dicts (open where cut)."""
+    from shapely.geometry import LineString, box
+    from shapely.ops import linemerge
+    pts = contour["points"]
+    closed = bool(contour.get("closed"))
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    eps = 1e-9
+    if (min(xs) >= rect[0] - eps and max(xs) <= rect[2] + eps
+            and min(ys) >= rect[1] - eps and max(ys) <= rect[3] + eps):
+        return [dict(contour)]
+    if (max(xs) < rect[0] or min(xs) > rect[2] or max(ys) < rect[1] or min(ys) > rect[3]):
+        return []
+    coords = [tuple(p) for p in pts] + ([tuple(pts[0])] if closed else [])
+    inter = LineString(coords).intersection(box(*rect))
+    if inter.is_empty:
+        return []
+    lines = [g for g in getattr(inter, "geoms", [inter]) if g.geom_type == "LineString"]
+    if not lines:
+        return []
+    merged = linemerge(lines) if len(lines) > 1 else lines[0]
+    out = []
+    for g in getattr(merged, "geoms", [merged]):
+        cpts = [list(p) for p in dedupe_points([(float(x), float(y)) for x, y in g.coords])]
+        if len(cpts) < 2 or arc_length(cpts, False) < 1e-6:
+            continue
+        item = dict(contour)
+        item["points"] = cpts
+        item["closed"] = False
+        out.append(item)
+    return out
+
+
+def _tile_layout(contours, settings, usable, anchor_y):
+    """Split substrate contours into panels; return (contours, tiles)."""
+    bbox = _contours_bbox(contours)
+    if bbox is None:
+        return contours, []
+    tile_w = _finite_float(settings.get("tile_w"), 0.0) or 0.0
+    if tile_w <= 0:
+        tile_w = float(usable["w"])
+    tile_h = max(0.0, _finite_float(settings.get("tile_h"), 0.0) or 0.0)
+    overlap = max(0.0, _finite_float(settings.get("tile_overlap"), 0.0) or 0.0)
+    gap = max(0.0, _finite_float(settings.get("tile_gap"), 0.0) or 0.0)
+    border = bool(settings.get("tile_border", True))
+    pad = TILE_EDGE_PAD if border else 0.0
+    rects = tile_rects(bbox, tile_w - 2 * pad if tile_w > 2 * pad + 1 else tile_w,
+                       tile_h - 2 * pad if tile_h > 2 * pad + 1 else tile_h, overlap)
+    n_rows = 1 + max(r for r, _, _ in rects)
+    n_cols = 1 + max(c for _, c, _ in rects)
+    mode = settings.get("tile_mode", "stack")
+    try:
+        only = int(settings.get("tile_index", 1) or 1)
+    except (TypeError, ValueError):
+        only = 1
+    only = max(1, min(len(rects), only))
+    # Panels start at the left margin and never above the media's leading edge.
+    anchor_y = max(float(anchor_y), float(usable.get("y", 0.0)))
+    out = []
+    tiles = []
+    y_cursor = anchor_y
+    for index, (row, col, rect) in enumerate(rects, start=1):
+        # the panel's own cut edge: exact at seams, padded on the outside
+        edge = (rect[0] - (pad if col == 0 else 0.0), rect[1] - (pad if row == 0 else 0.0),
+                rect[2] + (pad if col == n_cols - 1 else 0.0),
+                rect[3] + (pad if row == n_rows - 1 else 0.0))
+        info = {"index": index, "row": row + 1, "col": col + 1, "rect": list(rect),
+                "edge": list(edge), "w": edge[2] - edge[0], "h": edge[3] - edge[1]}
+        tiles.append(info)
+        if mode == "single" and index != only:
+            continue
+        dx = float(usable["x"]) - edge[0]
+        dy = (anchor_y if mode == "single" else y_cursor) - edge[1]
+        y_cursor += info["h"] + gap
+        info["placed"] = [edge[0] + dx, edge[1] + dy, edge[2] + dx, edge[3] + dy]
+        pieces = []
+        for c in contours:
+            pieces.extend(clip_contour(c, rect))
+        if border:
+            pieces.append({"points": [[edge[0], edge[1]], [edge[2], edge[1]],
+                                      [edge[2], edge[3]], [edge[0], edge[3]]],
+                           "closed": True, "weed": True, "tile_border": True,
+                           "color": contours[0].get("color") if contours else None,
+                           "pass": max(int(c.get("pass", 1) or 1) for c in contours)})
+        for p in pieces:
+            item = dict(p)
+            item["points"] = [[x + dx, y + dy] for x, y in p["points"]]
+            item["tile"] = index
+            out.append(item)
+    return out, tiles
 
 
 def build_toolpath(shapes, page, settings=None, tol=0.05):
@@ -687,6 +815,13 @@ def apply_job_transform(toolpath, page, settings=None):
             })
             final_contours.append(item)
 
+    tiles = []
+    if settings.get("tile_enabled") and final_contours:
+        final_contours, tiles = _tile_layout(final_contours, settings, usable, anchor_y)
+        for order, contour in enumerate(final_contours, start=1):
+            contour["order"] = order
+            contour["length"] = arc_length(contour["points"], contour["closed"])
+
     travels = []
     cur = [0.0, 0.0]
     for contour in final_contours:
@@ -771,8 +906,13 @@ def apply_job_transform(toolpath, page, settings=None):
         "overflow": overflow,
         "outside_media": outside_media,
         "in_margin": in_margin,
+        "tiles": tiles,
         "_job_applied": True,
     })
+    if tiles:
+        stats["tiles"] = len(tiles)
+        if all_bbox is not None:
+            result["job"]["bbox"] = list(all_bbox)
     return result
 
 

@@ -613,6 +613,70 @@ class CutterPreviewDialog(QDialog):
         clay.addLayout(cgrid)
         side.addWidget(copies_card)
 
+        # ---- tiling / panels -------------------------------------------
+        tile_card, tlay = self._section("TILING / PANELS")
+        bs = self._base_settings
+        self.tile_chk = QCheckBox("Split into panels")
+        self.tile_chk.setToolTip(
+            "Cut a job that is wider (or longer) than the media as overlapping panels")
+        self.tile_chk.setChecked(bool(bs.get("tile_enabled", False)))
+        tlay.addWidget(self.tile_chk)
+        tgrid = QGridLayout()
+        tgrid.setHorizontalSpacing(6)
+        tgrid.setVerticalSpacing(6)
+        self.tile_w_spin = QDoubleSpinBox()
+        self._units.register(self.tile_w_spin, 0.0, 100000.0, 1, 10.0,
+                             float(bs.get("tile_w", 0.0) or 0.0))
+        self.tile_w_spin.setSpecialValueText("Usable media width")
+        self.tile_w_spin.setToolTip("Largest panel width (0 = the usable media width)")
+        self.tile_h_spin = QDoubleSpinBox()
+        self._units.register(self.tile_h_spin, 0.0, 100000.0, 1, 10.0,
+                             float(bs.get("tile_h", 0.0) or 0.0))
+        self.tile_h_spin.setSpecialValueText("No limit")
+        self.tile_h_spin.setToolTip("Largest panel length along the roll (0 = no limit)")
+        self.tile_overlap_spin = QDoubleSpinBox()
+        self._units.register(self.tile_overlap_spin, 0.0, 1000.0, 1, 1.0,
+                             float(bs.get("tile_overlap", 10.0) or 0.0))
+        self.tile_overlap_spin.setToolTip("How much neighbouring panels overlap")
+        self.tile_gap_spin = QDoubleSpinBox()
+        self._units.register(self.tile_gap_spin, 0.0, 10000.0, 1, 5.0,
+                             float(bs.get("tile_gap", 20.0) or 0.0))
+        self.tile_gap_spin.setToolTip("Space between panels stacked down the roll")
+        for r, (text, w) in enumerate((("Panel width", self.tile_w_spin),
+                                       ("Panel length", self.tile_h_spin),
+                                       ("Overlap", self.tile_overlap_spin),
+                                       ("Gap", self.tile_gap_spin))):
+            lbl = QLabel(text); lbl.setObjectName("Muted")
+            tgrid.addWidget(lbl, r, 0)
+            tgrid.addWidget(w, r, 1)
+        tgrid.setColumnStretch(1, 1)
+        tlay.addLayout(tgrid)
+        self.tile_border_chk = QCheckBox("Cut panel edges")
+        self.tile_border_chk.setToolTip(
+            "Cut around each panel so it can be lifted off the roll on its own")
+        self.tile_border_chk.setChecked(bool(bs.get("tile_border", True)))
+        tlay.addWidget(self.tile_border_chk)
+        self.tile_mode_combo = QComboBox()
+        self.tile_mode_combo.addItem("All panels, stacked down the roll", "stack")
+        self.tile_mode_combo.addItem("One panel at a time", "single")
+        self.tile_mode_combo.setCurrentIndex(
+            max(0, self.tile_mode_combo.findData(bs.get("tile_mode", "stack"))))
+        tlay.addWidget(self.tile_mode_combo)
+        prow2 = QHBoxLayout()
+        plbl2 = QLabel("Panel"); plbl2.setObjectName("Muted")
+        self.tile_index_spin = QSpinBox()
+        self.tile_index_spin.setRange(1, 999)
+        self.tile_index_spin.setValue(max(1, int(bs.get("tile_index", 1) or 1)))
+        self.tile_index_spin.setToolTip("Which panel to cut in One panel at a time mode")
+        prow2.addWidget(plbl2)
+        prow2.addWidget(self.tile_index_spin, 1)
+        tlay.addLayout(prow2)
+        self.tile_info = QLabel("")
+        self.tile_info.setObjectName("Muted")
+        self.tile_info.setWordWrap(True)
+        tlay.addWidget(self.tile_info)
+        side.addWidget(tile_card)
+
         # ---- live info --------------------------------------------------
         self.info_label = QLabel("")
         self.info_label.setObjectName("Stat")
@@ -664,6 +728,12 @@ class CutterPreviewDialog(QDialog):
         self.mirror_h_chk.toggled.connect(self._refresh_preview)
         self.mirror_v_chk.toggled.connect(self._refresh_preview)
         self.copies_spin.valueChanged.connect(self._refresh_preview)
+        for w in (self.tile_w_spin, self.tile_h_spin, self.tile_overlap_spin,
+                  self.tile_gap_spin, self.tile_index_spin):
+            w.valueChanged.connect(self._refresh_preview)
+        self.tile_chk.toggled.connect(self._refresh_preview)
+        self.tile_border_chk.toggled.connect(self._refresh_preview)
+        self.tile_mode_combo.currentIndexChanged.connect(self._refresh_preview)
         self.preview_widget.jobMoved.connect(self._on_preview_dragged)
 
         self._updating = False
@@ -700,6 +770,14 @@ class CutterPreviewDialog(QDialog):
             "copies": int(self.copies_spin.value()),
             "copy_spacing_x": self._units.mm(self.spacing_x_spin),
             "copy_spacing_y": self._units.mm(self.spacing_y_spin),
+            "tile_enabled": bool(self.tile_chk.isChecked()),
+            "tile_w": self._units.mm(self.tile_w_spin),
+            "tile_h": self._units.mm(self.tile_h_spin),
+            "tile_overlap": self._units.mm(self.tile_overlap_spin),
+            "tile_gap": self._units.mm(self.tile_gap_spin),
+            "tile_border": bool(self.tile_border_chk.isChecked()),
+            "tile_mode": self.tile_mode_combo.currentData() or "stack",
+            "tile_index": int(self.tile_index_spin.value()),
         }
 
     def preview(self):
@@ -752,11 +830,36 @@ class CutterPreviewDialog(QDialog):
                 lines.append("Warning: the job or copies enter the roller/track margin.")
             else:
                 lines.append("Warning: the job or copies extend beyond the substrate.")
+        self._update_tile_controls(data)
         self.info_label.setText("\n".join(lines))
         if not fits:
             self.info_label.setStyleSheet("color: #b91c1c;")
         else:
             self.info_label.setStyleSheet("")
+
+    def _update_tile_controls(self, data):
+        on = self.tile_chk.isChecked()
+        single = self.tile_mode_combo.currentData() == "single"
+        for w in (self.tile_w_spin, self.tile_h_spin, self.tile_overlap_spin,
+                  self.tile_border_chk, self.tile_mode_combo):
+            w.setEnabled(on)
+        self.tile_gap_spin.setEnabled(on and not single)
+        self.tile_index_spin.setEnabled(on and single)
+        tiles = (data.get("toolpath") or {}).get("tiles") or []
+        if not on:
+            self.tile_info.setText("Off — the job is cut in one piece.")
+            return
+        rows = max((t["row"] for t in tiles), default=1)
+        cols = max((t["col"] for t in tiles), default=1)
+        self.tile_index_spin.blockSignals(True)
+        self.tile_index_spin.setMaximum(max(1, len(tiles)))
+        self.tile_index_spin.blockSignals(False)
+        text = f"{len(tiles)} panel{'s' if len(tiles) != 1 else ''} ({cols} across × {rows} along)"
+        if single and tiles:
+            t = tiles[min(len(tiles), self.tile_index_spin.value()) - 1]
+            text += (f" · cutting panel {t['index']} (column {t['col']}, row {t['row']}), "
+                     f"{self._units.label(t['w'], 1)} × {self._units.label(t['h'], 1)}")
+        self.tile_info.setText(text)
 
     # ------------------------------------------------------------------
     # media / presets
