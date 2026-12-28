@@ -403,6 +403,12 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setBrush(QColor(checked_color) if color == checked_color else QColor("#ffffff"))
         p.setPen(_pen(color))
         p.drawRoundedRect(QRectF(4, 4, 12, 12), 1.5, 1.5)
+    elif name == "nest":
+        p.drawRect(QRectF(3, 3, 18, 18))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawRect(QRectF(5.5, 5.5, 7, 5)); p.drawRect(QRectF(14, 5.5, 4.5, 8))
+        p.drawRect(QRectF(5.5, 12, 7, 6.5)); p.drawRect(QRectF(14, 15, 4.5, 3.5))
     elif name == "step-repeat":
         for r in range(2):
             for c in range(3):

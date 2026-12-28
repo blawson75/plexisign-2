@@ -919,6 +919,8 @@ class MainWindow(QMainWindow):
              "cut as its own colour", self.add_shadow),
             ("step-repeat", "Step and Repeat: make a grid of copies, optionally numbering "
              "text automatically (serialize)", self.step_and_repeat),
+            ("nest", "Nest: pack the selection (or all artwork) tightly across the roll "
+             "width to save vinyl", self.nest_selection),
         ]
         for i, (icon_name, tip, slot) in enumerate(ops):
             b = self._icon_tool_button(icon_name, tip, slot, size=20)
@@ -3038,6 +3040,68 @@ class MainWindow(QMainWindow):
             msg += f" Numbered {numbered} text object(s)." if numbered else \
                 " No numbers found in the selected text to serialize."
         self.show_status(msg)
+
+    # ------------------------------------------------------------------
+    # nesting
+    # ------------------------------------------------------------------
+    def nest_width_default(self):
+        """Roll width to nest into: usable media width, else the page width."""
+        s = self.doc["settings"]
+        media_w = s.get("media_w")
+        if media_w:
+            left, right = cutters.side_margins(s)
+            return max(10.0, float(media_w) - left - right)
+        return float(self.doc["page"]["w"])
+
+    def nest_selection(self, width=None, spacing=None, allow_rotate=None):
+        """Pack the selection (or every unlocked shape) to use the least vinyl."""
+        from .. import nesting
+        if not self.selected_shapes():
+            ids = [s["id"] for s in self.doc["shapes"]
+                   if s.get("visible", True) and not s.get("locked")]
+            self.selection = ids
+        units = self._selection_units()
+        if len(units) < 1:
+            self.show_status("Nothing to nest — draw or import some artwork first.")
+            return
+        if width is None:
+            from .dialogs import NestDialog
+            dlg = NestDialog(self, width=self.nest_width_default())
+            if dlg.exec() != QDialog.Accepted:
+                self._sync_shape_panel()
+                return
+            width, spacing, allow_rotate = dlg.values()
+        spacing = float(spacing or 0.0)
+        sizes = [(bb[2] - bb[0], bb[3] - bb[1]) for _, bb in units]
+        before = max(bb[3] for _, bb in units) - min(bb[1] for _, bb in units)
+        placements, length = nesting.nest_rects(sizes, float(width), spacing, bool(allow_rotate))
+        self.push_undo()
+        turned = 0
+        for (shapes, bb), (x, y, rot) in zip(units, placements):
+            if rot:
+                turned += 1
+                cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+                for sh in shapes:
+                    if sh.get("type") == "text":
+                        sh["type"] = "path"
+                        for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y",
+                                  "width", "bold", "italic", "underline", "path_text"):
+                            sh.pop(k, None)
+                        sh["name"] = (sh.get("name") or "Text") + " (curves)"
+                    sh["subpaths"] = model.rotate_subpaths(sh["subpaths"], 90, cx, cy)
+                hw, hh = (bb[3] - bb[1]) / 2.0, (bb[2] - bb[0]) / 2.0
+                bb = (cx - hw, cy - hh, cx + hw, cy + hh)
+            for sh in shapes:
+                model.translate_shape(sh, x - bb[0], y - bb[1])
+        self.sel_nodes = set()
+        self.doc_changed()
+        msg = (f"Nested {len(units)} item(s) into {self.units.label(float(width), 1)} width: "
+               f"{self.units.label(length, 1)} of material used")
+        if before > 0:
+            msg += f" (artwork spanned {self.units.label(before, 1)} before)"
+        if turned:
+            msg += f"; {turned} turned 90°"
+        self.show_status(msg + ".")
 
     # ------------------------------------------------------------------
     # shadow

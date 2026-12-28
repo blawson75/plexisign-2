@@ -594,7 +594,7 @@ class UITestCase(unittest.TestCase):
         expected = {
             "weld", "subtract", "intersect", "outline", "simplify",
             "to-curves", "break-apart", "close-open", "reverse", "text-path",
-            "exclude", "group", "ungroup", "shadow", "step-repeat",
+            "exclude", "group", "ungroup", "shadow", "step-repeat", "nest",
         }
         self.assertEqual(set(self.win.arrange_buttons), expected)
         for key, b in self.win.arrange_buttons.items():
@@ -1277,6 +1277,40 @@ class UITestCase(unittest.TestCase):
         tp, out = self.win._build_cutter_output()
         self.assertTrue(all(c["tile"] == 2 for c in tp["contours"]))
         self.assertIn("PD", out)
+
+    def test_nest_packs_artwork_on_the_roll(self):
+        a = self.make_rect(300, 300, 400, 350)
+        b = self.make_rect(50, 420, 90, 520)
+        c = self.make_rect(450, 100, 500, 130)
+        self.win.set_selection([a["id"], c["id"]])
+        self.win.group_selection()
+        self.win.set_selection([])
+
+        def centre(bb):
+            return ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+        apart = math.dist(centre(self.bbox(a)), centre(self.bbox(c)))
+        # nothing selected -> nests everything
+        self.win.nest_selection(width=300, spacing=2, allow_rotate=True)
+        boxes = {s["id"]: self.bbox(self.win.shape_by_id(s["id"])) for s in (a, b, c)}
+        for bb in boxes.values():
+            self.assertGreaterEqual(bb[0], 2 - 1e-6)
+            self.assertLessEqual(bb[2], 298 + 1e-6)
+            self.assertGreaterEqual(bb[1], 2 - 1e-6)
+        # the group moved as one rigid block (members keep their distance)
+        ab, cb = boxes[a["id"]], boxes[c["id"]]
+        self.assertAlmostEqual(math.dist(centre(ab), centre(cb)), apart, delta=0.01)
+        self.assertIn("Nested 2 item(s) into 300", self.win.hint_label.text())
+        self.win.undo()
+        self.assertBBoxAlmost(self.bbox(self.win.shape_by_id(b["id"])), (50, 420, 90, 520))
+        # dialog path uses the usable media width by default
+        from plexisign.ui.dialogs import NestDialog
+        self.win.doc["settings"].update({"media_w": 250.0, "media_margin_left": 10.0,
+                                         "media_margin_right": 15.0})
+        self.assertAlmostEqual(self.win.nest_width_default(), 225.0)
+        self.win.set_selection([b["id"]])
+        with mock.patch.object(NestDialog, "exec", return_value=QDialog.Accepted):
+            self.win.arrange_buttons["nest"].click()
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(b["id"]))[0], 3.0, delta=0.01)
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)

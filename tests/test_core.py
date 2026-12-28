@@ -1109,6 +1109,47 @@ class TilingTests(unittest.TestCase):
         self.assertFalse(plain["fits"])  # 500 mm job on 300 mm media
 
 
+class NestingTests(unittest.TestCase):
+    def _rects(self, sizes, placements):
+        out = []
+        for (w, h), (x, y, rot) in zip(sizes, placements):
+            if rot:
+                w, h = h, w
+            out.append((x, y, x + w, y + h))
+        return out
+
+    def test_packs_without_overlap_inside_the_width(self):
+        from plexisign import nesting
+        import random
+        rnd = random.Random(7)
+        sizes = [(rnd.uniform(5, 90), rnd.uniform(5, 70)) for _ in range(40)]
+        for rotate in (False, True):
+            placements, length = nesting.nest_rects(sizes, 300, 3, rotate)
+            rects = self._rects(sizes, placements)
+            for i, a in enumerate(rects):
+                self.assertGreaterEqual(a[0], 3 - 1e-6)
+                self.assertGreaterEqual(a[1], 3 - 1e-6)
+                self.assertLessEqual(a[2], 297 + 1e-6)
+                self.assertLessEqual(a[3], length - 3 + 1e-6)
+                for b in rects[i + 1:]:
+                    apart = (a[2] + 3 <= b[0] + 1e-6 or b[2] + 3 <= a[0] + 1e-6
+                             or a[3] + 3 <= b[1] + 1e-6 or b[3] + 3 <= a[1] + 1e-6)
+                    self.assertTrue(apart, (a, b))
+            area = sum(w * h for w, h in sizes)
+            self.assertGreater(area / (300 * length), 0.6)
+
+    def test_rotation_helps_tall_items_and_oversize_is_kept(self):
+        from plexisign import nesting
+        sizes = [(20, 95)] * 4
+        flat, l1 = nesting.nest_rects(sizes, 100, 0, False)
+        turned, l2 = nesting.nest_rects(sizes, 100, 0, True)
+        self.assertLess(l2, l1)
+        self.assertTrue(all(p[2] for p in turned))
+        placements, length = nesting.nest_rects([(500, 20), (10, 10)], 300, 2)
+        self.assertEqual(placements[0], (2.0, 2.0, False))
+        self.assertGreaterEqual(placements[1][1], 22.0)
+
+
 class PathTextTests(unittest.TestCase):
     """Text laid out along a path or inside a shape (plexisign.textpath)."""
 

@@ -86,6 +86,10 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   **Serialize** adds to the last number in each copied text object while
   keeping leading zeros (`No. 008` → `No. 009`, `No. 010`, …), for numbered
   plates, tags and tickets.
+- **Nest** — packs the selection (or all artwork when nothing is selected)
+  tightly across the roll width — the usable media width by default — with
+  a set spacing, optionally turning items 90°, to save vinyl. Groups stay
+  together. Packing is by bounding box (rectangular nesting).
 - **Shadow** — adds a shadow shape behind the selection in its own colour:
   **Drop** (offset copy of the outline) or **Block** (the outline extruded
   along the offset into a solid 3-D shadow). *Cut out under the artwork*

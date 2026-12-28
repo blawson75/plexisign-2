@@ -155,6 +155,35 @@ class ShadowDialog(QDialog):
                 self.color.currentData(), self.knockout.isChecked())
 
 
+class NestDialog(QDialog):
+    """Rectangular nesting onto a roll width."""
+
+    def __init__(self, parent=None, width=600.0):
+        super().__init__(parent)
+        lay, form, self._units = _dialog_frame(
+            self, "Nest",
+            "Packs the selected artwork (or everything, if nothing is selected) as "
+            "tightly as possible across the roll width, starting at the top-left of "
+            "the page, to save vinyl. Groups stay together.")
+        self.width = QDoubleSpinBox()
+        self._units.register(self.width, 10.0, 100000.0, 1, 10.0, float(width))
+        self.width.setToolTip("Usable roll / media width to pack into")
+        self.spacing = QDoubleSpinBox()
+        self._units.register(self.spacing, 0.0, 1000.0, 2, 0.5, 3.0)
+        self.spacing.setToolTip("Clear space kept between items and from the edges")
+        self.rotate = QCheckBox("Allow 90° rotation")
+        self.rotate.setToolTip("Turn items sideways when that uses less material "
+                               "(turned text is converted to curves)")
+        form.addRow("Roll width", self.width)
+        form.addRow("Spacing", self.spacing)
+        form.addRow(self.rotate)
+        _dialog_buttons(self, lay, "Nest")
+
+    def values(self):
+        return (self._units.mm(self.width), self._units.mm(self.spacing),
+                self.rotate.isChecked())
+
+
 class SimplifyDialog(QDialog):
     def __init__(self, parent=None, initial=0.2):
         super().__init__(parent)
