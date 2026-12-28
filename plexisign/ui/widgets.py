@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QColorDialog, QComboBox,
-                               QPushButton)
+from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSpinBox, QApplication,
+                               QColorDialog, QComboBox, QPushButton)
+
+# Widgets that only take the mouse wheel after being clicked.
+_WHEEL_GUARDED = (QComboBox, QAbstractSpinBox)
 
 # Common sign-vinyl colours (generic names, approximate on-screen values).
 # They fill the 16 "Custom colors" slots of the colour picker.
@@ -26,19 +29,20 @@ def install_vinyl_palette():
 
 
 class WheelGuard(QObject):
-    """Stop the mouse wheel changing dropdowns that haven't been clicked.
+    """Stop the mouse wheel changing dropdowns and number fields not yet clicked.
 
-    Installed once on the application.  A combo box only reacts to the wheel
-    after it has been clicked (and so has keyboard focus); otherwise the wheel
-    scrolls the panel it sits in, so scrolling the sidebar never changes a
-    setting by accident.  Combo boxes also stop taking focus from the wheel.
+    Installed once on the application.  Combo boxes and spin boxes only react
+    to the wheel after they have been clicked (and so have keyboard focus);
+    otherwise the wheel scrolls the panel they sit in, so scrolling the
+    sidebar never changes a setting by accident.  They also stop taking focus
+    from the wheel.
     """
 
     def eventFilter(self, obj, event):
         etype = event.type()
-        if etype == QEvent.Polish and isinstance(obj, QComboBox):
+        if etype == QEvent.Polish and isinstance(obj, _WHEEL_GUARDED):
             obj.setFocusPolicy(Qt.StrongFocus)
-        elif etype == QEvent.Wheel and isinstance(obj, QComboBox) and not obj.hasFocus():
+        elif etype == QEvent.Wheel and isinstance(obj, _WHEEL_GUARDED) and not obj.hasFocus():
             area = obj.parentWidget()
             while area is not None and not isinstance(area, QAbstractScrollArea):
                 area = area.parentWidget()

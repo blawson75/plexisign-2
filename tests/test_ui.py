@@ -1603,7 +1603,7 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.c._kern_handles()[1], [])
         self.assertEqual(textpath.text_kerning({"kerning": {"x": 1, "2": "bad", "3": 0}}), {})
 
-    def test_wheel_does_not_change_dropdowns_until_clicked(self):
+    def test_wheel_does_not_change_dropdowns_or_numbers_until_clicked(self):
         from PySide6.QtCore import QPointF as _P
         from PySide6.QtGui import QWheelEvent
         combo = self.win.profile_combo
@@ -1633,6 +1633,22 @@ class UITestCase(unittest.TestCase):
         app.processEvents()
         wheel(combo, -1)
         self.assertNotEqual(combo.currentIndex(), idx)
+        # number fields behave the same way
+        spin = self.win.speed_spin
+        self.assertEqual(spin.focusPolicy(), Qt.StrongFocus)
+        self.c.setFocus()
+        app.processEvents()
+        value = spin.value()
+        scroll.setValue(max(0, scroll.value() - 200))
+        before = scroll.value()
+        wheel(spin, 1)
+        self.assertEqual(spin.value(), value)
+        self.assertFalse(spin.hasFocus())
+        self.assertLess(scroll.value(), before + 1)
+        spin.setFocus(Qt.MouseFocusReason)
+        app.processEvents()
+        wheel(spin, 1)
+        self.assertNotEqual(spin.value(), value)
 
     def test_snap_to_nodes_and_vinyl_palette(self):
         from PySide6.QtWidgets import QColorDialog
