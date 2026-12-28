@@ -12,8 +12,6 @@ Status: ☐ not started · ◐ in progress · ☑ done (moved to the README)
 | Status | Feature | Notes |
 | --- | --- | --- |
 | ◐ | Nesting | Rectangular (bounding-box) nesting is done; true-shape nesting (parts fitted into each other's gaps) remains. |
-| ☐ | Knife / cleaver tool | Cut paths and shapes apart along a drawn line. |
-| ☐ | Vector eraser | Erase parts of shapes with a brush-width stroke. |
 | ☐ | Distort / envelope | Arch, bulge, wave, perspective presets plus free envelope editing. |
 | ☐ | Arc text | Text on a circle by radius; mostly covered by Path Text. |
 | ☐ | Block text | Text that wraps to a set width; left / centre / right / justified. |

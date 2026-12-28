@@ -177,6 +177,106 @@ def shadow_subpaths(shape_subpaths, dx, dy, style="drop", knockout=True,
     return geometry_to_subpaths(result)
 
 
+def _open_lines(subpaths, tol):
+    from shapely.geometry import LineString
+    from .model import dedupe_points, flatten_subpath
+    out = []
+    for sub in subpaths:
+        if sub.get("closed"):
+            continue
+        pts = dedupe_points(flatten_subpath(sub, tol))
+        if len(pts) >= 2:
+            out.append((sub, LineString(pts)))
+    return out
+
+
+def _line_parts(geom):
+    if geom is None or geom.is_empty:
+        return []
+    if geom.geom_type == "LineString":
+        return [geom] if geom.length > 1e-6 else []
+    out = []
+    for g in getattr(geom, "geoms", []):
+        out.extend(_line_parts(g))
+    return out
+
+
+def _line_subpath(line, decimals=3):
+    pts = [(round(x, decimals), round(y, decimals)) for x, y in line.coords]
+    return subpath_from_points(pts, closed=False)
+
+
+def knife_subpaths(subpaths, p0, p1, tol=FLATTEN_TOL):
+    """Cut a shape along the segment ``p0``–``p1``.
+
+    Closed areas are split where the segment crosses them completely; open
+    paths are split where the segment crosses them.  Returns a list of
+    pieces (each a subpath list), or ``None`` when the knife misses.
+    """
+    from shapely.geometry import LineString
+    from shapely.ops import split
+    blade = LineString([tuple(p0), tuple(p1)])
+    if blade.length < 1e-9:
+        return None
+    pieces = []
+    cut = False
+    area = evenodd_geometry(subpaths, tol)
+    if area is not None:
+        parts = []
+        for poly in _polygons(area):
+            try:
+                res = split(poly, blade)
+                got = _polygons(res)
+            except Exception:  # noqa: BLE001 - shapely rejects degenerate input
+                got = [poly]
+            if len(got) > 1:
+                cut = True
+            parts.extend(got)
+        pieces.extend(geometry_to_subpaths(p) for p in parts)
+    for _sub, line in _open_lines(subpaths, tol):
+        try:
+            res = _line_parts(split(line, blade))
+        except Exception:  # noqa: BLE001
+            res = [line]
+        if len(res) > 1:
+            cut = True
+        pieces.extend([_line_subpath(g)] for g in res)
+    pieces = [p for p in pieces if p]
+    return pieces if cut else None
+
+
+def erase_subpaths(subpaths, stroke_points, width, tol=FLATTEN_TOL):
+    """Remove a round-ended brush stroke of ``width`` from a shape.
+
+    Returns the remaining subpaths (possibly empty), or ``None`` when the
+    stroke does not touch the shape.
+    """
+    from shapely.geometry import LineString, Point
+    pts = [tuple(p) for p in stroke_points]
+    if not pts or width <= 0:
+        return None
+    radius = float(width) / 2.0
+    brush = (Point(pts[0]) if len(pts) == 1 else LineString(pts)).buffer(radius, quad_segs=8)
+    touched = False
+    out = []
+    area = evenodd_geometry(subpaths, tol)
+    if area is not None:
+        if area.intersects(brush):
+            touched = True
+            rest = _clean(area.difference(brush))
+            if rest is not None:
+                out.extend(geometry_to_subpaths(rest))
+        else:
+            out.extend(s for s in subpaths if s.get("closed"))
+    for sub, line in _open_lines(subpaths, tol):
+        if line.intersects(brush):
+            touched = True
+            out.extend(_line_subpath(g) for g in _line_parts(line.difference(brush)))
+        else:
+            out.append(sub)
+    return out if touched else None
+
+
 def simplify_subpaths(subpaths, tolerance, tol=FLATTEN_TOL):
     """Reduce node count while keeping the outline within ``tolerance`` mm."""
     geom = evenodd_geometry(subpaths, tol)

@@ -966,6 +966,28 @@ class SignToolsTests(unittest.TestCase):
         tip = min(left[0]["nodes"], key=lambda n: n["x"])
         self.assertEqual((tip["x"], tip["y"]), (0.0, 20.0))
 
+    def test_knife_and_eraser_geometry(self):
+        sq = rect_subpaths(0, 0, 100, 50)
+        halves = geometry.knife_subpaths(sq, (50, -10), (50, 60))
+        self.assertEqual(sorted(subpaths_bbox(p) for p in halves),
+                         [(0.0, 0.0, 50.0, 50.0), (50.0, 0.0, 100.0, 50.0)])
+        self.assertIsNone(geometry.knife_subpaths(sq, (50, -10), (50, 20)))
+        washer = ellipse_subpaths(50, 50, 40, 40) + ellipse_subpaths(50, 50, 20, 20)
+        cut = geometry.knife_subpaths(washer, (-10, 50), (110, 50))
+        self.assertEqual(len(cut), 2)
+        line = model.line_subpaths(0, 0, 100, 0)
+        parts = geometry.knife_subpaths(line, (30, -5), (30, 5))
+        self.assertEqual([subpaths_bbox(p)[2] for p in parts], [30.0, 100.0])
+        rest = geometry.erase_subpaths(sq, [(50, -10), (50, 60)], 10)
+        self.assertEqual(sorted(subpaths_bbox([r]) for r in rest),
+                         [(0.0, 0.0, 45.0, 50.0), (55.0, 0.0, 100.0, 50.0)])
+        self.assertIsNone(geometry.erase_subpaths(sq, [(200, 200)], 10))
+        self.assertEqual(geometry.erase_subpaths(sq, [(50, 25)], 500), [])
+        mixed = sq + model.line_subpaths(0, 80, 100, 80)
+        rest = geometry.erase_subpaths(mixed, [(50, 75), (50, 85)], 4)
+        self.assertEqual(rest[0], sq[0])  # untouched rectangle kept exactly
+        self.assertEqual(len(rest), 3)
+
     def _letters(self):
         return [rect_shape(10, 10, 20, 10), rect_shape(40, 10, 20, 10),
                 rect_shape(10, 30, 20, 10), rect_shape(40, 30, 20, 10)]

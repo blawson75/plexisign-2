@@ -204,11 +204,42 @@ class CanvasWidget(QWidget):
             p.setPen(pen)
             p.drawPath(path)
 
+    @staticmethod
+    def _snap45(start, cur, shift):
+        if not shift:
+            return cur
+        dx, dy = cur[0] - start[0], cur[1] - start[1]
+        ang = round(math.atan2(dy, dx) / (math.pi / 4.0)) * (math.pi / 4.0)
+        length = math.hypot(dx, dy)
+        return (start[0] + math.cos(ang) * length, start[1] + math.sin(ang) * length)
+
     def _paint_transient(self, p):
         d = self.drag
         if not d:
             return
         kind = d.get("kind")
+        if kind == "knife":
+            pen = QPen(QColor("#dc2626"))
+            pen.setCosmetic(True)
+            pen.setWidthF(1.5)
+            pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.drawLine(QPointF(*d["start"]), QPointF(*d["cur"]))
+            return
+        if kind == "erase":
+            width = self.mw.units.mm(self.mw.eraser_size_spin)
+            pen = QPen(QColor(220, 38, 38, 90), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            path = QPainterPath()
+            pts = d["points"]
+            path.moveTo(*pts[0])
+            if len(pts) == 1:
+                path.lineTo(pts[0][0] + 1e-3, pts[0][1])
+            for q in pts[1:]:
+                path.lineTo(*q)
+            p.drawPath(path)
+            return
         if kind == "rubber":
             x0, y0 = d["start"]
             x1, y1 = d["cur"]
@@ -762,6 +793,12 @@ class CanvasWidget(QWidget):
             self._press_text(w)
         elif tool == "pathtext":
             self._press_pathtext(w)
+        elif tool == "knife":
+            self.drag = {"kind": "knife", "start": (w.x(), w.y()), "cur": (w.x(), w.y())}
+            self.update()
+        elif tool == "eraser":
+            self.drag = {"kind": "erase", "points": [(w.x(), w.y())]}
+            self.update()
 
     def _press_text(self, w):
         """Edit an existing text object, otherwise place a new one."""
@@ -1173,6 +1210,14 @@ class CanvasWidget(QWidget):
         elif kind == "create":
             d["cur"] = (w.x(), w.y())
             self.update()
+        elif kind == "knife":
+            d["cur"] = self._snap45(d["start"], (w.x(), w.y()), self._shift_active(mods))
+            self.update()
+        elif kind == "erase":
+            last = d["points"][-1]
+            if math.hypot(w.x() - last[0], w.y() - last[1]) >= self._n(2):
+                d["points"].append((w.x(), w.y()))
+                self.update()
         elif kind == "move":
             self._move_selected(w)
         elif kind == "scale":
@@ -1454,6 +1499,21 @@ class CanvasWidget(QWidget):
         if kind == "create":
             self.drag = None
             self._finish_create(d, bool(event.modifiers() & Qt.ShiftModifier))
+            return
+        if kind == "knife":
+            self.drag = None
+            if math.hypot(d["cur"][0] - d["start"][0], d["cur"][1] - d["start"][1]) > self._n(3):
+                mw.knife_cut(d["start"], d["cur"])
+            self.update()
+            return
+        if kind == "erase":
+            self.drag = None
+            w = self.screen_to_world(event.position())
+            pts = d["points"]
+            if math.hypot(w.x() - pts[-1][0], w.y() - pts[-1][1]) > 1e-9:
+                pts.append((w.x(), w.y()))
+            mw.erase_stroke(pts)
+            self.update()
             return
         if kind == "move":
             self.drag = None
@@ -1795,6 +1855,7 @@ class CanvasWidget(QWidget):
             Qt.Key_V: "select", Qt.Key_A: "node", Qt.Key_P: "pen", Qt.Key_R: "rect",
             Qt.Key_E: "ellipse", Qt.Key_G: "polygon", Qt.Key_S: "star",
             Qt.Key_L: "line", Qt.Key_T: "text", Qt.Key_W: "arrow",
+            Qt.Key_K: "knife", Qt.Key_X: "eraser",
         }
         if key in keymap:
             mw.set_tool(keymap[key])
@@ -1872,7 +1933,8 @@ class CanvasWidget(QWidget):
         if self.space_down:
             self._set_cursor(Qt.OpenHandCursor)
             return
-        if tool in ("rect", "ellipse", "line", "polygon", "star", "arrow", "text"):
+        if tool in ("rect", "ellipse", "line", "polygon", "star", "arrow", "text", "knife",
+                    "eraser"):
             self._set_cursor(Qt.CrossCursor)
             return
         if tool == "pathtext":

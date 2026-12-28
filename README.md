@@ -29,6 +29,12 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   points, click the first node to close, Enter/double-click to finish an open
   path, Esc to cancel. Curve point handles are shown while drawing and after
   the path is finished, and can be clicked and dragged to reshape the curve.
+- **Knife tool** (`K`) — drag a line right across shapes to cut them into
+  separate pieces (areas, holes and open paths alike); Shift snaps to 45°.
+  It cuts the selection, or every shape the line crosses when nothing is
+  selected. Text is converted to curves first.
+- **Vector eraser** (`X`) — drag over shapes to erase with a round brush
+  whose size is set in Tool options; shapes erased completely are removed.
 - **Primitives** — the **Shapes** dropdown in the left rail holds Rectangle
   (R), Ellipse (E), Polygon (G), Star (S) and Arrow (W — a block arrow that
   points the way you drag); its button shows the icon of
@@ -330,6 +336,7 @@ it:
 | --- | --- |
 | `V` `A` `P` `R` `E` `G` `S` `L` `T` | Select, Nodes, Pen, Rectangle, Ellipse, Polygon, Star, Line, Text |
 | `W` | Arrow shape |
+| `K` / `X` | Knife / Vector eraser |
 | `Shift+T` | Path Text tool |
 | `Ctrl+G` / `Ctrl+Shift+G` | Group / Ungroup |
 | `F` | Fit page to window |

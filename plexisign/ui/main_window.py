@@ -32,6 +32,8 @@ TOOL_DEFS = [
     ("select", "Select", "Select and transform (V)"),
     ("node", "Nodes", "Edit nodes and curves (A)"),
     ("pen", "Pen", "Pen tool — click for corners, drag for curves (P)"),
+    ("knife", "Knife", "Knife — drag a line across shapes to cut them apart (K)"),
+    ("eraser", "Eraser", "Vector eraser — drag to erase parts of shapes (X)"),
     ("rect", "Rectangle", "Draw rectangles (R)"),
     ("ellipse", "Ellipse", "Draw ellipses (E)"),
     ("polygon", "Polygon", "Draw a regular polygon (G)"),
@@ -52,6 +54,8 @@ TOOL_HINTS = {
     "select": "Select: click to pick · Shift+click to add · drag to move · handles resize/rotate · double-click edits nodes or text",
     "node": "Nodes: drag anchors and handles · Shift+click adds nodes · double-click a segment to insert a node · Alt+drag breaks a handle",
     "pen": "Pen: click for corners, click-drag for curves · click the first node to close · Enter or double-click finishes · Esc cancels",
+    "knife": "Knife: drag a line right across the shapes to cut them into pieces · acts on the selection, or on every shape the line crosses when nothing is selected · Shift snaps to 45°",
+    "eraser": "Eraser: drag over shapes to erase with a round brush (set its size in Tool options) · acts on the selection, or on every shape you touch when nothing is selected",
     "rect": "Rectangle: drag to draw · Shift for a square · set Corner radius in Tool options before drawing or in the Shape panel after",
     "ellipse": "Ellipse: drag to draw · hold Shift for a circle",
     "polygon": "Polygon: drag out the size · set sides in Tool options before drawing or in the Shape panel after",
@@ -608,6 +612,20 @@ class MainWindow(QMainWindow):
             "where the text sits; drag the text later to slide it."), 2, 0, 1, 2)
         pttb.setColumnStretch(1, 1)
         tob.addWidget(self.pathtext_tool_box)
+
+        self.eraser_tool_box = QWidget()
+        etb = QGridLayout(self.eraser_tool_box)
+        etb.setContentsMargins(0, 0, 0, 0)
+        etb.setHorizontalSpacing(6)
+        elbl = QLabel("Eraser size")
+        elbl.setObjectName("Muted")
+        self.eraser_size_spin = self._mm_spin(0.1, 500, 2, 0.5, value=4.0)
+        self.units.register(self.eraser_size_spin, 0.1, 500, 2, 0.5, 4.0)
+        self.eraser_size_spin.setToolTip("Width of the eraser brush")
+        etb.addWidget(elbl, 0, 0)
+        etb.addWidget(self.eraser_size_spin, 0, 1)
+        etb.setColumnStretch(1, 1)
+        tob.addWidget(self.eraser_tool_box)
         self.tool_options_box.setVisible(False)
         lay.addWidget(self.tool_options_box)
 
@@ -1536,13 +1554,14 @@ class MainWindow(QMainWindow):
             shapes = self.selected_shapes()
             n = len(shapes)
             editing_path_text = n == 1 and bool(shapes[0].get("path_text"))
-            show_tool_opts = (self.tool in ("rect", "polygon", "star")
+            show_tool_opts = (self.tool in ("rect", "polygon", "star", "eraser")
                               or (self.tool == "pathtext" and not editing_path_text))
             self.tool_options_box.setVisible(show_tool_opts)
             self.rect_tool_box.setVisible(self.tool == "rect")
             self.polygon_tool_box.setVisible(self.tool == "polygon")
             self.star_tool_box.setVisible(self.tool == "star")
             self.pathtext_tool_box.setVisible(self.tool == "pathtext")
+            self.eraser_tool_box.setVisible(self.tool == "eraser")
             self.shape_empty_lbl.setVisible(n == 0 and not show_tool_opts)
             self.shape_box.setVisible(n > 0 and not show_tool_opts)
             self.node_box.setVisible(n > 0 and self.tool == "node" and not show_tool_opts)
@@ -2633,7 +2652,7 @@ class MainWindow(QMainWindow):
         if sh.get("type") == "text":
             sh["type"] = "path"
             for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y",
-                      "width", "bold", "italic", "underline"):
+                      "width", "bold", "italic", "underline", "path_text"):
                 sh.pop(k, None)
             base = sh.get("name") or "Text"
             if not base.endswith("(curves)"):
@@ -3042,6 +3061,79 @@ class MainWindow(QMainWindow):
         self.show_status(msg)
 
     # ------------------------------------------------------------------
+    # knife / eraser
+    # ------------------------------------------------------------------
+    def _edit_targets(self):
+        shapes = self.selected_shapes()
+        if shapes:
+            return [s for s in shapes if not s.get("locked")]
+        return [s for s in self.doc["shapes"] if s.get("visible", True) and not s.get("locked")]
+
+    def knife_cut(self, p0, p1):
+        """Cut shapes along the segment p0–p1 into separate pieces."""
+        results = []
+        for sh in self._edit_targets():
+            pieces = geometry.knife_subpaths(sh.get("subpaths", []), p0, p1)
+            if pieces:
+                results.append((sh, pieces))
+        if not results:
+            self.show_status("The knife line must cross right over a shape (or a path) to cut it.")
+            return 0
+        self.push_undo()
+        new_ids = []
+        for sh, pieces in results:
+            idx = self.doc["shapes"].index(sh)
+            base = copy.deepcopy(sh)
+            self._make_path_in_place(base)
+            base.pop("shape_kind", None)
+            base.pop("corner_radius", None)
+            name = base.get("name") or "Path"
+            made = []
+            for k, subs in enumerate(pieces, start=1):
+                part = copy.deepcopy(base)
+                part["id"] = model.new_id()
+                part["subpaths"] = subs
+                part["name"] = f"{name} {k}"
+                made.append(part)
+                new_ids.append(part["id"])
+            self.doc["shapes"][idx:idx + 1] = made
+        self.selection = new_ids
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Knife: cut {len(results)} shape(s) into {len(new_ids)} pieces.")
+        return len(new_ids)
+
+    def erase_stroke(self, points, width=None):
+        """Erase a round brush stroke from the shapes it touches."""
+        if width is None:
+            width = self.units.mm(self.eraser_size_spin)
+        changed = []
+        for sh in self._edit_targets():
+            rest = geometry.erase_subpaths(sh.get("subpaths", []), points, width)
+            if rest is not None:
+                changed.append((sh, rest))
+        if not changed:
+            return 0
+        self.push_undo()
+        removed = set()
+        for sh, rest in changed:
+            if rest:
+                self._make_path_in_place(sh)
+                sh.pop("shape_kind", None)
+                sh.pop("corner_radius", None)
+                sh["subpaths"] = rest
+            else:
+                removed.add(sh["id"])
+        if removed:
+            self.doc["shapes"] = [s for s in self.doc["shapes"] if s["id"] not in removed]
+            self.selection = [i for i in self.selection if i not in removed]
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Erased from {len(changed)} shape(s)"
+                         + (f"; {len(removed)} erased completely." if removed else "."))
+        return len(changed)
+
+    # ------------------------------------------------------------------
     # nesting
     # ------------------------------------------------------------------
     def nest_width_default(self):
@@ -3082,12 +3174,7 @@ class MainWindow(QMainWindow):
                 turned += 1
                 cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
                 for sh in shapes:
-                    if sh.get("type") == "text":
-                        sh["type"] = "path"
-                        for k in ("text", "font", "size", "tracking", "line_spacing", "x", "y",
-                                  "width", "bold", "italic", "underline", "path_text"):
-                            sh.pop(k, None)
-                        sh["name"] = (sh.get("name") or "Text") + " (curves)"
+                    self._make_path_in_place(sh)
                     sh["subpaths"] = model.rotate_subpaths(sh["subpaths"], 90, cx, cy)
                 hw, hh = (bb[3] - bb[1]) / 2.0, (bb[2] - bb[0]) / 2.0
                 bb = (cx - hw, cy - hh, cx + hw, cy + hh)

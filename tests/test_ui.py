@@ -322,7 +322,8 @@ class UITestCase(unittest.TestCase):
         # The individual shape tools are grouped in the dropdown; line and
         # text are their own tools.
         self.assertEqual(set(self.win.tool_buttons),
-                         {"select", "node", "pen", "line", "text", "pathtext"})
+                         {"select", "node", "pen", "knife", "eraser", "line", "text",
+                          "pathtext"})
         self.assertFalse(btn.isChecked())
         self.assertIn("Shapes: Rectangle", btn.toolTip())
         for key, action in actions.items():
@@ -1311,6 +1312,69 @@ class UITestCase(unittest.TestCase):
         with mock.patch.object(NestDialog, "exec", return_value=QDialog.Accepted):
             self.win.arrange_buttons["nest"].click()
         self.assertAlmostEqual(self.bbox(self.win.shape_by_id(b["id"]))[0], 3.0, delta=0.01)
+
+    def test_knife_cuts_shapes_apart(self):
+        a = self.make_rect(50, 50, 150, 100)
+        b = self.make_rect(200, 50, 260, 100)
+        self.win.set_selection([])
+        QTest.keyClick(self.c, Qt.Key_K)
+        self.assertEqual(self.win.tool, "knife")
+        self.drag(100, 30, 100, 120)  # straight down through the first rectangle
+        pieces = [self.win.shape_by_id(i) for i in self.win.selection]
+        self.assertEqual(len(pieces), 2)
+        self.assertEqual(len(self.win.doc["shapes"]), 3)
+        boxes = sorted(self.bbox(p) for p in pieces)
+        self.assertAlmostEqual(boxes[0][2], boxes[1][0], delta=0.6)
+        self.assertTrue(all(p["name"].startswith("Rectangle ") for p in pieces))
+        self.assertIsNotNone(self.win.shape_by_id(b["id"]))  # untouched
+        # a line that does not cross completely does nothing
+        n = len(self.win.doc["shapes"])
+        self.drag(230, 30, 230, 70)
+        self.assertEqual(len(self.win.doc["shapes"]), n)
+        self.assertIn("must cross", self.win.hint_label.text())
+        self.win.undo()
+        self.assertEqual(len(self.win.doc["shapes"]), 2)
+        self.assertIsNotNone(self.win.shape_by_id(a["id"]))
+        # text is converted to curves and cut
+        self.win.set_tool("text")
+        self.click(300, 200)
+        self._set_text("II")
+        t = self.win.doc["shapes"][-1]
+        bb = self.bbox(t)
+        self.win.set_selection([t["id"]])
+        midy = (bb[1] + bb[3]) / 2
+        self.assertGreater(self.win.knife_cut((bb[0] - 5, midy), (bb[2] + 5, midy)), 1)
+        self.assertTrue(all(self.win.shape_by_id(i)["type"] == "path"
+                            for i in self.win.selection))
+
+    def test_eraser_removes_a_brush_stroke(self):
+        a = self.make_rect(50, 50, 150, 100)
+        self.win.set_selection([])
+        QTest.keyClick(self.c, Qt.Key_X)
+        self.assertEqual(self.win.tool, "eraser")
+        self.assertTrue(self.win.eraser_tool_box.isVisible())
+        self.win.eraser_size_spin.setValue(10.0)
+        self.drag(100, 30, 100, 120, steps=10)
+        sh = self.win.shape_by_id(a["id"])
+        self.assertEqual(len(sh["subpaths"]), 2)  # split into two halves
+        from plexisign import geometry
+        g = geometry.evenodd_geometry(sh["subpaths"])
+        full = (self.bbox(sh)[2] - self.bbox(sh)[0]) * (self.bbox(sh)[3] - self.bbox(sh)[1])
+        self.assertAlmostEqual(full - g.area, 10 * (self.bbox(sh)[3] - self.bbox(sh)[1]),
+                               delta=15)
+        # erasing all of a small shape deletes it
+        tiny = self.make_rect(300, 300, 304, 304)
+        self.win.set_selection([])
+        self.win.set_tool("eraser")
+        self.win.eraser_size_spin.setValue(20.0)
+        self.click(302, 302)
+        self.assertIsNone(self.win.shape_by_id(tiny["id"]))
+        self.win.undo()
+        self.assertIsNotNone(self.win.shape_by_id(tiny["id"]))
+        # strokes in empty space change nothing and add no undo step
+        n = len(self.win.undo_stack)
+        self.drag(450, 450, 480, 480)
+        self.assertEqual(len(self.win.undo_stack), n)
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)

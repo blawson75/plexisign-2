@@ -403,6 +403,21 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setBrush(QColor(checked_color) if color == checked_color else QColor("#ffffff"))
         p.setPen(_pen(color))
         p.drawRoundedRect(QRectF(4, 4, 12, 12), 1.5, 1.5)
+    elif name == "knife":
+        # craft-knife blade over a dashed cut line
+        poly([(4, 20), (15.5, 8.5), (19.5, 4.5), (17.5, 11), (7, 21.5)])
+        line(15.5, 8.5, 17.5, 11)
+        p.setPen(QPen(QColor(color), 1.2, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+        line(2.5, 13, 9, 6.5)
+    elif name == "eraser":
+        p.save()
+        p.translate(12, 12)
+        p.rotate(-40)
+        p.drawRoundedRect(QRectF(-8.5, -4.5, 17, 9), 1.8, 1.8)
+        p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(-8.5, -4.5, 6.5, 9), 1.8, 1.8)
+        p.restore()
+        line(5, 21, 19, 21)
     elif name == "nest":
         p.drawRect(QRectF(3, 3, 18, 18))
         p.setBrush(QColor(color))
