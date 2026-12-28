@@ -543,6 +543,24 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.drawEllipse(QPointF(12, 12), 3.0, 3.0)
         if name == "eye-off":
             line(4, 4, 20, 20)
+    elif name in ("layer-top", "layer-up", "layer-down", "layer-bottom"):
+        # arrows for the stacking order; Top / Bottom stop against a bar
+        up = name in ("layer-top", "layer-up")
+        tip, tail = ((12, 6.5), (12, 20)) if up else ((12, 17.5), (12, 4))
+        if name == "layer-top":
+            line(5, 3.5, 19, 3.5)
+        elif name == "layer-bottom":
+            line(5, 20.5, 19, 20.5)
+        else:
+            tip, tail = ((12, 4), (12, 20)) if up else ((12, 20), (12, 4))
+        line(tail[0], tail[1], tip[0], tip[1])
+        arrow_head(tip, tail, length=6, spread=0.7)
+    elif name == "rename":
+        # pencil
+        poly([(5, 19), (6, 15), (16.5, 4.5), (19.5, 7.5), (9, 18)])
+        line(14.5, 6.5, 17.5, 9.5)
+        line(5, 19, 6, 15)
+        line(5, 21, 19, 21)
     elif name in ("lock", "unlock"):
         p.drawRoundedRect(QRectF(5.5, 11, 13, 9), 1.5, 1.5)
         path = QPainterPath()

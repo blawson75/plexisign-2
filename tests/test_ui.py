@@ -1710,12 +1710,16 @@ class UITestCase(unittest.TestCase):
         self.assertFalse(flags & QAbstractSpinBox.StepUpEnabled)
         self.assertTrue(flags & QAbstractSpinBox.StepDownEnabled)
 
-    def test_layers_move_to_bottom_button(self):
+    def test_layers_icons_move_to_top_and_bottom(self):
         a = self.make_rect(10, 10, 40, 40)
         b = self.make_rect(50, 10, 80, 40)
         c = self.make_rect(90, 10, 120, 40)
         self.assertEqual(list(self.win.layer_buttons),
-                         ["Up", "Down", "Bottom", "Rename", "Lock", "Delete"])
+                         ["Top", "Up", "Down", "Bottom", "Rename", "Lock", "Delete"])
+        for name, btn in self.win.layer_buttons.items():
+            self.assertEqual(btn.text(), "", name)          # icons, not text
+            self.assertFalse(btn.icon().isNull(), name)
+            self.assertTrue(btn.toolTip(), name)
         self.win.set_selection([c["id"]])
         self.win.layer_buttons["Bottom"].click()
         app.processEvents()
@@ -1735,9 +1739,24 @@ class UITestCase(unittest.TestCase):
         self.assertEqual([s["id"] for s in self.win.doc["shapes"]], [a["id"], b["id"], c["id"]])
         self.win.undo()
         self.assertEqual([s["id"] for s in self.win.doc["shapes"]], [c["id"], a["id"], b["id"]])
-        # the six buttons fit the panel with readable labels
-        for text, btn in self.win.layer_buttons.items():
-            self.assertGreaterEqual(btn.width(), btn.fontMetrics().horizontalAdvance(text), text)
+        # Top brings layers to the front
+        self.win.set_selection([c["id"]])
+        self.win.layer_buttons["Top"].click()
+        self.assertEqual([s["id"] for s in self.win.doc["shapes"]], [a["id"], b["id"], c["id"]])
+        self.assertEqual(self.win.layers.item(0).data(Qt.UserRole), c["id"])
+        self.assertIn("top", self.win.hint_label.text())
+        n = len(self.win.undo_stack)
+        self.win.layer_buttons["Top"].click()
+        self.assertEqual(len(self.win.undo_stack), n)
+        self.assertIn("Already", self.win.hint_label.text())
+        # all seven icons fit inside the panel
+        viewport = self.win.sidebar_scroll.viewport()
+        self.win.sidebar_scroll.ensureWidgetVisible(self.win.layer_buttons["Delete"])
+        app.processEvents()
+        for name, btn in self.win.layer_buttons.items():
+            right = btn.mapTo(viewport, btn.rect().topRight()).x()
+            self.assertLessEqual(right, viewport.width(), name)
+            self.assertGreaterEqual(btn.width(), btn.iconSize().width(), name)
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)

@@ -1101,31 +1101,28 @@ class MainWindow(QMainWindow):
         self.layers.setMaximumHeight(190)
         self.layers.setToolTip("Top of the list = front-most shape")
         lay.addWidget(self.layers)
-        row = QGridLayout()
-        row.setHorizontalSpacing(4)
-        row.setVerticalSpacing(4)
+        row = QHBoxLayout()
+        row.setSpacing(3)
         buttons = [
-            ("Up", "Move layer forward (towards the front)", lambda: self._move_layer(1)),
-            ("Down", "Move layer backward", lambda: self._move_layer(-1)),
-            ("Bottom", "Move the selected layers to the bottom of the list "
-             "(behind everything else)", self.move_layers_to_bottom),
-            ("Rename", "Rename the selected layer", self.rename_layer),
-            ("Lock", "Lock / unlock selected layers", self.toggle_lock_layers),
-            ("Delete", "Delete selected layers", self.delete_selected),
+            ("Top", "layer-top", "Move to top: bring the selected layers in front of "
+             "everything else", self.move_layers_to_top),
+            ("Up", "layer-up", "Move up one: bring the selected layer forward one step",
+             lambda: self._move_layer(1)),
+            ("Down", "layer-down", "Move down one: send the selected layer back one step",
+             lambda: self._move_layer(-1)),
+            ("Bottom", "layer-bottom", "Move to bottom: send the selected layers behind "
+             "everything else", self.move_layers_to_bottom),
+            ("Rename", "rename", "Rename the selected layer", self.rename_layer),
+            ("Lock", "lock", "Lock / unlock the selected layers", self.toggle_lock_layers),
+            ("Delete", "trash", "Delete the selected layers", self.delete_selected),
         ]
         self.layer_buttons = {}
-        for i, (text, tip, slot) in enumerate(buttons):
-            b = QPushButton(text)
-            b.setObjectName("Tiny")
-            b.setToolTip(tip)
-            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            b.setMinimumWidth(0)
-            self._no_focus(b)
-            b.clicked.connect(slot)
-            row.addWidget(b, i // 3, i % 3)
-            self.layer_buttons[text] = b
-        for col in range(3):
-            row.setColumnStretch(col, 1)
+        for name, icon_name, tip, slot in buttons:
+            b = self._icon_tool_button(icon_name, tip, slot, size=18)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setMinimumHeight(28)
+            row.addWidget(b)
+            self.layer_buttons[name] = b
         lay.addLayout(row)
         return card
 
@@ -3051,6 +3048,19 @@ class MainWindow(QMainWindow):
         self.sel_nodes = set()
         self.doc_changed()
         self.show_status(f"Rotated {angle:+d}°.")
+
+    def move_layers_to_top(self):
+        """Layers panel: bring the selected layers to the top of the stack."""
+        shapes = self.selected_shapes()
+        if not shapes:
+            self.show_status("Select one or more layers to move to the top.")
+            return
+        ids = {s["id"] for s in shapes}
+        if {s["id"] for s in self.doc["shapes"][-len(ids):]} == ids:
+            self.show_status("Already at the top.")
+            return
+        self.reorder_selection("front")
+        self.show_status(f"Moved {len(ids)} layer(s) to the top.")
 
     def move_layers_to_bottom(self):
         """Layers panel: send the selected layers to the bottom of the stack."""

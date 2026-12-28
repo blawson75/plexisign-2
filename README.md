@@ -121,9 +121,9 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   along the offset into a solid 3-D shadow). *Cut out under the artwork*
   removes the hidden part so vinyl layers don't overlap.
 - **Change case** — UPPER, lower and Title buttons in the Text section.
-- **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
-  Bottom (move the selected layers behind everything else), Rename,
-  Lock/Unlock, Delete. Hidden and locked layers are excluded from the
+- **Layers** — list ordered front-to-back with visibility checkboxes and an
+  icon row (hover for tooltips): Move to top, Move up one, Move down one,
+  Move to bottom, Rename, Lock/Unlock and Delete. Hidden and locked layers are excluded from the
   cut path.
 - **Guides and snapping** — drag from the top or left ruler onto the page to
   add a guide; drag a guide (with the Select tool, where no shape is under
