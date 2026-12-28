@@ -268,44 +268,50 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setFont(f)
         p.setPen(QColor(color))
         p.drawText(QRectF(0, 0, 24, 24), Qt.AlignCenter, "T")
-    elif name in ("vtext", "blocktext", "arctext", "vpathtext"):
-        f = QFont("DejaVu Sans", 1)
-        f.setBold(True)
-        if name == "vtext":
-            f.setPixelSize(8)
+    elif name in ("vtext", "blocktext", "arctext", "pathtext", "vpathtext"):
+        # The text tool family: a bold "T" plus a small cue for each mode.
+        def tee(cx, cy, px, angle=0):
+            f = QFont("DejaVu Sans", 1)
+            f.setPixelSize(px)
+            f.setBold(True)
+            p.save()
+            p.translate(cx, cy)
+            p.rotate(angle)
             p.setFont(f)
             p.setPen(QColor(color))
-            for k, ch in enumerate("TXT"):
-                p.drawText(QRectF(7, 1 + k * 7.4, 10, 8), Qt.AlignCenter, ch)
+            p.drawText(QRectF(-px, -px, 2 * px, 2 * px), Qt.AlignCenter, "T")
+            p.restore()
+            p.setPen(_pen(color))
+        if name == "vtext":
+            tee(9, 11.5, 17)
+            line(19.5, 4, 19.5, 19.5)
+            arrow_head((19.5, 20.5), (19.5, 4), length=4.5, spread=0.6)
         elif name == "blocktext":
             p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawRect(QRectF(3, 3, 18, 18))
-            p.setPen(_pen(color, 1.8))
-            for y, x1 in ((8, 18), (12, 18), (16, 13)):
-                line(6, y, x1, y)
+            p.drawRect(QRectF(2.5, 2.5, 19, 19))
+            tee(12, 12, 14)
         elif name == "arctext":
-            p.drawEllipse(QRectF(5, 9, 14, 14))
-            f.setPixelSize(7)
-            p.setFont(f)
-            p.setPen(QColor(color))
-            for x, y, ang, ch in ((6.4, 8.2, -45, "A"), (12, 5.6, 0, "B"), (17.6, 8.2, 45, "C")):
-                p.save()
-                p.translate(x, y)
-                p.rotate(ang)
-                p.drawText(QRectF(-4, -5, 8, 8), Qt.AlignCenter, ch)
-                p.restore()
-        else:  # vertical path text: upright letters stacked along a curve
-            curve = QPainterPath()
-            curve.moveTo(6, 2.5)
-            curve.quadTo(4, 12, 6, 21.5)
-            p.drawPath(curve)
-            f.setPixelSize(7)
-            p.setFont(f)
-            p.setPen(QColor(color))
-            for k, ch in enumerate("ABC"):
-                p.drawText(QRectF(8, 2 + k * 7, 10, 7), Qt.AlignCenter, ch)
-    elif name in ("pathtext", "text-path"):
-        # Letters standing on a curved path.
+            tee(12, 6.5, 12)
+            arc = QPainterPath()
+            arc.moveTo(3, 22)
+            arc.quadTo(12, 13, 21, 22)
+            p.drawPath(arc)
+        elif name == "pathtext":
+            tee(12, 6.5, 12)
+            wave = QPainterPath()
+            wave.moveTo(2.5, 20)
+            wave.cubicTo(7, 15, 10, 15, 12, 18.5)
+            wave.cubicTo(14, 22, 17, 22, 21.5, 17)
+            p.drawPath(wave)
+        else:  # vertical path text: a sideways T beside a vertical wavy path
+            tee(7, 12, 12, angle=90)
+            wave = QPainterPath()
+            wave.moveTo(20, 2.5)
+            wave.cubicTo(15, 7, 15, 10, 18.5, 12)
+            wave.cubicTo(22, 14, 22, 17, 17, 21.5)
+            p.drawPath(wave)
+    elif name == "text-path":
+        # Letters standing on a curved path (Arrange > Text on Path).
         curve = QPainterPath()
         curve.moveTo(3, 20.5)
         curve.quadTo(12, 7.5, 21, 20.5)
