@@ -445,6 +445,151 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setBrush(QColor(checked_color) if color == checked_color else QColor("#ffffff"))
         p.setPen(_pen(color))
         p.drawRoundedRect(QRectF(4, 4, 12, 12), 1.5, 1.5)
+    elif name in ("addpoint", "delpoint", "scissors", "startpoint", "point-cusp",
+                  "point-smooth", "point-symmetric", "seg-line", "seg-curve", "point-delete",
+                  "point-break", "point-join", "point-align-h", "point-align-v",
+                  "point-round", "point-sharpen", "point-right-angle", "point-straighten",
+                  "point-smooth-curve", "remove-tiny"):
+        # Point-editing icons: squares are points, small circles are handles.
+        def pt(x, y, r=2.2, filled=False):
+            p.save()
+            p.setPen(_pen(color, 1.4))
+            p.setBrush(QColor(color) if filled else QColor(checked_color)
+                       if color == checked_color else QColor("#ffffff"))
+            p.drawRect(QRectF(x - r, y - r, 2 * r, 2 * r))
+            p.restore()
+
+        def handle(x0, y0, x1, y1):
+            p.save()
+            p.setPen(_pen(color, 1.1))
+            line(x0, y0, x1, y1)
+            p.setBrush(QColor(color))
+            p.drawEllipse(QPointF(x1, y1), 1.6, 1.6)
+            p.restore()
+
+        def curve(*pts):
+            path = QPainterPath()
+            path.moveTo(*pts[0])
+            if len(pts) == 3:
+                path.quadTo(*pts[1], *pts[2])
+            else:
+                path.cubicTo(*pts[1], *pts[2], *pts[3])
+            p.drawPath(path)
+
+        if name in ("addpoint", "delpoint"):
+            curve((3, 18), (10, 4), (21, 14))
+            pt(11.5, 10.5)
+            p.setPen(_pen(color, 2.0))
+            line(15, 20, 21, 20)
+            if name == "addpoint":
+                line(18, 17, 18, 23)
+        elif name == "scissors":
+            p.drawEllipse(QPointF(6.5, 17.5), 3.2, 3.2)
+            p.drawEllipse(QPointF(17.5, 17.5), 3.2, 3.2)
+            line(8.6, 15, 18, 3.5)
+            line(15.4, 15, 6, 3.5)
+        elif name == "startpoint":
+            curve((6, 17), (12, 4), (21, 9))
+            pt(6, 17)
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(1.5, 12.5, 9, 9))
+            arrow_head((15.5, 7.4), (12.5, 9.5), length=4, spread=0.7)
+        elif name in ("point-cusp", "point-smooth", "point-symmetric"):
+            curve((3, 20), (8, 12), (12, 12))
+            curve((12, 12), (16, 12), (21, 20))
+            if name == "point-cusp":
+                handle(12, 12, 6.5, 5)
+                handle(12, 12, 18.5, 6)
+            elif name == "point-smooth":   # in line, different lengths
+                handle(12, 12, 2.5, 12)
+                handle(12, 12, 16, 12)
+            else:                           # in line, the same length
+                handle(12, 12, 5, 12)
+                handle(12, 12, 19, 12)
+            pt(12, 12)
+        elif name == "seg-line":
+            line(4, 19, 20, 5)
+            pt(4, 19)
+            pt(20, 5)
+        elif name == "seg-curve":
+            curve((4, 19), (4, 6), (20, 18), (20, 5))
+            pt(4, 19)
+            pt(20, 5)
+        elif name == "point-delete":
+            curve((3, 18), (12, 6), (21, 18))
+            pt(12, 12)
+            p.setPen(_pen(color, 1.8))
+            line(16, 3, 22, 9)
+            line(22, 3, 16, 9)
+        elif name == "point-break":
+            curve((2.5, 18), (6, 10), (10, 11))
+            curve((14, 11), (18, 10), (21.5, 18))
+            pt(9.5, 11)
+            pt(14.5, 11)
+            p.setPen(_pen(color, 1.1))
+            line(12, 3, 12, 7)
+            line(12, 15, 12, 19)
+        elif name == "point-join":
+            curve((2.5, 18), (6, 10), (10, 11))
+            curve((14, 11), (18, 10), (21.5, 18))
+            pt(12, 11, filled=True)
+            arrow_head((10.5, 5), (6, 5), length=3, spread=0.7)
+            arrow_head((13.5, 5), (18, 5), length=3, spread=0.7)
+            line(6, 5, 10.5, 5)
+            line(18, 5, 13.5, 5)
+        elif name in ("point-align-h", "point-align-v"):
+            p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            if name == "point-align-h":
+                line(2, 12, 22, 12)
+                p.setPen(_pen(color))
+                for x in (5, 12, 19):
+                    pt(x, 12)
+            else:
+                line(12, 2, 12, 22)
+                p.setPen(_pen(color))
+                for y in (5, 12, 19):
+                    pt(12, y)
+        elif name == "point-round":
+            path = QPainterPath()
+            path.moveTo(4, 21)
+            path.lineTo(4, 11)
+            path.quadTo(4, 4, 11, 4)
+            path.lineTo(21, 4)
+            p.drawPath(path)
+            pt(4, 11)
+            pt(11, 4)
+        elif name == "point-sharpen":
+            p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            curve((4, 12), (4, 4), (12, 4))
+            p.setPen(_pen(color))
+            poly([(4, 21), (4, 4), (21, 4)], close=False)
+            pt(4, 4, filled=True)
+        elif name == "point-right-angle":
+            p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            line(4, 20, 20, 4)
+            p.setPen(_pen(color))
+            poly([(4, 20), (20, 20), (20, 4)], close=False)
+            pt(4, 20)
+            pt(20, 4)
+            pt(20, 20, filled=True)
+        elif name == "point-straighten":
+            line(3, 12, 21, 12)
+            pt(4, 12)
+            pt(20, 12)
+            p.setPen(_pen(color, 1.6))
+            line(9.5, 6, 14.5, 11)
+            line(14.5, 6, 9.5, 11)
+        elif name == "point-smooth-curve":
+            p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            poly([(3, 19), (8, 7), (14, 17), (21, 5)], close=False)
+            p.setPen(_pen(color))
+            curve((3, 19), (6, 4), (16, 21), (21, 5))
+        else:  # remove-tiny
+            p.drawRect(QRectF(3, 6, 11, 11))
+            p.setBrush(QColor(color))
+            for x, y in ((18, 6), (20, 11), (17.5, 16), (21, 19)):
+                p.drawEllipse(QPointF(x, y), 1.0, 1.0)
+            p.setBrush(Qt.NoBrush)
     elif name == "measure":
         # a ruler laid diagonally
         p.save()

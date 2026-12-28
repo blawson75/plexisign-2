@@ -607,7 +607,7 @@ class CanvasWidget(QWidget):
         pen.setCosmetic(True)
         pen.setWidthF(1.3)
 
-        if tool == "node":
+        if tool in ("node", "addpoint", "delpoint", "scissors", "startpoint"):
             # faint outline + all anchors, handles for selected nodes
             hint = QPen(QColor(37, 99, 235, 110))
             hint.setCosmetic(True)
@@ -640,6 +640,11 @@ class CanvasWidget(QWidget):
                         p.setBrush(accent if selected else QColor("#ffffff"))
                         p.setPen(pen)
                         p.drawRect(QRectF(nd["x"] - hs, nd["y"] - hs, 2 * hs, 2 * hs))
+                        if ni == 0:
+                            # the start point shows as a double square
+                            p.setBrush(Qt.NoBrush)
+                            p.drawRect(QRectF(nd["x"] - 2 * hs, nd["y"] - 2 * hs,
+                                              4 * hs, 4 * hs))
             return
 
         if tool == "pen":
@@ -932,6 +937,8 @@ class CanvasWidget(QWidget):
             self._press_select(w, event.modifiers())
         elif tool == "node":
             self._press_node(w, event.modifiers())
+        elif tool in ("addpoint", "delpoint", "scissors", "startpoint"):
+            self._press_point_tool(w, tool)
         elif tool == "pen":
             self._press_pen(w, event.modifiers())
         elif tool in ("rect", "ellipse", "line", "polygon", "star", "arrow"):
@@ -1717,18 +1724,23 @@ class CanvasWidget(QWidget):
         independent = bool(alt) or getattr(mw, "handle_mode", "default") == "independent"
         self._ensure_undo(d)
         d["moved"] = True
-        if d["which"] == "out":
-            nd["ox"], nd["oy"] = w.x(), w.y()
-            if nd.get("s") and not independent:
-                nd["ix"], nd["iy"] = 2 * nd["x"] - w.x(), 2 * nd["y"] - w.y()
+        this, other = (("ox", "oy"), ("ix", "iy")) if d["which"] == "out" else \
+            (("ix", "iy"), ("ox", "oy"))
+        nd[this[0]], nd[this[1]] = w.x(), w.y()
+        if nd.get("s") and not independent:
+            vx, vy = w.x() - nd["x"], w.y() - nd["y"]
+            if nd.get("sym", True):
+                # symmetric point: the other handle mirrors this one exactly
+                nd[other[0]], nd[other[1]] = nd["x"] - vx, nd["y"] - vy
             else:
-                nd["s"] = False if independent else nd.get("s", False)
+                # smooth point: the other handle stays in line, keeping its length
+                vl = math.hypot(vx, vy)
+                ol = math.hypot(nd[other[0]] - nd["x"], nd[other[1]] - nd["y"])
+                if vl > 1e-9:
+                    nd[other[0]] = nd["x"] - vx / vl * ol
+                    nd[other[1]] = nd["y"] - vy / vl * ol
         else:
-            nd["ix"], nd["iy"] = w.x(), w.y()
-            if nd.get("s") and not independent:
-                nd["ox"], nd["oy"] = 2 * nd["x"] - w.x(), 2 * nd["y"] - w.y()
-            else:
-                nd["s"] = False if independent else nd.get("s", False)
+            nd["s"] = False if independent else nd.get("s", False)
         mw.on_live_change()
 
     def _drag_pen_handle(self, w):
@@ -1973,6 +1985,107 @@ class CanvasWidget(QWidget):
         elif tool == "pen":
             self.finish_pen()
 
+    def _nearest_segment(self, w, shapes):
+        """``(distance, sid, si, seg, t)`` of the closest segment to ``w``."""
+        best = None
+        for sh in shapes:
+            for si, sub in enumerate(sh["subpaths"]):
+                nodes = sub["nodes"]
+                n = len(nodes)
+                last = n if sub.get("closed") else n - 1
+                for seg in range(last):
+                    a = nodes[seg]
+                    b = nodes[(seg + 1) % n]
+                    p0 = (a["x"], a["y"])
+                    p1 = (a["ox"], a["oy"])
+                    p2 = (b["ix"], b["iy"])
+                    p3 = (b["x"], b["y"])
+                    steps = 20
+                    samples = [p0]
+                    for k in range(1, steps + 1):
+                        t = k / steps
+                        mt = 1 - t
+                        samples.append((
+                            mt ** 3 * p0[0] + 3 * mt * mt * t * p1[0] + 3 * mt * t * t * p2[0] + t ** 3 * p3[0],
+                            mt ** 3 * p0[1] + 3 * mt * mt * t * p1[1] + 3 * mt * t * t * p2[1] + t ** 3 * p3[1]))
+                    for k in range(steps):
+                        ax, ay = samples[k]
+                        bx, by = samples[k + 1]
+                        vx, vy = bx - ax, by - ay
+                        L2 = vx * vx + vy * vy
+                        if L2 < 1e-12:
+                            continue
+                        t = max(0.0, min(1.0, ((w.x() - ax) * vx + (w.y() - ay) * vy) / L2))
+                        px, py = ax + vx * t, ay + vy * t
+                        dist = math.hypot(w.x() - px, w.y() - py)
+                        if best is None or dist < best[0]:
+                            best = (dist, sh["id"], si, seg, (k + t) / steps)
+        return best
+
+    def _node_at(self, w, shapes):
+        """``(sid, si, ni)`` of a point under ``w`` (topmost shape first)."""
+        tol = self._n(5.5)
+        for sh in shapes:
+            for si, sub in enumerate(sh["subpaths"]):
+                for ni, nd in enumerate(sub["nodes"]):
+                    if abs(w.x() - nd["x"]) <= tol and abs(w.y() - nd["y"]) <= tol:
+                        return sh["id"], si, ni
+        return None
+
+    def _path_tool_targets(self, w):
+        """Shapes the point tools act on: the selection, else the shape clicked."""
+        mw = self.mw
+        shapes = [s for s in reversed(mw.selected_shapes()) if not s.get("locked")]
+        if shapes:
+            return shapes
+        hit = self.hit_shape(w)
+        sh = mw.shape_by_id(hit) if hit is not None else None
+        if sh is None:
+            guide = self._outline_near(w)
+            sh = guide
+        if sh is None:
+            return []
+        mw.set_selection([sh["id"]])
+        return [s for s in reversed(mw.selected_shapes()) if not s.get("locked")]
+
+    def _press_point_tool(self, w, tool):
+        """Add Point / Delete Point / Scissors / Change Start Point clicks."""
+        mw = self.mw
+        shapes = self._path_tool_targets(w)
+        if not shapes:
+            mw.show_status("Click on a shape or path.")
+            return
+        hit = self._node_at(w, shapes)
+        if tool == "delpoint":
+            if hit is None:
+                mw.show_status("Click right on a point to delete it.")
+            else:
+                mw.path_delete_point(*hit)
+            return
+        if tool == "startpoint":
+            if hit is None:
+                mw.show_status("Click right on a point to start the path there.")
+            else:
+                mw.path_set_start(*hit)
+            return
+        if tool == "scissors" and hit is not None:
+            mw.path_cut_at(*hit)
+            return
+        best = self._nearest_segment(w, shapes)
+        if best is None or best[0] > self._n(8):
+            mw.show_status("Click on the path itself.")
+            return
+        _, sid, si, seg, t = best
+        if tool == "addpoint":
+            mw.path_add_point(sid, si, seg, t)
+        elif tool == "scissors":
+            sh = mw.shape_by_id(sid)
+            mw.push_undo()
+            mw._prepare_path(sh)
+            new_ni = self._split_segment(sh["subpaths"][si], seg, t)
+            mw.undo_stack.pop()  # one undo step covers the split and the cut
+            mw.path_cut_at(sid, si, new_ni)
+
     def _node_double_click(self, w):
         mw = self.mw
         z = self.z
@@ -1992,46 +2105,7 @@ class CanvasWidget(QWidget):
                         mw.doc_changed()
                         return
         # segment hit -> insert node
-        best = None
-        for sh in shapes:
-            for si, sub in enumerate(sh["subpaths"]):
-                nodes = sub["nodes"]
-                n = len(nodes)
-                last = n if sub.get("closed") else n - 1
-                for seg in range(last):
-                    a = nodes[seg]
-                    b = nodes[(seg + 1) % n]
-                    p0 = (a["x"], a["y"])
-                    p1 = (a["ox"], a["oy"])
-                    p2 = (b["ix"], b["iy"])
-                    p3 = (b["x"], b["y"])
-                    steps = 20
-                    samples = [p0]
-                    tmp = []
-                    if abs(p1[0] - p0[0]) < 1e-9 and abs(p1[1] - p0[1]) < 1e-9 and \
-                       abs(p2[0] - p3[0]) < 1e-9 and abs(p2[1] - p3[1]) < 1e-9:
-                        for k in range(1, steps + 1):
-                            t = k / steps
-                            samples.append((p0[0] + (p3[0] - p0[0]) * t, p0[1] + (p3[1] - p0[1]) * t))
-                    else:
-                        for k in range(1, steps + 1):
-                            t = k / steps
-                            mt = 1 - t
-                            x = mt ** 3 * p0[0] + 3 * mt * mt * t * p1[0] + 3 * mt * t * t * p2[0] + t ** 3 * p3[0]
-                            y = mt ** 3 * p0[1] + 3 * mt * mt * t * p1[1] + 3 * mt * t * t * p2[1] + t ** 3 * p3[1]
-                            samples.append((x, y))
-                    for k in range(steps):
-                        ax, ay = samples[k]
-                        bx, by = samples[k + 1]
-                        vx, vy = bx - ax, by - ay
-                        L2 = vx * vx + vy * vy
-                        if L2 < 1e-12:
-                            continue
-                        t = max(0.0, min(1.0, ((w.x() - ax) * vx + (w.y() - ay) * vy) / L2))
-                        px, py = ax + vx * t, ay + vy * t
-                        dist = math.hypot(w.x() - px, w.y() - py)
-                        if best is None or dist < best[0]:
-                            best = (dist, sh["id"], si, seg, (k + t) / steps)
+        best = self._nearest_segment(w, shapes)
         if best is not None and best[0] <= 8.0 / z:
             _, sid, si, seg, t = best
             sh = mw.shape_by_id(sid)
@@ -2088,8 +2162,13 @@ class CanvasWidget(QWidget):
         p3 = (b["x"], b["y"])
         if abs(p1[0] - p0[0]) < 1e-9 and abs(p1[1] - p0[1]) < 1e-9 and \
            abs(p2[0] - p3[0]) < 1e-9 and abs(p2[1] - p3[1]) < 1e-9:
-            p1 = (p0[0] + (p3[0] - p0[0]) / 3.0, p0[1] + (p3[1] - p0[1]) / 3.0)
-            p2 = (p0[0] + 2 * (p3[0] - p0[0]) / 3.0, p0[1] + 2 * (p3[1] - p0[1]) / 3.0)
+            # a straight segment stays straight: add a plain corner point
+            new_node = node(p0[0] + (p3[0] - p0[0]) * t, p0[1] + (p3[1] - p0[1]) * t)
+            if seg == n - 1:
+                nodes.append(new_node)
+                return n
+            nodes.insert(seg + 1, new_node)
+            return seg + 1
         (q0, q1, q2, q3), (r0, r1, r2, r3) = _split_cubic_at(p0, p1, p2, p3, t)
         a["ox"], a["oy"] = q1
         b["ix"], b["iy"] = r2
@@ -2139,7 +2218,8 @@ class CanvasWidget(QWidget):
             self.finish_pen()
             return
         if key in (Qt.Key_Delete, Qt.Key_Backspace):
-            if mw.tool == "node" and mw.sel_nodes:
+            if mw.tool in ("node", "addpoint", "delpoint", "scissors", "startpoint") \
+                    and mw.sel_nodes:
                 mw.delete_selected_nodes()
             elif mw.selection and self.pen is None:
                 mw.delete_selected()
@@ -2267,7 +2347,8 @@ class CanvasWidget(QWidget):
             self._set_cursor(Qt.OpenHandCursor)
             return
         if tool in ("rect", "ellipse", "line", "polygon", "star", "arrow", "text", "knife",
-                    "eraser", "measure", "vtext", "blocktext", "arctext"):
+                    "eraser", "measure", "vtext", "blocktext", "arctext", "addpoint",
+                    "delpoint", "scissors", "startpoint"):
             self._set_cursor(Qt.CrossCursor)
             return
         if tool in ("pathtext", "vpathtext"):

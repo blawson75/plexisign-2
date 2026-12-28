@@ -14,6 +14,7 @@ Status: ☐ not started · ◐ in progress · ☑ done (moved to the README)
 | ◐ | Nesting | Rectangular (bounding-box) nesting is done; true-shape nesting (parts fitted into each other's gaps) remains. |
 | ◐ | Distort / envelope | Arch, Bulge, Pinch, Wave, Flag and Perspective presets done; free-form envelope editing with handles remains. |
 | ◐ | Measure / dimension tools | Measure tool done; dimension lines as printable/cuttable artwork remain. |
+| ☐ | Point tools still to add | Optimize by Smooth Arc / 3-Point Arc, Convert to Arc, Apply Length and Angle, inclined-box point selection, Tab / Shift+Tab to step through points. |
 | ☐ | QR code | Needs an encoder (new dependency or a built-in implementation). |
 | ◐ | Vinyl colour palettes | 16 generic vinyl colours in the colour picker done; named, switchable palettes remain. |
 | ☐ | Braille (Grade 2) | ADA sign Braille dots from text. |

@@ -21,6 +21,21 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   any side or corner handle even when the checkbox is off); rotate handle
   (Shift = 15° steps); double-click a shape to jump to node editing,
   double-click text to edit it.
+- **Path Edit tools** — the Select Point button in the left rail is a
+  dropdown (like Shapes and Text) holding the point tools: **Select Point**
+  (`A`), **Add Point** (click a path), **Delete Point** (click a point),
+  **Scissors** (click a point or a path to cut it open there), **Change
+  Start Point** (click a point; the start shows as a double square and the
+  cut begins there) and the **Cleaver** (`K`, the knife). Below them, and as
+  icons in the Shape panel's NODES section, are the point commands for the
+  selected points: **Cusp**, **Smooth** (handles in line, own lengths) and
+  **Symmetric** (in line, same length) points; **To Line** / **To Curve**
+  segments; **Delete Points**; **Break Path**; **Join Points** (two end
+  points; closes a path when both are its ends); **Align Points**
+  horizontally / vertically; **Round Corners…**, **Sharpen Corners** and
+  **Convert to Right Angle**; **Straighten Points**, **Optimize by Curve**
+  and **Remove Tiny Objects…** (these three also work on whole selected
+  shapes). Adding a point to a straight segment keeps it straight.
 - **Node tool** — drag anchors and Bezier handles (smooth nodes mirror their
   handles, Alt+drag breaks the pair), Shift+click to add or remove nodes from
   the selection, double-click a segment to insert a node with the curve

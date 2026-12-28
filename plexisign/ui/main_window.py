@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColo
                                QSpinBox, QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, cutters, fonts, formats, geometry, importers, model,
-               preferences, serial_send, textpath, updater)
+               pathedit, preferences, serial_send, textpath, updater)
 from . import theme
 from .canvas import CanvasWidget
 from .cutter_preview import CutterPreviewDialog
@@ -30,9 +30,15 @@ from .widgets import ColorButton, DownwardSpinBox, install_vinyl_palette, instal
 
 TOOL_DEFS = [
     ("select", "Select", "Select and transform (V)"),
-    ("node", "Nodes", "Edit nodes and curves (A)"),
+    ("node", "Select Point", "Select Point — select and drag points, segments and curve "
+     "handles (A)"),
+    ("addpoint", "Add Point", "Add Point — click a path to add a point there"),
+    ("delpoint", "Delete Point", "Delete Point — click a point to remove it"),
+    ("scissors", "Scissors", "Scissors — click a point or a path to cut it open there"),
+    ("startpoint", "Change Start Point", "Change Start Point — click a point to make the "
+     "path start (and the cutter begin) there"),
+    ("knife", "Cleaver", "Cleaver / Knife — drag a line across shapes to cut them apart (K)"),
     ("pen", "Pen", "Pen tool — click for corners, drag for curves (P)"),
-    ("knife", "Knife", "Knife — drag a line across shapes to cut them apart (K)"),
     ("eraser", "Eraser", "Vector eraser — drag to erase parts of shapes (X)"),
     ("rect", "Rectangle", "Draw rectangles (R)"),
     ("ellipse", "Ellipse", "Draw ellipses (E)"),
@@ -57,6 +63,45 @@ SHAPE_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in SHAPE_TOOLS]
 TOOL_LABELS = {key: label for key, label, _tip in TOOL_DEFS}
 SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S", "arrow": "W"}
 TEXT_TOOLS = ("text", "vtext", "blocktext", "arctext", "pathtext", "vpathtext")
+PATH_EDIT_TOOLS = ("node", "addpoint", "delpoint", "scissors", "startpoint", "knife")
+PATH_EDIT_DEFS = [d for d in TOOL_DEFS if d[0] in PATH_EDIT_TOOLS]
+PATH_EDIT_SHORTCUTS = {"node": "A", "knife": "K"}
+# Point commands: (key, icon, label, tooltip, method name, needs selected points)
+POINT_COMMANDS = [
+    ("cusp", "point-cusp", "Cusp", "Cusp point: the two direction handles move "
+     "independently", "node_point_cusp", True),
+    ("smooth", "point-smooth", "Smooth", "Smooth point: handles stay in line but keep their "
+     "own lengths", "node_point_smooth", True),
+    ("symmetric", "point-symmetric", "Symmetric", "Symmetric point: handles stay in line and "
+     "the same length", "node_point_symmetric", True),
+    ("to-line", "seg-line", "To Line", "Make the selected segments straight lines",
+     "node_segments_to_line", True),
+    ("to-curve", "seg-curve", "To Curve", "Make the selected segments curves (adds handles)",
+     "node_segments_to_curve", True),
+    ("delete-point", "point-delete", "Delete Points", "Delete the selected points (Delete)",
+     "delete_selected_nodes", True),
+    ("break", "point-break", "Break Path", "Break the path apart at the selected points",
+     "node_break", True),
+    ("join", "point-join", "Join Points", "Join two selected end points (closes a path when "
+     "both ends are on it)", "node_join", True),
+    ("align-h", "point-align-h", "Align Points Horizontally", "Line the selected points up "
+     "in a horizontal row", "node_align_h", True),
+    ("align-v", "point-align-v", "Align Points Vertically", "Line the selected points up in "
+     "a vertical column", "node_align_v", True),
+    ("round", "point-round", "Round Corners…", "Round the selected corner points with a "
+     "radius", "node_round_corners", True),
+    ("sharpen", "point-sharpen", "Sharpen Corners", "Turn the selected rounded corners back "
+     "into sharp points", "node_sharpen", True),
+    ("right-angle", "point-right-angle", "Convert to Right Angle", "Replace the selected "
+     "slanted segments with a horizontal and a vertical one", "node_right_angle", True),
+    ("straighten", "point-straighten", "Straighten Points", "Remove points that sit in the "
+     "middle of straight lines (the selected points, or whole selected shapes)",
+     "node_straighten", False),
+    ("smooth-curve", "point-smooth-curve", "Optimize by Curve", "Run smooth curves through "
+     "the points (the selected points, or whole selected shapes)", "node_smooth_curve", False),
+    ("remove-tiny", "remove-tiny", "Remove Tiny Objects…", "Delete specks smaller than a "
+     "size from the selection (or the whole design)", "remove_tiny_objects", False),
+]
 TEXT_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in TEXT_TOOLS]
 TEXT_SHORTCUTS = {"text": "T", "pathtext": "Shift+T"}
 # tools whose Tool options show the path-text side / alignment settings
@@ -64,7 +109,11 @@ PATH_TEXT_TOOLS = ("pathtext", "vpathtext", "arctext")
 
 TOOL_HINTS = {
     "select": "Select: click to pick · Shift+click to add · drag to move · handles resize/rotate · double-click edits nodes or text",
-    "node": "Nodes: drag anchors and handles · Shift+click adds nodes · double-click a segment to insert a node · Alt+drag breaks a handle",
+    "addpoint": "Add Point: click on a path to add a point there",
+    "delpoint": "Delete Point: click a point to remove it",
+    "scissors": "Scissors: click a point, or anywhere on a path, to cut the path open there",
+    "startpoint": "Change Start Point: click a point to make the path (and the cut) start there; an open path can only start at an end",
+    "node": "Select Point: drag anchors and handles · Shift+click adds nodes · double-click a segment to insert a node · Alt+drag breaks a handle",
     "pen": "Pen: click for corners, click-drag for curves · click the first node to close · Enter or double-click finishes · Esc cancels",
     "knife": "Knife: drag a line right across the shapes to cut them into pieces · acts on the selection, or on every shape the line crosses when nothing is selected · Shift snaps to 45°",
     "eraser": "Eraser: drag over shapes to erase with a round brush (set its size in Tool options) · acts on the selection, or on every shape you touch when nothing is selected",
@@ -139,6 +188,7 @@ class MainWindow(QMainWindow):
         self.tool = "select"
         self._shape_tool = "rect"
         self._text_tool = "text"
+        self._path_tool = "node"
         self.handle_mode = "default"
         self._last_corner_radius = 5.0
         self.zoom = 1.0
@@ -377,9 +427,16 @@ class MainWindow(QMainWindow):
         self.tool_buttons = {}
         self.shape_actions = {}
         self.text_actions = {}
+        self.path_edit_actions = {}
         shapes_added = False
         text_added = False
+        path_added = False
         for key, label, tip in TOOL_DEFS:
+            if key in PATH_EDIT_TOOLS:
+                if not path_added:
+                    self._build_path_edit_tool(lay)
+                    path_added = True
+                continue
             if key in SHAPE_TOOLS:
                 if not shapes_added:
                     self._build_shapes_tool(lay)
@@ -469,6 +526,51 @@ class MainWindow(QMainWindow):
         self.tool_group.addButton(btn)
         lay.addWidget(btn)
 
+    def _build_path_edit_tool(self, lay):
+        """Build the Path Edit dropdown: point tools, then point commands."""
+        btn = QToolButton()
+        btn.setObjectName("ShapesTool")
+        btn.setCheckable(True)
+        btn.setIconSize(QSize(22, 22))
+        btn.setFixedSize(42, 42)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFocusPolicy(Qt.NoFocus)
+        menu = QMenu(btn)
+        menu.setObjectName("ShapesMenu")
+        menu.setToolTipsVisible(True)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for key, label, tip in PATH_EDIT_DEFS:
+            shortcut = PATH_EDIT_SHORTCUTS.get(key)
+            act = QAction(make_icon(key), f"{label}\t{shortcut}" if shortcut else label, menu)
+            act.setCheckable(True)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda checked=False, k=key: self._choose_path_edit_tool(k))
+            group.addAction(act)
+            menu.addAction(act)
+            self.path_edit_actions[key] = act
+        menu.addSeparator()
+        self.point_command_actions = {}
+        for key, icon_name, label, tip, method, _needs in POINT_COMMANDS:
+            act = QAction(make_icon(icon_name), label, menu)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda checked=False, m=method: getattr(self, m)())
+            menu.addAction(act)
+            self.point_command_actions[key] = act
+        btn.setMenu(menu)
+        btn.clicked.connect(lambda checked=False: self._choose_path_edit_tool(self._path_tool))
+        self.path_edit_menu = menu
+        self.path_edit_btn = btn
+        self.tool_group.addButton(btn)
+        lay.addWidget(btn)
+
+    def _choose_path_edit_tool(self, key):
+        if key not in PATH_EDIT_TOOLS:
+            return
+        self._path_tool = key
+        self.set_tool(key)
+
     def _choose_text_tool(self, key):
         if key not in TEXT_TOOLS:
             return
@@ -498,6 +600,15 @@ class MainWindow(QMainWindow):
             "use the arrow to choose another shape")
         for key, act in self.shape_actions.items():
             act.setChecked(key == self._shape_tool)
+        if hasattr(self, "path_edit_btn"):
+            self.path_edit_btn.setChecked(self.tool in PATH_EDIT_TOOLS)
+            plabel = TOOL_LABELS.get(self._path_tool, "Select Point")
+            self.path_edit_btn.setIcon(checked_icon(self._path_tool))
+            self.path_edit_btn.setToolTip(
+                f"Path edit: {plabel} — click to use; the arrow lists Add / Delete Point, "
+                "Scissors, Start Point, Cleaver and the point commands")
+            for key, act in self.path_edit_actions.items():
+                act.setChecked(key == self._path_tool)
         if hasattr(self, "text_tool_btn"):
             is_text = self.tool in TEXT_TOOLS
             self.text_tool_btn.setChecked(is_text)
@@ -1039,19 +1150,21 @@ class MainWindow(QMainWindow):
         nlbl = QLabel("NODES")
         nlbl.setObjectName("SectionTitle")
         nb.addWidget(nlbl)
-        nrow = QHBoxLayout()
-        nrow.setSpacing(6)
-        self.btn_smooth = QPushButton("Smooth")
-        self.btn_smooth.setToolTip("Give the selected nodes smooth, mirrored handles")
-        self.btn_corner = QPushButton("Corner")
-        self.btn_corner.setToolTip("Make the selected nodes cusps (handles move independently)")
-        self.btn_del_node = QPushButton("Delete node")
-        self.btn_del_node.setToolTip("Remove the selected nodes (Delete)")
-        for b in (self.btn_smooth, self.btn_corner, self.btn_del_node):
-            b.setObjectName("Tiny")
-            self._no_focus(b)
-            nrow.addWidget(b)
-        nb.addLayout(nrow)
+        ngrid = QGridLayout()
+        ngrid.setHorizontalSpacing(3)
+        ngrid.setVerticalSpacing(3)
+        self.point_buttons = {}
+        for i, (key, icon_name, label, tip, method, _needs) in enumerate(POINT_COMMANDS):
+            b = self._icon_tool_button(icon_name, f"{label} — {tip}",
+                                       lambda m=method: getattr(self, m)(), size=18)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setMinimumHeight(26)
+            ngrid.addWidget(b, i // 6, i % 6)
+            self.point_buttons[key] = b
+        nb.addLayout(ngrid)
+        self.btn_smooth = self.point_buttons["smooth"]
+        self.btn_corner = self.point_buttons["cusp"]
+        self.btn_del_node = self.point_buttons["delete-point"]
         self.node_info = self._muted("Drag anchors and handles. Double-click a segment to add a node.")
         nb.addWidget(self.node_info)
         vb.addWidget(self.node_box)
@@ -1495,9 +1608,6 @@ class MainWindow(QMainWindow):
         self.text_align_combo.currentIndexChanged.connect(self._on_paragraph_changed)
         self.block_width_spin.valueChanged.connect(self._on_paragraph_changed)
         self.vertical_chk.toggled.connect(self._on_paragraph_changed)
-        self.btn_smooth.clicked.connect(self.smooth_nodes)
-        self.btn_corner.clicked.connect(self.corner_nodes)
-        self.btn_del_node.clicked.connect(self.delete_selected_nodes)
 
         self.layers.itemSelectionChanged.connect(self._on_layers_selection)
         self.layers.itemChanged.connect(self._on_layer_item_changed)
@@ -1579,6 +1689,8 @@ class MainWindow(QMainWindow):
             self._shape_tool = tool
         if tool in TEXT_TOOLS:
             self._text_tool = tool
+        if tool in PATH_EDIT_TOOLS:
+            self._path_tool = tool
         if tool == self.tool:
             self._sync_tool_buttons()
             return
@@ -1586,7 +1698,7 @@ class MainWindow(QMainWindow):
             self.canvas.finish_pen()
         self.tool = tool
         self.canvas.measurement = None
-        if tool != "node":
+        if tool not in PATH_EDIT_TOOLS:
             self.sel_nodes = set()
         self._sync_tool_buttons()
         self._status_override = None
@@ -1754,7 +1866,8 @@ class MainWindow(QMainWindow):
             self.shape_empty_lbl.setVisible(n == 0 and not show_tool_opts)
             # the new / selected shape's properties show under the tool options
             self.shape_box.setVisible(n > 0)
-            self.node_box.setVisible(n > 0 and self.tool == "node")
+            self.node_box.setVisible(n > 0 and self.tool in PATH_EDIT_TOOLS
+                                     and self.tool != "knife")
             if n == 0:
                 self.sel_size_lbl.setText("")
                 return
@@ -1864,12 +1977,12 @@ class MainWindow(QMainWindow):
                     "to slide it; editing the shape reshapes the text." if src else
                     "Drag the ◆ handle or the text to slide it along its path.")
             has_nodes = bool(self.sel_nodes)
-            self.btn_smooth.setEnabled(has_nodes)
-            self.btn_corner.setEnabled(has_nodes)
-            self.btn_del_node.setEnabled(has_nodes)
+            for key, _icon, _label, _tip, _method, needs in POINT_COMMANDS:
+                self.point_buttons[key].setEnabled(has_nodes or not needs)
             self.node_info.setText(
-                f"{len(self.sel_nodes)} node(s) selected." if has_nodes
-                else "Drag anchors and handles. Double-click a segment to add a node.")
+                f"{len(self.sel_nodes)} point(s) selected." if has_nodes
+                else "Drag points and handles. Click a segment to select it; double-click "
+                     "a segment to add a point.")
         finally:
             self.updating = prev
 
@@ -2775,12 +2888,12 @@ class MainWindow(QMainWindow):
     # ==================================================================
     def refresh_node_buttons(self):
         has_nodes = bool(self.sel_nodes)
-        self.btn_smooth.setEnabled(has_nodes)
-        self.btn_corner.setEnabled(has_nodes)
-        self.btn_del_node.setEnabled(has_nodes)
+        for key, _icon, _label, _tip, _method, needs in POINT_COMMANDS:
+            self.point_buttons[key].setEnabled(has_nodes or not needs)
         self.node_info.setText(
-            f"{len(self.sel_nodes)} node(s) selected." if has_nodes
-            else "Drag anchors and handles. Double-click a segment to add a node.")
+            f"{len(self.sel_nodes)} point(s) selected." if has_nodes
+            else "Drag points and handles. Click a segment to select it; double-click "
+                 "a segment to add a point.")
 
     def _node_targets(self):
         out = []
@@ -2868,6 +2981,279 @@ class MainWindow(QMainWindow):
         self._prune_selection()
         self.doc_changed()
         self.show_status(f"Deleted {len(targets)} node(s).")
+
+    # ------------------------------------------------------------------
+    # Path Edit point commands
+    # ------------------------------------------------------------------
+    def _selected_by_subpath(self):
+        """``{(shape, si): sorted node indices}`` for the selected points."""
+        out = {}
+        for sh, si, ni in self._node_targets():
+            out.setdefault((sh["id"], si), []).append(ni)
+        result = {}
+        for (sid, si), idx in out.items():
+            sh = self.shape_by_id(sid)
+            if sh is not None:
+                result[(sid, si)] = (sh, sorted(set(idx)))
+        return result
+
+    def _need_points(self, what="points"):
+        if not self.sel_nodes:
+            self.show_status(f"Select {what} first with the Select Point tool (A).")
+            return False
+        return True
+
+    def _finish_point_edit(self, message, changed=True, keep_selection=False):
+        if not keep_selection:
+            self.sel_nodes = set()
+        if changed:
+            self.doc_changed()
+        self.refresh_node_buttons()
+        self.show_status(message)
+
+    def _prepare_path(self, sh):
+        """Live text / parametric shapes become plain paths before point edits."""
+        self._make_path_in_place(sh)
+        sh.pop("shape_kind", None)
+        sh.pop("corner_radius", None)
+
+    def _set_point_type(self, kind):
+        if not self._need_points():
+            return
+        self.push_undo()
+        for sh, si, ni in self._node_targets():
+            self._prepare_path(sh)
+            pathedit.set_point_type(sh["subpaths"][si], ni, kind)
+        self._sync_handle_mode_buttons("independent" if kind == "cusp" else "default")
+        self._finish_point_edit(f"{len(self.sel_nodes)} point(s) made {kind}.",
+                                keep_selection=True)
+
+    def node_point_cusp(self):
+        self._set_point_type("cusp")
+
+    def node_point_smooth(self):
+        self._set_point_type("smooth")
+
+    def node_point_symmetric(self):
+        self._set_point_type("symmetric")
+
+    def _segment_command(self, fn, done):
+        if not self._need_points("points or segments"):
+            return
+        groups = self._selected_by_subpath()
+        self.push_undo()
+        count = 0
+        for (sid, si), (sh, idx) in groups.items():
+            self._prepare_path(sh)
+            sub = sh["subpaths"][si]
+            for seg in sorted(pathedit.segment_indices(sub, idx), reverse=True):
+                if fn(sub, seg) is not False:
+                    count += 1
+        if not count:
+            self.undo_stack.pop()
+        self._finish_point_edit(f"{done}: {count} segment(s).", changed=bool(count))
+
+    def node_segments_to_line(self):
+        self._segment_command(pathedit.segment_to_line, "Made straight")
+
+    def node_segments_to_curve(self):
+        self._segment_command(pathedit.segment_to_curve, "Made curves")
+
+    def node_sharpen(self):
+        self._segment_command(pathedit.sharpen_segment, "Sharpened corners")
+
+    def node_right_angle(self):
+        self._segment_command(pathedit.right_angle_segment, "Converted to right angles")
+
+    def node_round_corners(self, radius=None):
+        if not self._need_points("corner points"):
+            return
+        if radius is None:
+            value, ok = QInputDialog.getDouble(
+                self, "Round Corners", f"Radius ({self.units.suffix().strip()}):",
+                self.units.display(3.0), 0.01, 100000.0, 2)
+            if not ok:
+                return
+            radius = value * 25.4 if self.units.imperial else value
+        groups = self._selected_by_subpath()
+        self.push_undo()
+        count = 0
+        for (sid, si), (sh, idx) in groups.items():
+            self._prepare_path(sh)
+            sub = sh["subpaths"][si]
+            for ni in sorted(idx, reverse=True):
+                count += bool(pathedit.round_corner(sub, ni, float(radius)))
+        if not count:
+            self.undo_stack.pop()
+            self.show_status("Round Corners works on corner points between two straight "
+                             "segments.")
+            return
+        self._finish_point_edit(f"Rounded {count} corner(s).")
+
+    def node_break(self):
+        if not self._need_points():
+            return
+        groups = self._selected_by_subpath()
+        self.push_undo()
+        pieces_total = 0
+        for (sid, si), (sh, idx) in sorted(groups.items(), key=lambda kv: -kv[0][1]):
+            self._prepare_path(sh)
+            pieces = pathedit.break_at(sh["subpaths"][si], idx)
+            sh["subpaths"][si:si + 1] = pieces
+            pieces_total += len(pieces)
+        self._finish_point_edit(f"Broke the path into {pieces_total} open piece(s). "
+                                "Use Break Apart to make them separate shapes.")
+
+    def node_join(self):
+        targets = self._node_targets()
+        if len(targets) != 2:
+            self.show_status("Select exactly two end points to join.")
+            return
+        ends = []
+        for sh, si, ni in targets:
+            sub = sh["subpaths"][si]
+            if sub.get("closed") or ni not in (0, len(sub["nodes"]) - 1):
+                self.show_status("Join needs the end points of open paths.")
+                return
+            ends.append((sh, si, "start" if ni == 0 else "end"))
+        (sh_a, si_a, end_a), (sh_b, si_b, end_b) = ends
+        self.push_undo()
+        self._prepare_path(sh_a)
+        self._prepare_path(sh_b)
+        sub_a, sub_b = sh_a["subpaths"][si_a], sh_b["subpaths"][si_b]
+        joined = pathedit.join_ends(sub_a, end_a, sub_b, end_b)
+        sh_a["subpaths"][si_a] = joined
+        if sub_b is not sub_a:
+            sh_b["subpaths"].pop(si_b)  # its points now live in the joined path
+            if sh_b is not sh_a:
+                if not sh_b["subpaths"]:
+                    self.doc["shapes"] = [s for s in self.doc["shapes"] if s["id"] != sh_b["id"]]
+                self.selection = [sh_a["id"]]
+        self._finish_point_edit("Closed the path." if joined["closed"] else "Joined the paths.")
+
+    def _align_points(self, axis):
+        targets = self._node_targets()
+        if len(targets) < 2:
+            self.show_status("Select two or more points to align.")
+            return
+        self.push_undo()
+        for sh, _si, _ni in targets:
+            self._prepare_path(sh)
+        pathedit.align_nodes([sh["subpaths"][si]["nodes"][ni] for sh, si, ni in targets], axis)
+        self._finish_point_edit(f"Aligned {len(targets)} points "
+                                f"{'horizontally' if axis == 'h' else 'vertically'}.",
+                                keep_selection=True)
+
+    def node_align_h(self):
+        self._align_points("h")
+
+    def node_align_v(self):
+        self._align_points("v")
+
+    def _whole_or_points(self, fn, done):
+        """Run ``fn(sub, only)`` on selected points, or on whole selected shapes."""
+        if self.sel_nodes:
+            work = [(sh, si, set(idx)) for (sid, si), (sh, idx)
+                    in self._selected_by_subpath().items()]
+        else:
+            work = [(sh, si, None) for sh in self.selected_shapes() if not sh.get("locked")
+                    for si in range(len(sh.get("subpaths", [])))]
+        if not work:
+            self.show_status("Select shapes, or points with the Select Point tool, first.")
+            return
+        self.push_undo()
+        count = 0
+        for sh, si, only in work:
+            self._prepare_path(sh)
+            count += fn(sh["subpaths"][si], only)
+        if not count:
+            self.undo_stack.pop()
+        self._finish_point_edit(f"{done}: {count} point(s).", changed=bool(count))
+
+    def node_straighten(self):
+        self._whole_or_points(pathedit.straighten, "Straightened, removed")
+
+    def node_smooth_curve(self):
+        self._whole_or_points(pathedit.smooth_curve, "Smoothed")
+
+    def remove_tiny_objects(self, size=None):
+        shapes = [s for s in (self.selected_shapes() or self.doc["shapes"])
+                  if not s.get("locked") and s.get("visible", True)]
+        if not shapes:
+            self.show_status("Nothing to clean up.")
+            return
+        if size is None:
+            value, ok = QInputDialog.getDouble(
+                self, "Remove Tiny Objects",
+                f"Remove pieces smaller than ({self.units.suffix().strip()}):",
+                self.units.display(1.0), 0.01, 10000.0, 2)
+            if not ok:
+                return
+            size = value * 25.4 if self.units.imperial else value
+        removed = 0
+        changes = []
+        for sh in shapes:
+            keep = pathedit.remove_tiny(sh.get("subpaths", []), float(size))
+            if len(keep) != len(sh.get("subpaths", [])):
+                changes.append((sh, keep))
+                removed += len(sh["subpaths"]) - len(keep)
+        if not changes:
+            self.show_status("No tiny objects found.")
+            return
+        self.push_undo()
+        gone = set()
+        for sh, keep in changes:
+            if keep:
+                self._prepare_path(sh)
+                sh["subpaths"] = keep
+            else:
+                gone.add(sh["id"])
+        if gone:
+            self.doc["shapes"] = [s for s in self.doc["shapes"] if s["id"] not in gone]
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(f"Removed {removed} tiny piece(s).")
+
+    # click tools ---------------------------------------------------------
+    def path_add_point(self, sid, si, seg, t):
+        sh = self.shape_by_id(sid)
+        if sh is None:
+            return
+        self.push_undo()
+        self._prepare_path(sh)
+        new_ni = self.canvas._split_segment(sh["subpaths"][si], seg, t)
+        self.sel_nodes = {(sid, si, new_ni)}
+        self._finish_point_edit("Point added.", keep_selection=True)
+
+    def path_delete_point(self, sid, si, ni):
+        self.sel_nodes = {(sid, si, ni)}
+        self.delete_selected_nodes()
+
+    def path_cut_at(self, sid, si, ni):
+        sh = self.shape_by_id(sid)
+        if sh is None:
+            return
+        self.push_undo()
+        self._prepare_path(sh)
+        pieces = pathedit.break_at(sh["subpaths"][si], [ni])
+        sh["subpaths"][si:si + 1] = pieces
+        self._finish_point_edit("Cut the path open." if len(pieces) == 1
+                                else "Cut the path in two.")
+
+    def path_set_start(self, sid, si, ni):
+        sh = self.shape_by_id(sid)
+        if sh is None:
+            return
+        sub = sh["subpaths"][si]
+        if not sub.get("closed") and ni not in (0, len(sub["nodes"]) - 1):
+            self.show_status("An open path can only start at one of its ends.")
+            return
+        self.push_undo()
+        self._prepare_path(sh)
+        pathedit.set_start(sh["subpaths"][si], ni)
+        self.sel_nodes = {(sid, si, 0)}
+        self._finish_point_edit("Start point changed — the cut begins here.",
+                                keep_selection=True)
 
     # ==================================================================
     # modify / arrange operations

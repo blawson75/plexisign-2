@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -337,7 +337,7 @@ class UITestCase(unittest.TestCase):
         # The individual shape tools are grouped in the dropdown; line and
         # text are their own tools.
         self.assertEqual(set(self.win.tool_buttons),
-                         {"select", "node", "pen", "knife", "eraser", "line", "measure"})
+                         {"select", "pen", "eraser", "line", "measure"})
         self.assertFalse(btn.isChecked())
         self.assertIn("Shapes: Rectangle", btn.toolTip())
         for key, action in actions.items():
@@ -1918,6 +1918,94 @@ class UITestCase(unittest.TestCase):
         app.processEvents()
         self.assertFalse(self.win.shape_by_id(vp["id"])["path_text"]["vertical"])
         self.assertFalse(textpath.kerning_supported(vp))
+
+    def test_path_edit_dropdown_tools_and_point_commands(self):
+        from plexisign import pathedit
+        from plexisign.ui.main_window import PATH_EDIT_TOOLS, POINT_COMMANDS
+        btn = self.win.path_edit_btn
+        self.assertEqual(list(self.win.path_edit_actions), list(PATH_EDIT_TOOLS))
+        self.assertEqual(self.win.path_edit_actions["node"].text().split("\t")[0],
+                         "Select Point")
+        self.assertEqual(set(self.win.point_command_actions), {c[0] for c in POINT_COMMANDS})
+        for key, act in self.win.path_edit_actions.items():
+            act.trigger()
+            self.assertEqual(self.win.tool, key)
+            self.assertTrue(btn.isChecked())
+        QTest.keyClick(self.c, Qt.Key_A)
+        self.assertEqual(self.win.tool, "node")
+        # Add Point: click the middle of the top edge of a rectangle
+        rect = self.make_rect(50, 50, 150, 100)
+        self.win.set_selection([rect["id"]])
+        self.win.set_tool("addpoint")
+        self.click(100, 50)
+        sh = self.win.shape_by_id(rect["id"])
+        self.assertEqual(len(sh["subpaths"][0]["nodes"]), 5)
+        new_pt = next(iter(self.win.sel_nodes))
+        nd = sh["subpaths"][0]["nodes"][new_pt[2]]
+        self.assertAlmostEqual(nd["x"], 100, delta=1.0)
+        # Delete Point removes it again
+        self.win.set_tool("delpoint")
+        self.click(nd["x"], nd["y"])
+        self.assertEqual(len(self.win.shape_by_id(rect["id"])["subpaths"][0]["nodes"]), 4)
+        # Change Start Point: click the bottom-right corner
+        self.win.set_tool("startpoint")
+        corner = max(self.win.shape_by_id(rect["id"])["subpaths"][0]["nodes"],
+                     key=lambda n: n["x"] + n["y"])
+        self.click(corner["x"], corner["y"])
+        first = self.win.shape_by_id(rect["id"])["subpaths"][0]["nodes"][0]
+        self.assertEqual((first["x"], first["y"]), (corner["x"], corner["y"]))
+        # Scissors on a segment cuts the closed rectangle open
+        self.win.set_tool("scissors")
+        self.click(100, 100)
+        sub = self.win.shape_by_id(rect["id"])["subpaths"][0]
+        self.assertFalse(sub["closed"])
+        self.win.undo()
+        self.assertTrue(self.win.shape_by_id(rect["id"])["subpaths"][0]["closed"])
+        # commands from the NODES panel act on the selected points
+        self.win.set_tool("node")
+        self.win.set_selection([rect["id"]])
+        sh = self.win.shape_by_id(rect["id"])
+        self.win.sel_nodes = {(rect["id"], 0, i) for i in range(4)}
+        self.win.refresh_node_buttons()
+        self.assertTrue(self.win.node_box.isVisible())
+        self.assertTrue(all(b.isEnabled() for b in self.win.point_buttons.values()))
+        with mock.patch.object(QInputDialog, "getDouble", return_value=(5.0, True)):
+            self.win.point_buttons["round"].click()
+        self.assertEqual(len(self.win.shape_by_id(rect["id"])["subpaths"][0]["nodes"]), 8)
+        self.win.undo()
+        self.win.sel_nodes = {(rect["id"], 0, 0), (rect["id"], 0, 1)}
+        self.win.refresh_node_buttons()
+        self.win.point_buttons["to-curve"].click()
+        nodes = self.win.shape_by_id(rect["id"])["subpaths"][0]["nodes"]
+        self.assertTrue(pathedit._has_out(nodes[0]))
+        self.win.sel_nodes = {(rect["id"], 0, 1)}
+        self.win.refresh_node_buttons()
+        self.win.point_buttons["symmetric"].click()
+        self.assertEqual(pathedit.point_type(
+            self.win.shape_by_id(rect["id"])["subpaths"][0]["nodes"][1]), "symmetric")
+        # Join two end points of two open lines
+        self.win.set_tool("line")
+        self.drag(200, 200, 260, 200)
+        l1 = self.win.doc["shapes"][-1]
+        self.drag(260, 200, 260, 260)
+        l2 = self.win.doc["shapes"][-1]
+        self.win.set_tool("node")
+        self.win.set_selection([l1["id"], l2["id"]])
+        self.win.sel_nodes = {(l1["id"], 0, 1), (l2["id"], 0, 0)}
+        self.win.refresh_node_buttons()
+        self.win.point_buttons["join"].click()
+        self.assertIsNone(self.win.shape_by_id(l2["id"]))
+        self.assertEqual(len(self.win.shape_by_id(l1["id"])["subpaths"][0]["nodes"]), 3)
+        # Remove Tiny Objects
+        speck = self.make_rect(300, 300, 301, 301)
+        with mock.patch.object(QInputDialog, "getDouble", return_value=(2.0, True)):
+            self.win.set_selection([speck["id"]])
+            self.win.point_buttons["remove-tiny"].click()
+        self.assertIsNone(self.win.shape_by_id(speck["id"]))
+        # commands needing points explain themselves when none are selected
+        self.win.sel_nodes = set()
+        self.win.node_break()
+        self.assertIn("Select points first", self.win.hint_label.text())
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)

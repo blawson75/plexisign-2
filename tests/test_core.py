@@ -1521,6 +1521,95 @@ showpage
             importers.parse_pdf(b"hello")
 
 
+class PathEditTests(unittest.TestCase):
+    """Point editing behind the Path Edit tools (plexisign.pathedit)."""
+
+    def setUp(self):
+        from plexisign import pathedit
+        self.pe = pathedit
+
+    def poly(self, pts, closed=False):
+        return model.subpath_from_points(pts, closed)
+
+    def test_point_types(self):
+        sub = self.poly([(0, 0), (10, 0), (20, 0)])
+        nd = sub["nodes"][1]
+        self.pe.set_point_type(sub, 1, "symmetric")
+        self.assertEqual(self.pe.point_type(nd), "symmetric")
+        self.assertAlmostEqual(nd["x"] - nd["ix"], nd["ox"] - nd["x"])
+        nd["ox"] = 18.0  # make the handles unequal, then Smooth keeps the lengths
+        nd["ix"], nd["iy"] = 9.0, -1.0
+        self.pe.set_point_type(sub, 1, "smooth")
+        self.assertEqual(self.pe.point_type(nd), "smooth")
+        a = (nd["x"] - nd["ix"], nd["y"] - nd["iy"])
+        b = (nd["ox"] - nd["x"], nd["oy"] - nd["y"])
+        self.assertAlmostEqual(a[0] * b[1] - a[1] * b[0], 0.0, places=9)  # collinear
+        self.assertNotAlmostEqual(math.hypot(*a), math.hypot(*b))
+        self.pe.set_point_type(sub, 1, "cusp")
+        self.assertEqual(self.pe.point_type(nd), "cusp")
+
+    def test_segments_line_curve_and_selection(self):
+        sub = self.poly([(0, 0), (10, 0), (20, 0), (30, 0)])
+        self.assertEqual(self.pe.segment_indices(sub, [1, 2]), [1])
+        self.assertEqual(self.pe.segment_indices(sub, [1]), [0, 1])
+        self.pe.segment_to_curve(sub, 1)
+        self.assertAlmostEqual(sub["nodes"][1]["ox"], 10 + 10 / 3)
+        self.pe.segment_to_line(sub, 1)
+        self.assertEqual(sub["nodes"][1]["ox"], 10.0)
+
+    def test_start_break_and_join(self):
+        ring = self.poly([(0, 0), (10, 0), (10, 10), (0, 10)], closed=True)
+        self.pe.set_start(ring, 2)
+        self.assertEqual((ring["nodes"][0]["x"], ring["nodes"][0]["y"]), (10, 10))
+        line = self.poly([(0, 0), (5, 0), (9, 0)])
+        self.assertTrue(self.pe.set_start(line, 2))
+        self.assertEqual(line["nodes"][0]["x"], 9)
+        self.assertFalse(self.pe.set_start(self.poly([(0, 0), (5, 0), (9, 0)]), 1))
+        opened = self.pe.break_at(self.poly([(0, 0), (10, 0), (10, 10), (0, 10)], True), [1])
+        self.assertEqual(len(opened), 1)
+        self.assertFalse(opened[0]["closed"])
+        self.assertEqual(len(opened[0]["nodes"]), 5)
+        self.assertEqual((opened[0]["nodes"][0]["x"], opened[0]["nodes"][-1]["x"]), (10, 10))
+        two = self.pe.break_at(self.poly([(0, 0), (5, 0), (10, 0), (15, 0)]), [2])
+        self.assertEqual([len(p["nodes"]) for p in two], [3, 2])
+        a = self.poly([(0, 0), (10, 0)])
+        b = self.poly([(10, 0), (10, 10)])
+        joined = self.pe.join_ends(a, "end", b, "start")
+        self.assertEqual([(n["x"], n["y"]) for n in joined["nodes"]], [(0, 0), (10, 0), (10, 10)])
+        gap = self.pe.join_ends(self.poly([(0, 0), (10, 0)]), "start",
+                                self.poly([(20, 0), (30, 0)]), "start")
+        self.assertEqual([n["x"] for n in gap["nodes"]], [10, 0, 20, 30])
+        u = self.poly([(0, 0), (10, 0), (10, 10), (0, 0.001)])
+        self.assertTrue(self.pe.join_ends(u, "start", u, "end")["closed"])
+
+    def test_align_straighten_and_corners(self):
+        nodes = [model.node(0, 0), model.node(5, 4), model.node(9, 2)]
+        self.pe.align_nodes(nodes, "h")
+        self.assertEqual({n["y"] for n in nodes}, {2.0})
+        sub = self.poly([(0, 0), (5, 0), (10, 0), (10, 10)])
+        self.assertEqual(self.pe.straighten(sub), 1)
+        self.assertEqual(len(sub["nodes"]), 3)
+        sq = self.poly([(0, 0), (20, 0), (20, 20), (0, 20)], closed=True)
+        self.assertTrue(self.pe.round_corner(sq, 1, 5))
+        self.assertEqual(len(sq["nodes"]), 5)
+        bb = subpaths_bbox([sq])
+        self.assertEqual(bb, (0.0, 0.0, 20.0, 20.0))
+        corner_gap = math.dist((sq["nodes"][1]["x"], sq["nodes"][1]["y"]), (20, 0))
+        self.assertAlmostEqual(corner_gap, 5.0, places=6)
+        self.assertTrue(self.pe.sharpen_segment(sq, 1))
+        self.assertEqual(len(sq["nodes"]), 4)
+        self.assertAlmostEqual(sq["nodes"][1]["x"], 20, places=6)
+        self.assertAlmostEqual(sq["nodes"][1]["y"], 0, places=6)
+        slant = self.poly([(0, 0), (10, 10)])
+        self.assertTrue(self.pe.right_angle_segment(slant, 0))
+        self.assertEqual([(n["x"], n["y"]) for n in slant["nodes"]], [(0, 0), (10, 0), (10, 10)])
+        curvy = self.poly([(0, 0), (10, 5), (20, 0)])
+        self.assertEqual(self.pe.smooth_curve(curvy), 1)
+        self.assertTrue(curvy["nodes"][1]["s"])
+        specks = rect_subpaths(0, 0, 50, 50) + rect_subpaths(60, 60, 0.5, 0.5)
+        self.assertEqual(len(self.pe.remove_tiny(specks, 1.0)), 1)
+
+
 class PathTextTests(unittest.TestCase):
     """Text laid out along a path or inside a shape (plexisign.textpath)."""
 
