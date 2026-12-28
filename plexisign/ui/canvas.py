@@ -630,9 +630,13 @@ class CanvasWidget(QWidget):
             return None
         d = self.drag
         if d is not None and d.get("kind") == "corner-radius":
-            # During drag, compute arc centers from the drag corners + radius
+            # During drag, compute arc centers from the drag corners + current radius
             corners = d["corners"]
-            start_r = d.get("start_radius", 0.0)
+            # Use the shape's current corner radius (updated by _drag_corner_radius),
+            # not the stale start_radius from drag start
+            r = sh.get("corner_radius", 0.0)
+            if r <= 1e-6:
+                r = model.rect_corner_radius(sh.get("subpaths", []))
             # Compute bisector for each corner from edge directions
             centers = []
             n = len(corners)
@@ -649,8 +653,6 @@ class CanvasWidget(QWidget):
                 ux, uy = v1x / l1 + v2x / l2, v1y / l1 + v2y / l2
                 bl = math.hypot(ux, uy) or 1.0
                 bx, by = ux / bl, uy / bl  # normalized bisector
-                r = start_r if start_r > 1e-6 else model.rect_corner_radius(
-                    sh.get("subpaths", []))
                 cx, cy = cur[0] + r * bx, cur[1] + r * by
                 centers.append((cx, cy))
             return {"shape": sh, "corners": corners, "centers": centers}
