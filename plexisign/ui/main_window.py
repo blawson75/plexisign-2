@@ -26,7 +26,7 @@ from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog, Upda
 from .rulers import RULER_THICKNESS, RulerWidget
 from .theme import checked_icon, make_icon
 from .units import SYSTEMS, UnitManager
-from .widgets import ColorButton
+from .widgets import ColorButton, install_wheel_guard
 
 TOOL_DEFS = [
     ("select", "Select", "Select and transform (V)"),
@@ -94,6 +94,7 @@ SAVE_FORMAT_FILTERS = [
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        install_wheel_guard()
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(1120, 700)
         self.resize(1440, 900)

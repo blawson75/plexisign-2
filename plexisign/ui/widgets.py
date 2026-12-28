@@ -2,8 +2,45 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QComboBox, QPushButton
+
+
+class WheelGuard(QObject):
+    """Stop the mouse wheel changing dropdowns that haven't been clicked.
+
+    Installed once on the application.  A combo box only reacts to the wheel
+    after it has been clicked (and so has keyboard focus); otherwise the wheel
+    scrolls the panel it sits in, so scrolling the sidebar never changes a
+    setting by accident.  Combo boxes also stop taking focus from the wheel.
+    """
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype == QEvent.Polish and isinstance(obj, QComboBox):
+            obj.setFocusPolicy(Qt.StrongFocus)
+        elif etype == QEvent.Wheel and isinstance(obj, QComboBox) and not obj.hasFocus():
+            area = obj.parentWidget()
+            while area is not None and not isinstance(area, QAbstractScrollArea):
+                area = area.parentWidget()
+            if area is not None:
+                QApplication.sendEvent(area.viewport(), event)
+            return True
+        return super().eventFilter(obj, event)
+
+
+_wheel_guard = None
+
+
+def install_wheel_guard(app=None):
+    """Install :class:`WheelGuard` on the application (only once)."""
+    global _wheel_guard
+    app = app or QApplication.instance()
+    if app is None or _wheel_guard is not None:
+        return _wheel_guard
+    _wheel_guard = WheelGuard(app)
+    app.installEventFilter(_wheel_guard)
+    return _wheel_guard
 
 
 class ColorButton(QPushButton):

@@ -1603,6 +1603,37 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(self.c._kern_handles()[1], [])
         self.assertEqual(textpath.text_kerning({"kerning": {"x": 1, "2": "bad", "3": 0}}), {})
 
+    def test_wheel_does_not_change_dropdowns_until_clicked(self):
+        from PySide6.QtCore import QPointF as _P
+        from PySide6.QtGui import QWheelEvent
+        combo = self.win.profile_combo
+        scroll = self.win.sidebar_scroll.verticalScrollBar()
+        self.win.sidebar_scroll.ensureWidgetVisible(combo)
+        app.processEvents()
+        self.assertEqual(combo.focusPolicy(), Qt.StrongFocus)
+
+        def wheel(widget, steps=-1):
+            centre = _P(widget.width() / 2, widget.height() / 2)
+            ev = QWheelEvent(centre, _P(widget.mapToGlobal(centre.toPoint())), QPoint(0, 0),
+                             QPoint(0, 120 * steps), Qt.NoButton, Qt.NoModifier,
+                             Qt.NoScrollPhase, False)
+            QApplication.sendEvent(widget, ev)
+            app.processEvents()
+
+        self.c.setFocus()
+        idx = combo.currentIndex()
+        scroll.setValue(max(0, scroll.value() - 200))
+        before = scroll.value()
+        wheel(combo, -1)
+        self.assertEqual(combo.currentIndex(), idx)           # unchanged
+        self.assertFalse(combo.hasFocus())                    # wheel doesn't focus it
+        self.assertGreater(scroll.value(), before)            # the panel scrolled instead
+        # once clicked (focused), the wheel works as usual
+        combo.setFocus(Qt.MouseFocusReason)
+        app.processEvents()
+        wheel(combo, -1)
+        self.assertNotEqual(combo.currentIndex(), idx)
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])
