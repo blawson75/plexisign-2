@@ -1752,8 +1752,9 @@ class MainWindow(QMainWindow):
             self.pathtext_tool_box.setVisible(self.tool in PATH_TEXT_TOOLS)
             self.eraser_tool_box.setVisible(self.tool == "eraser")
             self.shape_empty_lbl.setVisible(n == 0 and not show_tool_opts)
-            self.shape_box.setVisible(n > 0 and not show_tool_opts)
-            self.node_box.setVisible(n > 0 and self.tool == "node" and not show_tool_opts)
+            # the new / selected shape's properties show under the tool options
+            self.shape_box.setVisible(n > 0)
+            self.node_box.setVisible(n > 0 and self.tool == "node")
             if n == 0:
                 self.sel_size_lbl.setText("")
                 return

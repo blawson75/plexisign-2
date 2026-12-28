@@ -82,10 +82,13 @@ class UITestCase(unittest.TestCase):
         self.release(x1, y1, mods)
 
     def make_rect(self, x0=50, y0=50, x1=150, y1=100):
+        """Draw a rectangle, then return to the Select tool (drawing tools stay
+        active after use, so test setup switches back explicitly)."""
         self.win.set_tool("rect")
         self.drag(x0, y0, x1, y1)
         shapes = self.win.doc["shapes"]
         self.assertTrue(shapes)
+        self.win.set_tool("select")
         return shapes[-1]
 
     def bbox(self, shape):
@@ -133,13 +136,25 @@ class UITestCase(unittest.TestCase):
             app.processEvents()
 
     def test_draw_rectangle_and_select(self):
-        sh = self.make_rect(50, 50, 150, 100)
+        self.win.set_tool("rect")
+        self.drag(50, 50, 150, 100)
+        sh = self.win.doc["shapes"][-1]
         self.assertEqual(sh["type"], "path")
         self.assertEqual(sh["name"], "Rectangle")
         self.assertBBoxAlmost(self.bbox(sh), (50, 50, 150, 100))
-        self.assertEqual(self.win.tool, "select")
+        # the tool stays active so another can be drawn straight away
+        self.assertEqual(self.win.tool, "rect")
         self.assertEqual(self.win.selection, [sh["id"]])
-        self.assertTrue(self.win.shape_box.isVisible())
+        self.assertTrue(self.win.shape_box.isVisible())      # its properties...
+        self.assertTrue(self.win.tool_options_box.isVisible())  # ...and the tool options
+        self.drag(200, 50, 260, 100)
+        self.assertEqual(len(self.win.doc["shapes"]), 2)
+        self.assertEqual(self.win.tool, "rect")
+        # Esc clears the selection first, then returns to the Select tool
+        QTest.keyClick(self.c, Qt.Key_Escape)
+        self.assertEqual((self.win.tool, self.win.selection), ("rect", []))
+        QTest.keyClick(self.c, Qt.Key_Escape)
+        self.assertEqual(self.win.tool, "select")
 
     def test_rounded_rectangle_tool_and_corner_radius_panel(self):
         self.win.set_tool("rect")
@@ -892,7 +907,7 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(len(self.win.doc["shapes"]), 2)
         self.assertEqual(sh["type"], "text")
         self.assertEqual(sh["path_text"]["source_id"], circle["id"])
-        self.assertEqual(self.win.tool, "select")
+        self.assertEqual(self.win.tool, "pathtext")  # stays active for the next one
         self.assertEqual(self.win.selection, [sh["id"]])
         self.assertTrue(self.win.text_edit.hasFocus())
         self.assertTrue(self.win.path_text_box.isVisible())
@@ -2414,7 +2429,7 @@ class UITestCase(unittest.TestCase):
         QTest.keyClick(self.win.text_edit, Qt.Key_V)
         app.processEvents()
         self.assertEqual(self.win.zoom, z)
-        self.assertEqual(self.win.tool, "select")
+        self.assertEqual(self.win.tool, "text")  # typing didn't switch tools
 
     @staticmethod
     def _make_trace_png(path):

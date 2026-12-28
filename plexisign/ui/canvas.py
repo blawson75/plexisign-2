@@ -1014,7 +1014,6 @@ class CanvasWidget(QWidget):
         mw.push_undo()
         mw.doc["shapes"].append(sh)
         mw.set_selection([sh["id"]])
-        mw.set_tool("select")
         mw.doc_changed()
         mw.focus_text_edit(select_all=True)
         mw.show_status("Text placed — type to replace it, then pick a font, size and tracking in the Shape panel.")
@@ -1034,7 +1033,6 @@ class CanvasWidget(QWidget):
         sx, sy = self.snap_point(w.x(), w.y())
         if mw.make_arc_text((sx, sy)) is None:
             return
-        mw.set_tool("select")
         mw.focus_text_edit(select_all=True)
         mw.show_status("Arc text placed — type to replace it. Set the Radius, Side and Flip in "
                        "the Shape panel; drag the ◆ handle to slide the text round the arc.")
@@ -1061,7 +1059,6 @@ class CanvasWidget(QWidget):
         new = mw.make_path_text(sh, at=(w.x(), w.y()), vertical=vertical)
         if new is None:
             return
-        mw.set_tool("select")
         mw.focus_text_edit(select_all=True)
         mw.show_status("Path text placed — type to replace it. Drag the ◆ handle to slide "
                        "it along the shape; Side, Flip and Distance are in the Shape panel.")
@@ -1952,9 +1949,8 @@ class CanvasWidget(QWidget):
             mw.push_undo()
             mw.doc["shapes"].append(shape)
             mw.set_selection([shape["id"]])
-            mw.set_tool("select")
             mw.doc_changed()
-            mw.show_status(f"Created {shape['name']}.")
+            mw.show_status(f"Created {shape['name']} — draw another, or press V to select.")
         self.update()
 
     def mouseDoubleClickEvent(self, event):
@@ -2136,6 +2132,8 @@ class CanvasWidget(QWidget):
                 mw.sel_nodes = set()
                 mw.refresh_node_buttons()
                 self.update()
+            elif mw.tool != "select":
+                mw.set_tool("select")  # second Esc: back to the Select tool
             return
         if mw.tool == "pen" and key in (Qt.Key_Return, Qt.Key_Enter):
             self.finish_pen()

@@ -35,6 +35,10 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   selected. Text is converted to curves first.
 - **Vector eraser** (`X`) — drag over shapes to erase with a round brush
   whose size is set in Tool options; shapes erased completely are removed.
+- **Tools stay active** — after drawing a shape or line, or placing text,
+  the tool stays selected so you can draw the next one straight away; the
+  new shape is selected and its properties appear in the Shape panel under
+  the tool options. Press `V` (or Esc twice) to go back to Select.
 - **Primitives** — the **Shapes** dropdown in the left rail holds Rectangle
   (R), Ellipse (E), Polygon (G), Star (S) and Arrow (W — a block arrow that
   points the way you drag); its button shows the icon of
