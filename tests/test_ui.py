@@ -1568,6 +1568,41 @@ class UITestCase(unittest.TestCase):
         self.win.rhinestone_selection(6.4, 0.5, "outline", 0.2)
         self.assertEqual(len(self.win.shape_by_id(self.win.selection[0])["subpaths"]), 1)
 
+    def test_on_canvas_kerning_with_text_tool(self):
+        from plexisign import textpath
+        self.win.set_tool("text")
+        self.click(100, 100)
+        self._set_text("WAVE")
+        sh = self.win.doc["shapes"][-1]
+        width0 = self.bbox(sh)[2] - self.bbox(sh)[0]
+        self.win.set_tool("text")
+        self.win.set_selection([sh["id"]])
+        handles = self.c._kern_handles()[1]
+        self.assertEqual(len(handles), 3)  # one per gap: W|A, A|V, V|E
+        x, y, prev = handles[0]
+        self.assertEqual(prev, 0)
+        n = len(self.win.undo_stack)
+        self.drag(x, y, x - 4, y)  # tighten the W-A gap by about 4 mm
+        sh = self.win.shape_by_id(sh["id"])
+        self.assertAlmostEqual(float(sh["kerning"]["0"]), -4.0, delta=0.6)
+        self.assertEqual(len(self.win.doc["shapes"]), 1)   # no new text placed
+        self.assertEqual(len(self.win.undo_stack), n + 1)
+        self.assertAlmostEqual(self.bbox(sh)[2] - self.bbox(sh)[0],
+                               width0 + float(sh["kerning"]["0"]), delta=0.05)
+        self.assertTrue(self.win.reset_kern_btn.isEnabled())
+        # kerning survives editing other properties and is undoable
+        self.win.size_spin.setValue(30.0)
+        app.processEvents()
+        self.assertIn("kerning", self.win.shape_by_id(sh["id"]))
+        self.win.reset_kern_btn.click()
+        self.assertNotIn("kerning", self.win.shape_by_id(sh["id"]))
+        self.win.undo()
+        self.assertIn("kerning", self.win.shape_by_id(sh["id"]))
+        # no handles outside the Text tool
+        self.win.set_tool("select")
+        self.assertEqual(self.c._kern_handles()[1], [])
+        self.assertEqual(textpath.text_kerning({"kerning": {"x": 1, "2": "bad", "3": 0}}), {})
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

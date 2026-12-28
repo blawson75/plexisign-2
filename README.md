@@ -60,6 +60,12 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   automatically; **To Curves** does it explicitly; undo restores live text.
   Formatting settings are saved in project files, and older projects without
   them load with normal-width, non-bold, non-italic, non-underlined defaults.
+- **On-canvas kerning** — with the Text tool, click a text object: small
+  squares appear under its characters. Drag one left or right to tighten or
+  open the space before that character (everything after it follows);
+  **Reset kerning** in the Text section removes manual kerning. Works on
+  straight, horizontal text without a block width, and the spacing is kept
+  if the text is later put on a path.
 - **Paragraph options** — *Align* lines left, centre, right or justified;
   drag a box with the Text tool (or set *Block* width) for **block text**
   that wraps to that width; tick **Vertical** to stack characters top to

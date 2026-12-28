@@ -629,6 +629,7 @@ class CanvasWidget(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawPath(subpaths_to_qpath(sh["subpaths"]))
         self._paint_path_text_guides(p, accent)
+        self._paint_kern_handles(p, accent)
 
         if tool != "select":
             self._paint_path_text_handle(p, accent)
@@ -931,6 +932,14 @@ class CanvasWidget(QWidget):
     def _press_text(self, w):
         """Edit an existing text object, otherwise place a new one."""
         mw = self.mw
+        kern = self._kern_handle_at(w)
+        if kern is not None:
+            sh, prev_index = kern
+            self.drag = {"kind": "kern", "sid": sh["id"], "prev": prev_index,
+                         "start_x": w.x(), "undo": False, "moved": False,
+                         "start_kern": textpath.text_kerning(sh).get(prev_index, 0.0),
+                         "orig": {sh["id"]: copy.deepcopy(sh)}}
+            return
         hit = self.hit_shape(w)
         sh = mw.shape_by_id(hit) if hit is not None else None
         if sh is not None and sh.get("type") == "text":
@@ -1114,6 +1123,73 @@ class CanvasWidget(QWidget):
         p.setPen(hp)
         p.setBrush(accent)
         p.drawPolygon(QPolygonF(pts))
+
+    # ------------------------------------------------------------------
+    # on-canvas kerning (Text tool)
+    # ------------------------------------------------------------------
+    def _kern_handles(self):
+        """``[(x, y, prev_index), ...]`` handle points for the selected text."""
+        if self.mw.tool != "text":
+            return None, []
+        shapes = self.mw.selected_shapes()
+        if len(shapes) != 1 or not textpath.kerning_supported(shapes[0]):
+            return None, []
+        sh = shapes[0]
+        below = float(sh.get("size", 10.0)) * 0.12 + self._n(6)
+        out = []
+        prev = None
+        prev_y = None
+        for g in textpath.glyph_positions(sh):
+            if prev is not None and abs(g["y"] - prev_y) < 1e-9:
+                out.append((g["x"], g["y"] + below, prev["index"]))
+            prev, prev_y = g, g["y"]
+        return sh, out
+
+    def _kern_handle_at(self, w):
+        sh, handles = self._kern_handles()
+        tol = self._n(5)
+        for x, y, prev_index in handles:
+            if abs(w.x() - x) <= tol and abs(w.y() - y) <= tol:
+                return sh, prev_index
+        return None
+
+    def _paint_kern_handles(self, p, accent):
+        sh, handles = self._kern_handles()
+        if not handles:
+            return
+        hs = self._n(3.0)
+        pen = QPen(accent)
+        pen.setCosmetic(True)
+        pen.setWidthF(1.1)
+        p.setPen(pen)
+        kern = textpath.text_kerning(sh)
+        for x, y, prev_index in handles:
+            p.setBrush(accent if prev_index in kern else QColor("#ffffff"))
+            p.drawRect(QRectF(x - hs, y - hs, 2 * hs, 2 * hs))
+
+    def _drag_kern(self, w):
+        d = self.drag
+        mw = self.mw
+        sh = mw.shape_by_id(d["sid"])
+        if sh is None:
+            return
+        value = round(d["start_kern"] + (w.x() - d["start_x"]), 3)
+        kern = dict(sh.get("kerning") or {})
+        if abs(value - float(kern.get(str(d["prev"]), 0.0))) < 1e-9:
+            return
+        self._ensure_undo(d)
+        d["moved"] = True
+        if abs(value) < 1e-6:
+            kern.pop(str(d["prev"]), None)
+        else:
+            kern[str(d["prev"])] = value
+        if kern:
+            sh["kerning"] = kern
+        else:
+            sh.pop("kerning", None)
+        mw._reoutline_text(sh)
+        mw.on_live_change()
+        mw.set_status_override(f"Kerning {mw.units.label(value, 2)} before this character")
 
     def _shift_active(self, mods=Qt.NoModifier):
         """True while Shift is held, even if a move event omits the modifier."""
@@ -1367,6 +1443,8 @@ class CanvasWidget(QWidget):
             self.update()
         elif kind == "guide":
             self._drag_guide(w, pos)
+        elif kind == "kern":
+            self._drag_kern(w)
         elif kind == "erase":
             last = d["points"][-1]
             if math.hypot(w.x() - last[0], w.y() - last[1]) >= self._n(2):
@@ -1719,7 +1797,7 @@ class CanvasWidget(QWidget):
                 mw.set_selection([d["collapse"]])
             self.update()
             return
-        if kind in ("scale", "rotate", "corner-radius", "path-text-slide"):
+        if kind in ("scale", "rotate", "corner-radius", "path-text-slide", "kern"):
             self.drag = None
             mw.set_status_override(None)
             if d["moved"]:
@@ -2094,7 +2172,7 @@ class CanvasWidget(QWidget):
                         sh["corner_radius"] = d["orig_radius"]
             if d.get("undo") and mw.undo_stack:
                 mw.undo_stack.pop()
-        elif kind in ("move", "scale", "rotate", "node-move", "path-text-slide"):
+        elif kind in ("move", "scale", "rotate", "node-move", "path-text-slide", "kern"):
             orig = d.get("orig") or {}
             for sid, orig_shape in orig.items():
                 sh = mw.shape_by_id(sid)

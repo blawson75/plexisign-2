@@ -299,6 +299,49 @@ def wrap_text(text, font_id, size, tracking=0.0, width=1.0, block_width=0.0):
     return out
 
 
+def text_kerning(sh):
+    """Per-character extra spacing ``{index: mm}`` (JSON stores keys as text)."""
+    out = {}
+    for k, v in (sh.get("kerning") or {}).items():
+        try:
+            if abs(float(v)) > 1e-9:
+                out[int(k)] = float(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def kerning_supported(sh):
+    """Manual kerning applies to straight, unwrapped, horizontal text."""
+    return (sh.get("type") == "text" and not sh.get("path_text") and not sh.get("vertical")
+            and float(sh.get("block_width", 0.0) or 0.0) <= 0)
+
+
+def glyph_positions(sh):
+    """World positions of each character of straight text, for kerning handles.
+
+    Returns ``[{"index", "x", "y", "advance"}, ...]`` where (x, y) is the
+    centre of the character's advance on its baseline.
+    """
+    if not kerning_supported(sh):
+        return []
+    size = float(sh["size"])
+    spacing = float(sh.get("line_spacing", 1.2))
+    layout = fonts.layout_glyphs(sh["text"], sh["font"], size, float(sh.get("tracking", 0.0)),
+                                 width=float(sh.get("width", 1.0)), kerning=text_kerning(sh))
+    align = sh.get("align", "left")
+    box_w = max((ln["width"] for ln in layout["lines"]), default=0.0)
+    out = []
+    for i, line in enumerate(layout["lines"]):
+        extra = box_w - line["width"]
+        start = {"center": extra / 2.0, "right": extra}.get(align, 0.0)
+        for g in line["glyphs"]:
+            out.append({"index": g["index"], "advance": g["advance"],
+                        "x": sh["x"] + start + g["x"] + g["advance"] / 2.0,
+                        "y": sh["y"] + i * size * spacing})
+    return out
+
+
 def straight_text_subpaths(sh):
     """Local subpaths (baseline origin) for straight text with paragraph options."""
     size = float(sh["size"])
@@ -312,12 +355,13 @@ def straight_text_subpaths(sh):
         align = "left"
     block = max(0.0, float(sh.get("block_width", 0.0) or 0.0))
     vertical = bool(sh.get("vertical", False))
-    if align == "left" and block <= 0 and not vertical:
+    kerning = text_kerning(sh) if kerning_supported(sh) else {}
+    if align == "left" and block <= 0 and not vertical and not kerning:
         return fonts.outline_text(sh["text"], sh["font"], size, tracking, spacing, **style)
     lines = wrap_text(sh["text"], sh["font"], size, tracking, style["width"],
                       0.0 if vertical else block)
     layout = fonts.layout_glyphs("\n".join(t for t, _ in lines), sh["font"], size, tracking,
-                                 **style)
+                                 kerning=kerning, **style)
     out = []
     if vertical:
         # Upright characters stacked top to bottom; lines become columns.
@@ -365,7 +409,8 @@ def text_shape_subpaths(sh):
     if not pt:
         return model.translate_subpaths(straight_text_subpaths(sh), sh["x"], sh["y"])
     layout = fonts.layout_glyphs(sh["text"], sh["font"], float(sh["size"]),
-                                 float(sh.get("tracking", 0.0)), **style)
+                                 float(sh.get("tracking", 0.0)), kerning=text_kerning(sh),
+                                 **style)
     return layout_on_path(layout, pt, float(sh.get("line_spacing", 1.2)))
 
 

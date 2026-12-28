@@ -280,7 +280,7 @@ def measure_line(text, font_id, size, tracking=0.0, width=1.0):
 
 
 def layout_glyphs(text, font_id, size, tracking=0.0, width=1.0, bold=False,
-                  italic=False, underline=False):
+                  italic=False, underline=False, kerning=None):
     """Shape ``text`` and return each glyph's outline separately.
 
     Used for text that follows a path, where every glyph is placed and
@@ -289,6 +289,8 @@ def layout_glyphs(text, font_id, size, tracking=0.0, width=1.0, bold=False,
     ``{"x", "advance", "subpaths"}`` with subpaths in line coordinates (the
     baseline at y = 0, the line starting at x = 0).  ``underline`` is
     ``(y_offset, thickness)`` when underlining is on, otherwise ``None``.
+    ``kerning`` maps a character index in ``text`` to extra space (mm) added
+    after that character; each glyph also reports its character ``index``.
     """
     path = font_path(font_id)
     size = float(size)
@@ -297,7 +299,9 @@ def layout_glyphs(text, font_id, size, tracking=0.0, width=1.0, bold=False,
     h = _handle(path)
     scale = size / h.upem
     bold_mm = max(size * 0.03, 0.12) if bold else 0.0
+    kerning = kerning or {}
     out_lines = []
+    line_start = 0
     for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         glyphs = []
         cursor_x = 0.0
@@ -309,11 +313,15 @@ def layout_glyphs(text, font_id, size, tracking=0.0, width=1.0, bold=False,
                                        cursor_x + pos.x_offset * scale * width,
                                        -pos.y_offset * scale, scale, width,
                                        bool(italic), bold_mm)
+                index = line_start + info.cluster
                 glyphs.append({"x": cursor_x, "advance": adv, "subpaths": subs,
-                               "char": line[info.cluster] if info.cluster < len(line) else ""})
-                cursor_x += adv + tracking
+                               "char": line[info.cluster] if info.cluster < len(line) else "",
+                               "index": index})
+                cursor_x += adv + tracking + float(kerning.get(index, 0.0))
+        last_kern = float(kerning.get(glyphs[-1]["index"], 0.0)) if glyphs else 0.0
         out_lines.append({"glyphs": glyphs,
-                          "width": max(cursor_x - tracking, 0.0) if glyphs else 0.0})
+                          "width": max(cursor_x - tracking - last_kern, 0.0) if glyphs else 0.0})
+        line_start += len(line) + 1
     return {
         "lines": out_lines,
         "size": size,

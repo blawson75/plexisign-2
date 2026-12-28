@@ -71,7 +71,7 @@ TOOL_HINTS = {
 # Properties that only live text has; dropped when text becomes curves.
 TEXT_ONLY_KEYS = ("text", "font", "size", "tracking", "line_spacing", "x", "y", "width",
                   "bold", "italic", "underline", "path_text", "align", "block_width",
-                  "vertical")
+                  "vertical", "kerning")
 
 FLOW_LABELS = [("none", "None"), ("xonxoff", "XON/XOFF"), ("rtscts", "RTS/CTS"), ("dsrdtr", "DSR/DTR")]
 PARITY_LABELS = [("none", "None"), ("even", "Even"), ("odd", "Odd"),
@@ -834,6 +834,14 @@ class MainWindow(QMainWindow):
             self.case_buttons[mode] = b
             case_row.addWidget(b)
         case_row.addStretch(1)
+        self.reset_kern_btn = QPushButton("Reset kerning")
+        self.reset_kern_btn.setObjectName("Tiny")
+        self.reset_kern_btn.setToolTip(
+            "Remove manual kerning. With the Text tool, drag the small squares under the "
+            "characters to adjust the space before each one.")
+        self._no_focus(self.reset_kern_btn)
+        self.reset_kern_btn.clicked.connect(self.reset_kerning)
+        case_row.addWidget(self.reset_kern_btn)
         tb.addLayout(case_row)
         self.paragraph_box = QWidget()
         pgl = QGridLayout(self.paragraph_box)
@@ -1718,6 +1726,8 @@ class MainWindow(QMainWindow):
             pt = single.get("path_text") if is_text else None
             self.path_text_box.setVisible(bool(pt))
             self.paragraph_box.setVisible(is_text and not pt)
+            if is_text:
+                self.reset_kern_btn.setEnabled(bool(single.get("kerning")))
             if is_text and not pt:
                 self.text_align_combo.setCurrentIndex(
                     max(0, self.text_align_combo.findData(single.get("align", "left"))))
@@ -2559,6 +2569,17 @@ class MainWindow(QMainWindow):
             pt.clear()
             pt.update(old)
             self._sync_shape_panel()
+
+    def reset_kerning(self):
+        texts = [s for s in self.selected_shapes() if s.get("type") == "text" and s.get("kerning")]
+        if not texts:
+            return
+        self.push_undo()
+        for sh in texts:
+            sh.pop("kerning", None)
+            self._reoutline_text(sh)
+        self.doc_changed()
+        self.show_status("Manual kerning removed.")
 
     def _on_paragraph_changed(self, *_):
         if self.updating:

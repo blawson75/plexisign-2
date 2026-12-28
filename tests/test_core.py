@@ -1288,6 +1288,32 @@ class ParagraphTextTests(unittest.TestCase):
         first = [s for s in subs if subpaths_bbox([s])[3] < 2]
         self.assertAlmostEqual(subpaths_bbox(first)[2], block, delta=1.0)
 
+    def test_manual_kerning(self):
+        plain = fonts.layout_glyphs("ABC", self.font, 10)
+        kerned = fonts.layout_glyphs("ABC", self.font, 10, kerning={0: 2.5})
+        g0, g1 = plain["lines"][0]["glyphs"], kerned["lines"][0]["glyphs"]
+        self.assertEqual([g["index"] for g in g1], [0, 1, 2])
+        self.assertAlmostEqual(g1[0]["x"], g0[0]["x"])
+        self.assertAlmostEqual(g1[1]["x"], g0[1]["x"] + 2.5)
+        self.assertAlmostEqual(g1[2]["x"], g0[2]["x"] + 2.5)
+        self.assertAlmostEqual(kerned["lines"][0]["width"], plain["lines"][0]["width"] + 2.5)
+        # second line indices continue after the newline
+        two = fonts.layout_glyphs("AB\nCD", self.font, 10)
+        self.assertEqual([g["index"] for g in two["lines"][1]["glyphs"]], [3, 4])
+        sh = self._shape("ABC", kerning={"1": 4.0})
+        self.assertEqual(self.tp.text_kerning(sh), {1: 4.0})
+        base = subpaths_bbox(self.tp.straight_text_subpaths(self._shape("ABC")))
+        wide = subpaths_bbox(self.tp.straight_text_subpaths(sh))
+        self.assertAlmostEqual(wide[2] - base[2], 4.0, delta=0.01)
+        pos = self.tp.glyph_positions(sh)
+        self.assertEqual([p["index"] for p in pos], [0, 1, 2])
+        self.assertAlmostEqual(pos[2]["x"] - pos[1]["x"],
+                               (g0[2]["x"] + g0[2]["advance"] / 2) - (g0[1]["x"] + g0[1]["advance"] / 2)
+                               + 4.0, delta=1e-6)
+        # not offered for vertical / block / path text
+        self.assertEqual(self.tp.glyph_positions(self._shape("AB", vertical=True)), [])
+        self.assertEqual(self.tp.glyph_positions(self._shape("AB", block_width=50)), [])
+
     def test_vertical_text_stacks_down(self):
         sh = self._shape("ABC", vertical=True)
         subs = self.tp.straight_text_subpaths(sh)
