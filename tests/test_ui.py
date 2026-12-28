@@ -1241,7 +1241,10 @@ class UITestCase(unittest.TestCase):
         app.processEvents()
         # 2 rectangles + 1 weed line + border, each cut twice
         self.assertEqual(self.win.toolpath["stats"]["contours"], 8)
-        self.win.undo()
+        self.win.undo()  # blade offset
+        app.processEvents()
+        self.assertAlmostEqual(self.win.doc["settings"]["blade_offset"], 0.0)
+        self.win.undo()  # passes
         app.processEvents()
         self.assertEqual(self.win.doc["settings"]["cut_passes"], 1)
         self.assertEqual(self.win.passes_spin.value(), 1)
