@@ -403,6 +403,15 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
         p.setBrush(QColor(checked_color) if color == checked_color else QColor("#ffffff"))
         p.setPen(_pen(color))
         p.drawRoundedRect(QRectF(4, 4, 12, 12), 1.5, 1.5)
+    elif name == "measure":
+        # a ruler laid diagonally
+        p.save()
+        p.translate(12, 12)
+        p.rotate(-45)
+        p.drawRect(QRectF(-10, -3.5, 20, 7))
+        for k in range(-7, 8, 3):
+            p.drawLine(QPointF(k, -3.5), QPointF(k, -0.5 if k % 2 else 0.5))
+        p.restore()
     elif name == "knife":
         # craft-knife blade over a dashed cut line
         poly([(4, 20), (15.5, 8.5), (19.5, 4.5), (17.5, 11), (7, 21.5)])

@@ -41,6 +41,7 @@ TOOL_DEFS = [
     ("arrow", "Arrow", "Draw a block arrow — drag left or right to set its direction (W)"),
     ("line", "Line", "Draw lines (L)"),
     ("text", "Text", "Place text (T)"),
+    ("measure", "Measure", "Measure distances and angles (M)"),
     ("pathtext", "Path Text",
      "Path text — click a shape or path to run text along it or inside it (Shift+T)"),
 ]
@@ -56,6 +57,7 @@ TOOL_HINTS = {
     "pen": "Pen: click for corners, click-drag for curves · click the first node to close · Enter or double-click finishes · Esc cancels",
     "knife": "Knife: drag a line right across the shapes to cut them into pieces · acts on the selection, or on every shape the line crosses when nothing is selected · Shift snaps to 45°",
     "eraser": "Eraser: drag over shapes to erase with a round brush (set its size in Tool options) · acts on the selection, or on every shape you touch when nothing is selected",
+    "measure": "Measure: drag between two points to read the distance, ΔX, ΔY and angle · Shift snaps to 45° · the result stays until you measure again or change tool",
     "rect": "Rectangle: drag to draw · Shift for a square · set Corner radius in Tool options before drawing or in the Shape panel after",
     "ellipse": "Ellipse: drag to draw · hold Shift for a circle",
     "polygon": "Polygon: drag out the size · set sides in Tool options before drawing or in the Shape panel after",
@@ -114,6 +116,7 @@ class MainWindow(QMainWindow):
         self.redo_stack: list[str] = []
         self.grid_on = preferences.grid_from(self.prefs)
         self.proportional = preferences.proportional_from(self.prefs)
+        self.snap_on = preferences.snap_from(self.prefs)
         self.preview_on = False
         self.toolpath = None
         self.current_path = None
@@ -522,6 +525,22 @@ class MainWindow(QMainWindow):
         self.grid_chk = QCheckBox("Show cutting grid")
         self.grid_chk.setChecked(True)
         lay.addWidget(self.grid_chk)
+        snap_row = QHBoxLayout()
+        snap_row.setSpacing(6)
+        self.snap_chk = QCheckBox("Snap to grid && guides")
+        self.snap_chk.setChecked(self.snap_on)
+        self.snap_chk.setToolTip(
+            "While drawing, moving and editing nodes, snap to guides and (when the grid "
+            "is shown) to the 10 mm grid lines. Drag from a ruler to add a guide; drag a "
+            "guide back onto the ruler to remove it.")
+        self.clear_guides_btn = QPushButton("Clear guides")
+        self.clear_guides_btn.setObjectName("Tiny")
+        self.clear_guides_btn.setToolTip("Remove every guide from the page")
+        self._no_focus(self.clear_guides_btn)
+        snap_row.addWidget(self.snap_chk)
+        snap_row.addStretch(1)
+        snap_row.addWidget(self.clear_guides_btn)
+        lay.addLayout(snap_row)
         return card
 
     def _build_shape_card(self):
@@ -1312,6 +1331,8 @@ class MainWindow(QMainWindow):
         self.page_h.valueChanged.connect(lambda v: self._on_page_changed("h", self.units.mm(self.page_h)))
         self.unit_combo.currentIndexChanged.connect(self._on_units_changed)
         self.grid_chk.toggled.connect(self._on_grid_toggled)
+        self.snap_chk.toggled.connect(self._on_snap_toggled)
+        self.clear_guides_btn.clicked.connect(self.clear_guides)
         self.proportional_chk.toggled.connect(self._on_proportional_toggled)
 
         self.spin_x.valueChanged.connect(lambda v: self._on_geom_edited("x"))
@@ -1433,6 +1454,7 @@ class MainWindow(QMainWindow):
         if self.tool == "pen" and self.canvas.pen is not None:
             self.canvas.finish_pen()
         self.tool = tool
+        self.canvas.measurement = None
         if tool != "node":
             self.sel_nodes = set()
         self._sync_tool_buttons()
@@ -1824,6 +1846,34 @@ class MainWindow(QMainWindow):
         self.canvas.update()
         self._save_preferences()
 
+    def _on_snap_toggled(self, checked):
+        self.snap_on = bool(checked)
+        self._save_preferences()
+
+    # ------------------------------------------------------------------
+    # guides
+    # ------------------------------------------------------------------
+    def guides(self, axis):
+        return list((self.doc.get("guides") or {}).get(axis) or [])
+
+    def add_guide(self, axis, value):
+        self.push_undo()
+        g = self.doc.setdefault("guides", {"h": [], "v": []})
+        g.setdefault(axis, []).append(float(value))
+        self.doc_changed()
+        u = self.units
+        self.show_status(f"{'Horizontal' if axis == 'h' else 'Vertical'} guide at "
+                         f"{u.label(float(value), 1)}. Drag it to move; drag it onto a ruler "
+                         "to remove it.")
+
+    def clear_guides(self):
+        if not (self.guides("h") or self.guides("v")):
+            return
+        self.push_undo()
+        self.doc["guides"] = {"h": [], "v": []}
+        self.doc_changed()
+        self.show_status("Guides cleared.")
+
     def _on_proportional_toggled(self, checked):
         if self.updating:
             return
@@ -1858,7 +1908,7 @@ class MainWindow(QMainWindow):
         settings["profile"] = self.default_profile
         return preferences.build_preferences(
             settings, self.units.system, self.grid_on,
-            self.proportional_chk.isChecked())
+            self.proportional_chk.isChecked(), getattr(self, "snap_on", False))
 
     def _save_preferences(self):
         """Persist current cutter/preview/UI choices as startup defaults."""

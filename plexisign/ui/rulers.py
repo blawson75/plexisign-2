@@ -56,6 +56,49 @@ class RulerWidget(QWidget):
             self.setFixedWidth(RULER_THICKNESS)
             self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
             self.setToolTip("Vertical ruler — always visible")
+        self.setToolTip(self.toolTip() + " · drag from it onto the page to add a guide")
+        self._dragging = False
+
+    # ------------------------------------------------------------------
+    # drag a guide out of the ruler
+    # ------------------------------------------------------------------
+    def _canvas_point(self, event):
+        canvas = self.mw.canvas
+        pos = canvas.mapFromGlobal(event.globalPosition().toPoint())
+        return canvas, QPointF(pos)
+
+    def _guide_value(self, canvas, pos):
+        w = canvas.screen_to_world(pos)
+        axis = "h" if self.orientation == "h" else "v"
+        return axis, (w.y() if axis == "h" else w.x())
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._dragging = True
+            self.setCursor(Qt.SplitVCursor if self.orientation == "h" else Qt.SplitHCursor)
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if not self._dragging:
+            return super().mouseMoveEvent(event)
+        canvas, pos = self._canvas_point(event)
+        if canvas.rect().contains(pos.toPoint()):
+            canvas.guide_preview = self._guide_value(canvas, pos)
+        else:
+            canvas.guide_preview = None
+        canvas.update()
+
+    def mouseReleaseEvent(self, event):
+        if not self._dragging:
+            return super().mouseReleaseEvent(event)
+        self._dragging = False
+        self.unsetCursor()
+        canvas, pos = self._canvas_point(event)
+        canvas.guide_preview = None
+        if canvas.rect().contains(pos.toPoint()):
+            axis, value = self._guide_value(canvas, pos)
+            self.mw.add_guide(axis, value)
+        canvas.update()
 
     def _geometry(self):
         horizontal = self.orientation == "h"

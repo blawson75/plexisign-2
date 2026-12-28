@@ -323,7 +323,7 @@ class UITestCase(unittest.TestCase):
         # text are their own tools.
         self.assertEqual(set(self.win.tool_buttons),
                          {"select", "node", "pen", "knife", "eraser", "line", "text",
-                          "pathtext"})
+                          "measure", "pathtext"})
         self.assertFalse(btn.isChecked())
         self.assertIn("Shapes: Rectangle", btn.toolTip())
         for key, action in actions.items():
@@ -1410,6 +1410,76 @@ class UITestCase(unittest.TestCase):
         self.win.set_tool("text")
         self.click(300, 300)
         self.assertNotIn("block_width", self.win.doc["shapes"][-1])
+
+    def test_guides_from_rulers_and_snapping(self):
+        ruler = self.win.h_ruler
+        target = self.c.mapTo(self.win, self.pt(0, 120))
+        start = ruler.mapFrom(self.win, target)
+        start.setY(ruler.height() // 2)
+        QTest.mousePress(ruler, Qt.LeftButton, Qt.NoModifier, start)
+        # drag down onto the canvas at y = 120 mm
+        canvas_pt = self.pt(100, 120)
+        ev_pos = ruler.mapFromGlobal(self.c.mapToGlobal(canvas_pt))
+        QTest.mouseMove(ruler, ev_pos)
+        app.processEvents()
+        self.assertIsNotNone(self.c.guide_preview)
+        QTest.mouseRelease(ruler, Qt.LeftButton, Qt.NoModifier, ev_pos)
+        app.processEvents()
+        self.assertEqual(len(self.win.guides("h")), 1)
+        self.assertAlmostEqual(self.win.guides("h")[0], 120, delta=1.0)
+        self.assertIsNone(self.c.guide_preview)
+        self.win.add_guide("v", 75.0)
+        # snapping off: shapes go exactly where dragged
+        self.win.snap_chk.setChecked(False)
+        sh = self.make_rect(72, 50, 150, 100)
+        self.assertAlmostEqual(self.bbox(sh)[0], 72, delta=0.6)
+        # snapping on: drawing and moving snap to guides / grid
+        self.win.snap_chk.setChecked(True)
+        self.assertTrue(self.win.snap_on)
+        sh2 = self.make_rect(73, 152, 128, 199)
+        bb = self.bbox(sh2)
+        self.assertAlmostEqual(bb[0], 75.0, places=6)     # vertical guide
+        self.assertAlmostEqual(bb[3], 200.0, places=6)    # 10 mm grid line
+        # with the grid hidden only guides snap: drag the top edge near 120
+        self.win.grid_chk.setChecked(False)
+        top = bb[1]
+        self.drag(100, 175, 100, 175 - (top - 118))
+        bb2 = self.bbox(self.win.shape_by_id(sh2["id"]))
+        self.assertAlmostEqual(bb2[1], self.win.guides("h")[0], places=6)
+        self.win.grid_chk.setChecked(True)
+        # guides are saved with the document and undoable
+        from plexisign import formats
+        path = os.path.join(self._prefs_tmp.name, "g.plexisign")
+        formats.save_project(self.win.doc, path)
+        self.assertEqual(formats.load_project(path)["guides"]["v"], [75.0])
+        # dragging a guide back onto the ruler removes it
+        self.win.set_selection([])
+        self.press(75, 300)
+        self.assertEqual(self.c.drag["kind"], "guide")
+        QTest.mouseMove(self.c, QPoint(self.pt(75, 300).x(), -5))
+        QTest.mouseRelease(self.c, Qt.LeftButton, Qt.NoModifier, QPoint(self.pt(75, 300).x(), -5))
+        app.processEvents()
+        self.assertEqual(self.win.guides("v"), [])
+        self.win.undo()
+        self.assertEqual(self.win.guides("v"), [75.0])
+        self.win.clear_guides()
+        self.assertEqual(self.win.guides("h") + self.win.guides("v"), [])
+
+    def test_measure_tool_reports_distance(self):
+        QTest.keyClick(self.c, Qt.Key_M)
+        self.assertEqual(self.win.tool, "measure")
+        n = len(self.win.undo_stack)
+        self.win.snap_chk.setChecked(False)
+        self.drag(100, 100, 130, 140)
+        self.assertIn("Distance", self.win.hint_label.text())
+        a, b = self.c.measurement
+        self.assertAlmostEqual(math.dist(a, b), 50, delta=1.0)
+        self.assertEqual(len(self.win.undo_stack), n)  # measuring never edits
+        self.assertEqual(self.win.doc["shapes"], [])
+        text = self.c.measure_text((0, 0), (10, -10))
+        self.assertIn("Angle 45.0°", text)
+        self.win.set_tool("select")
+        self.assertIsNone(self.c.measurement)
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)

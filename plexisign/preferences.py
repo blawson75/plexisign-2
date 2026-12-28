@@ -192,7 +192,7 @@ def save_preferences(data, path=None):
         return False
 
 
-def build_preferences(settings, units="metric", grid=True, proportional=True):
+def build_preferences(settings, units="metric", grid=True, proportional=True, snap=False):
     """Create the serializable preferences payload."""
     return {
         "version": 1,
@@ -200,7 +200,15 @@ def build_preferences(settings, units="metric", grid=True, proportional=True):
         "units": units if units in UNIT_VALUES else "metric",
         "grid": bool(grid),
         "proportional": bool(proportional),
+        "snap": bool(snap),
     }
+
+
+def snap_from(preferences, default=False):
+    if not isinstance(preferences, dict) or "snap" not in preferences:
+        return bool(default)
+    value = preferences.get("snap")
+    return bool(value) if isinstance(value, (bool, int)) else bool(default)
 
 
 def profile_from(preferences, default="hpgl"):

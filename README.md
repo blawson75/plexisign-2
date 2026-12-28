@@ -108,6 +108,15 @@ cut order, and send plotter output straight to a cutter over USB or serial.
 - **Layers** — list ordered front-to-back with visibility checkboxes, Up/Down,
   Rename, Lock/Unlock, Delete. Hidden and locked layers are excluded from the
   cut path.
+- **Guides and snapping** — drag from the top or left ruler onto the page to
+  add a guide; drag a guide (with the Select tool, where no shape is under
+  the pointer) to move it, or back onto a ruler to remove it; **Clear
+  guides** removes them all. With **Snap to grid & guides** on (Document
+  panel, remembered between sessions), drawing, the pen, the knife, moving
+  (edges and centre of the selection) and node dragging snap to guides and,
+  when the grid is shown, to its 10 mm lines. Guides are saved in projects.
+- **Measure tool** (`M`) — drag between two points to read the distance,
+  ΔX, ΔY and angle on the canvas and in the status bar (Shift snaps to 45°).
 - **Rulers and actual size** — horizontal and vertical rulers stay fixed on
   the top and left edges of the canvas at every zoom level and pan position,
   with tick spacing that adapts to the zoom and the selected units. The
@@ -341,6 +350,7 @@ it:
 | `V` `A` `P` `R` `E` `G` `S` `L` `T` | Select, Nodes, Pen, Rectangle, Ellipse, Polygon, Star, Line, Text |
 | `W` | Arrow shape |
 | `K` / `X` | Knife / Vector eraser |
+| `M` | Measure |
 | `Shift+T` | Path Text tool |
 | `Ctrl+G` / `Ctrl+Shift+G` | Group / Ungroup |
 | `F` | Fit page to window |

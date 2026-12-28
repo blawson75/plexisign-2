@@ -15,8 +15,8 @@ Status: ☐ not started · ◐ in progress · ☑ done (moved to the README)
 | ☐ | Distort / envelope | Arch, bulge, wave, perspective presets plus free envelope editing. |
 | ☐ | Arc text | Text on a circle by radius; mostly covered by Path Text. |
 | ☐ | On-canvas kerning | Drag individual characters to adjust spacing. |
-| ☐ | Measure / dimension tools | Measure distances; dimension lines as artwork. |
-| ☐ | Guides and snapping | Draggable guides from the rulers; snap to grid, guides and nodes. |
+| ◐ | Measure / dimension tools | Measure tool done; dimension lines as printable/cuttable artwork remain. |
+| ◐ | Guides and snapping | Guides and snapping to guides / grid done; snapping to other objects' nodes remains. |
 | ☐ | QR code | Needs an encoder (new dependency or a built-in implementation). |
 | ☐ | Rhinestone fill | Circles laid out along / inside a shape for rhinestone templates. |
 | ☐ | Stripes | Fill a shape with cuttable stripes. |

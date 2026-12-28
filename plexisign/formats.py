@@ -423,6 +423,18 @@ def load_project(path):
     settings = dict(DEFAULT_SETTINGS)
     settings.update(data.get("settings", {}))
     doc["settings"] = settings
+    guides = data.get("guides")
+    if isinstance(guides, dict):
+        clean = {}
+        for axis in ("h", "v"):
+            vals = []
+            for v in guides.get(axis) or []:
+                try:
+                    vals.append(float(v))
+                except (TypeError, ValueError):
+                    continue
+            clean[axis] = vals
+        doc["guides"] = clean
     return doc
 
 

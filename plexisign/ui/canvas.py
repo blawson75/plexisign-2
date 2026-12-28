@@ -62,6 +62,8 @@ class CanvasWidget(QWidget):
         self.space_down = False
         self._shift_key_down = False
         self._cursor_shape = Qt.ArrowCursor
+        self.guide_preview = None   # (axis, value) while dragging from a ruler
+        self.measurement = None     # ((x0, y0), (x1, y1)) from the Measure tool
 
     # ------------------------------------------------------------------
     # coordinate helpers
@@ -113,6 +115,8 @@ class CanvasWidget(QWidget):
             if shape.get("visible", True):
                 self._paint_shape(p, shape)
 
+        self._paint_guides(p)
+
         # transient creation / rubber band overlays (world coordinates)
         self._paint_transient(p)
 
@@ -130,6 +134,7 @@ class CanvasWidget(QWidget):
             self._paint_toolpath_markers(p, mw.toolpath)
         self._paint_page_tag(p, page_screen)
         self._paint_selection_size_tag(p)
+        self._paint_measurement(p)
         p.end()
         if hasattr(mw, "h_ruler"):
             mw.h_ruler.update()
@@ -203,6 +208,113 @@ class CanvasWidget(QWidget):
             p.setBrush(Qt.NoBrush)
             p.setPen(pen)
             p.drawPath(path)
+
+    # ------------------------------------------------------------------
+    # guides, snapping and measuring
+    # ------------------------------------------------------------------
+    GRID_STEP = 10.0
+
+    def _snap_value(self, v, axis):
+        """Snap a world coordinate on axis 'x' or 'y' to guides / grid."""
+        mw = self.mw
+        if not mw.snap_on:
+            return v
+        tol = self._n(6)
+        best = None
+        for g in mw.guides("v" if axis == "x" else "h"):
+            if abs(g - v) <= tol and (best is None or abs(g - v) < abs(best - v)):
+                best = g
+        if best is None and mw.grid_on:
+            g = round(v / self.GRID_STEP) * self.GRID_STEP
+            if abs(g - v) <= tol:
+                best = g
+        return v if best is None else best
+
+    def snap_point(self, x, y):
+        return self._snap_value(x, "x"), self._snap_value(y, "y")
+
+    def _snap_correction(self, values, axis):
+        """Smallest shift that snaps one of ``values`` (edges / centre)."""
+        best = 0.0
+        found = False
+        for v in values:
+            s = self._snap_value(v, axis)
+            if abs(s - v) > 1e-12 and (not found or abs(s - v) < abs(best)):
+                best = s - v
+                found = True
+        return best
+
+    def _guide_at(self, w):
+        tol = self._n(4)
+        for axis, coord in (("v", w.x()), ("h", w.y())):
+            for i, g in enumerate(self.mw.guides(axis)):
+                if abs(g - coord) <= tol:
+                    return axis, i
+        return None
+
+    def _drag_guide(self, w, pos):
+        d = self.drag
+        mw = self.mw
+        guides = mw.doc.get("guides", {}).get(d["axis"], [])
+        if d["index"] >= len(guides):
+            return
+        self._ensure_undo(d)
+        guides[d["index"]] = w.x() if d["axis"] == "v" else w.y()
+        mw.set_status_override(
+            f"Guide {mw.units.label(guides[d['index']], 1)} — drop on a ruler to remove")
+        self.update()
+
+    def _paint_guides(self, p):
+        guides = self.mw.doc.get("guides") or {}
+        items = [("h", g) for g in guides.get("h", [])] + [("v", g) for g in guides.get("v", [])]
+        if self.guide_preview is not None:
+            items.append(self.guide_preview)
+        if not items:
+            return
+        tl = self.screen_to_world(QPointF(0, 0))
+        br = self.screen_to_world(QPointF(self.width(), self.height()))
+        pen = QPen(QColor("#06b6d4"))
+        pen.setCosmetic(True)
+        pen.setWidthF(1.0)
+        p.setPen(pen)
+        for axis, g in items:
+            if axis == "h":
+                p.drawLine(QPointF(tl.x(), g), QPointF(br.x(), g))
+            else:
+                p.drawLine(QPointF(g, tl.y()), QPointF(g, br.y()))
+
+    def measure_text(self, a, b):
+        u = self.mw.units
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        ang = -math.degrees(math.atan2(dy, dx))  # counter-clockwise, y up
+        return (f"Distance {u.label(math.hypot(dx, dy), 2)}   ΔX {u.label(dx, 2)}   "
+                f"ΔY {u.label(-dy, 2)}   Angle {ang:.1f}°")
+
+    def _paint_measurement(self, p):
+        if self.measurement is None or self.mw.tool != "measure":
+            return
+        a, b = self.measurement
+        sa, sb = self.world_to_screen(*a), self.world_to_screen(*b)
+        pen = QPen(QColor("#ea580c"), 1.5)
+        p.setPen(pen)
+        p.drawLine(sa, sb)
+        for s in (sa, sb):
+            p.drawEllipse(s, 3.0, 3.0)
+        u = self.mw.units
+        text = u.label(math.hypot(b[0] - a[0], b[1] - a[1]), 2)
+        f = QFont("DejaVu Sans")
+        f.setPixelSize(11)
+        f.setBold(True)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        w = fm.horizontalAdvance(text) + 12
+        mid = QPointF((sa.x() + sb.x()) / 2.0, (sa.y() + sb.y()) / 2.0)
+        r = QRectF(mid.x() - w / 2.0, mid.y() - 22, w, 17)
+        p.setPen(QPen(QColor("#fdba74"), 1.0))
+        p.setBrush(QColor(255, 255, 255, 235))
+        p.drawRoundedRect(r, 4, 4)
+        p.setPen(QColor("#9a3412"))
+        p.drawText(r, Qt.AlignCenter, text)
 
     @staticmethod
     def _snap45(start, cur, shift):
@@ -796,14 +908,21 @@ class CanvasWidget(QWidget):
         elif tool == "pen":
             self._press_pen(w, event.modifiers())
         elif tool in ("rect", "ellipse", "line", "polygon", "star", "arrow"):
-            self.drag = {"kind": "create", "start": (w.x(), w.y()), "cur": (w.x(), w.y()), "tool": tool}
+            sx, sy = self.snap_point(w.x(), w.y())
+            self.drag = {"kind": "create", "start": (sx, sy), "cur": (sx, sy), "tool": tool}
+            self.update()
+        elif tool == "measure":
+            sx, sy = self.snap_point(w.x(), w.y())
+            self.measurement = None
+            self.drag = {"kind": "measure", "start": (sx, sy), "cur": (sx, sy)}
             self.update()
         elif tool == "text":
             self._press_text(w)
         elif tool == "pathtext":
             self._press_pathtext(w)
         elif tool == "knife":
-            self.drag = {"kind": "knife", "start": (w.x(), w.y()), "cur": (w.x(), w.y())}
+            sx, sy = self.snap_point(w.x(), w.y())
+            self.drag = {"kind": "knife", "start": (sx, sy), "cur": (sx, sy)}
             self.update()
         elif tool == "eraser":
             self.drag = {"kind": "erase", "points": [(w.x(), w.y())]}
@@ -820,7 +939,8 @@ class CanvasWidget(QWidget):
             mw.show_status("Text selected — edit the wording, font, size or spacing in the Shape panel.")
             return
         # click places text; dragging a box creates block text of that width
-        self.drag = {"kind": "text-box", "start": (w.x(), w.y()), "cur": (w.x(), w.y())}
+        sx, sy = self.snap_point(w.x(), w.y())
+        self.drag = {"kind": "text-box", "start": (sx, sy), "cur": (sx, sy)}
         self.update()
 
     def _place_text(self, w, block_width=0.0):
@@ -1063,6 +1183,12 @@ class CanvasWidget(QWidget):
                              "start": (w.x(), w.y()), "undo": False, "moved": False,
                              "collapse": None if shift else hit, "shift": shift}
         else:
+            guide = self._guide_at(w)
+            if guide is not None:
+                axis, index = guide
+                self.drag = {"kind": "guide", "axis": axis, "index": index,
+                             "orig": mw.doc["guides"][axis][index], "undo": False}
+                return
             if not shift:
                 mw.set_selection([])
             mw.sel_nodes = set()
@@ -1115,8 +1241,9 @@ class CanvasWidget(QWidget):
             else:
                 if hit_node not in mw.sel_nodes:
                     mw.sel_nodes = {hit_node}
+            anchor = mw.shape_by_id(hit_node[0])["subpaths"][hit_node[1]]["nodes"][hit_node[2]]
             self.drag = {"kind": "node-move", "start": (w.x(), w.y()), "undo": False,
-                         "moved": False,
+                         "anchor": (anchor["x"], anchor["y"]), "moved": False,
                          "orig": {sh["id"]: copy.deepcopy(sh) for sh in mw.selected_shapes()}}
             mw.refresh_node_buttons()
             self.update()
@@ -1142,6 +1269,8 @@ class CanvasWidget(QWidget):
         mw = self.mw
         z = self.z
         handle_hit = self._pen_handle_at(w)
+        if handle_hit is None:
+            w = QPointF(*self.snap_point(w.x(), w.y()))
         if handle_hit is not None:
             sh, si, ni, which = handle_hit
             self.drag = {"kind": "node-handle", "sid": sh["id"], "si": si, "ni": ni,
@@ -1222,14 +1351,22 @@ class CanvasWidget(QWidget):
             d["cur"] = (w.x(), w.y())
             self.update()
         elif kind == "create":
-            d["cur"] = (w.x(), w.y())
+            d["cur"] = self.snap_point(w.x(), w.y())
             self.update()
         elif kind == "text-box":
-            d["cur"] = (w.x(), w.y())
+            d["cur"] = self.snap_point(w.x(), w.y())
             self.update()
-        elif kind == "knife":
-            d["cur"] = self._snap45(d["start"], (w.x(), w.y()), self._shift_active(mods))
+        elif kind in ("knife", "measure"):
+            cur = self._snap45(d["start"], (w.x(), w.y()), self._shift_active(mods))
+            if not self._shift_active(mods):
+                cur = self.snap_point(*cur)
+            d["cur"] = cur
+            if kind == "measure":
+                self.measurement = (d["start"], cur)
+                self.mw.set_status_override(self.measure_text(d["start"], cur))
             self.update()
+        elif kind == "guide":
+            self._drag_guide(w, pos)
         elif kind == "erase":
             last = d["points"][-1]
             if math.hypot(w.x() - last[0], w.y() - last[1]) >= self._n(2):
@@ -1264,6 +1401,17 @@ class CanvasWidget(QWidget):
         dy = w.y() - d["start"][1]
         if abs(dx) < 1e-9 and abs(dy) < 1e-9 and not d["moved"]:
             return
+        if mw.snap_on:
+            if "bbox0" not in d:
+                boxes = [b for b in (subpaths_bbox(o.get("subpaths", []))
+                                     for o in d["orig"].values()) if b]
+                d["bbox0"] = ((min(b[0] for b in boxes), min(b[1] for b in boxes),
+                               max(b[2] for b in boxes), max(b[3] for b in boxes))
+                              if boxes else None)
+            bb = d["bbox0"]
+            if bb is not None:
+                dx += self._snap_correction((bb[0] + dx, (bb[0] + bb[2]) / 2 + dx, bb[2] + dx), "x")
+                dy += self._snap_correction((bb[1] + dy, (bb[1] + bb[3]) / 2 + dy, bb[3] + dy), "y")
         self._ensure_undo(d)
         d["moved"] = True
         for sid, orig in d["orig"].items():
@@ -1403,6 +1551,10 @@ class CanvasWidget(QWidget):
         mw = self.mw
         dx = w.x() - d["start"][0]
         dy = w.y() - d["start"][1]
+        if mw.snap_on and d.get("anchor"):
+            ax, ay = d["anchor"]
+            sx, sy = self.snap_point(ax + dx, ay + dy)
+            dx, dy = sx - ax, sy - ay
         if abs(dx) < 1e-9 and abs(dy) < 1e-9 and not d["moved"]:
             return
         self._ensure_undo(d)
@@ -1525,6 +1677,24 @@ class CanvasWidget(QWidget):
             else:
                 self._place_text(QPointF(x0, y0))
             self.update()
+            return
+        if kind == "measure":
+            self.drag = None
+            self.measurement = (d["start"], d["cur"])
+            self.mw.set_status_override(None)
+            self.mw.show_status(self.measure_text(d["start"], d["cur"]))
+            self.update()
+            return
+        if kind == "guide":
+            self.drag = None
+            pos = event.position()
+            if pos.x() < 0 or pos.y() < 0 or pos.x() > self.width() or pos.y() > self.height():
+                # dropped back onto a ruler / off the canvas: remove it
+                guides = mw.doc.get("guides", {}).get(d["axis"], [])
+                if d["index"] < len(guides):
+                    guides.pop(d["index"])
+                mw.show_status("Guide removed.")
+            mw.doc_changed()
             return
         if kind == "knife":
             self.drag = None
@@ -1881,7 +2051,7 @@ class CanvasWidget(QWidget):
             Qt.Key_V: "select", Qt.Key_A: "node", Qt.Key_P: "pen", Qt.Key_R: "rect",
             Qt.Key_E: "ellipse", Qt.Key_G: "polygon", Qt.Key_S: "star",
             Qt.Key_L: "line", Qt.Key_T: "text", Qt.Key_W: "arrow",
-            Qt.Key_K: "knife", Qt.Key_X: "eraser",
+            Qt.Key_K: "knife", Qt.Key_X: "eraser", Qt.Key_M: "measure",
         }
         if key in keymap:
             mw.set_tool(keymap[key])
@@ -1935,6 +2105,12 @@ class CanvasWidget(QWidget):
                 mw.doc["shapes"][idx] = copy.deepcopy(orig_shape)
             if d.get("undo") and mw.undo_stack:
                 mw.undo_stack.pop()
+        elif kind == "guide":
+            guides = mw.doc.get("guides", {}).get(d["axis"], [])
+            if d["index"] < len(guides):
+                guides[d["index"]] = d["orig"]
+            if d.get("undo") and mw.undo_stack:
+                mw.undo_stack.pop()
         elif kind == "pen-handle":
             # remove the node added by this click
             if self.pen is not None:
@@ -1960,7 +2136,7 @@ class CanvasWidget(QWidget):
             self._set_cursor(Qt.OpenHandCursor)
             return
         if tool in ("rect", "ellipse", "line", "polygon", "star", "arrow", "text", "knife",
-                    "eraser"):
+                    "eraser", "measure"):
             self._set_cursor(Qt.CrossCursor)
             return
         if tool == "pathtext":
@@ -2007,7 +2183,11 @@ class CanvasWidget(QWidget):
             if self.hit_shape(w) is not None:
                 self._set_cursor(Qt.SizeAllCursor)
             else:
-                self._set_cursor(Qt.ArrowCursor)
+                guide = self._guide_at(w)
+                if guide is not None:
+                    self._set_cursor(Qt.SplitVCursor if guide[0] == "h" else Qt.SplitHCursor)
+                else:
+                    self._set_cursor(Qt.ArrowCursor)
             return
         if tool == "node":
             z = self.z
