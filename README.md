@@ -127,10 +127,13 @@ cut order, and send plotter output straight to a cutter over USB or serial.
 - **Guides and snapping** — drag from the top or left ruler onto the page to
   add a guide; drag a guide (with the Select tool, where no shape is under
   the pointer) to move it, or back onto a ruler to remove it; **Clear
-  guides** removes them all. With **Snap to grid & guides** on (Document
-  panel, remembered between sessions), drawing, the pen, the knife, moving
-  (edges and centre of the selection) and node dragging snap to guides and,
-  when the grid is shown, to its 10 mm lines. Guides are saved in projects.
+  guides** removes them all. With **Snap to nodes, guides & grid** on
+  (Document panel, remembered between sessions), drawing, the pen, the knife,
+  the measure tool and node dragging snap onto other shapes' nodes, then to
+  guides and, when the grid is shown, its 10 mm lines; moving a selection
+  snaps its edges and centre to guides and grid. Guides are saved in projects.
+- **Vinyl colour palette** — the colour picker's *Custom colors* hold 16
+  common sign-vinyl colours (white, black, reds, blues, greens, metallics…).
 - **Measure tool** (`M`) — drag between two points to read the distance,
   ΔX, ΔY and angle on the canvas and in the status bar (Shift snaps to 45°).
 - **Rulers and actual size** — horizontal and vertical rulers stay fixed on

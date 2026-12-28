@@ -26,7 +26,7 @@ from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog, Upda
 from .rulers import RULER_THICKNESS, RulerWidget
 from .theme import checked_icon, make_icon
 from .units import SYSTEMS, UnitManager
-from .widgets import ColorButton, install_wheel_guard
+from .widgets import ColorButton, install_vinyl_palette, install_wheel_guard
 
 TOOL_DEFS = [
     ("select", "Select", "Select and transform (V)"),
@@ -95,6 +95,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         install_wheel_guard()
+        install_vinyl_palette()
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(1120, 700)
         self.resize(1440, 900)
@@ -528,12 +529,12 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.grid_chk)
         snap_row = QHBoxLayout()
         snap_row.setSpacing(6)
-        self.snap_chk = QCheckBox("Snap to grid && guides")
+        self.snap_chk = QCheckBox("Snap to nodes, guides && grid")
         self.snap_chk.setChecked(self.snap_on)
         self.snap_chk.setToolTip(
-            "While drawing, moving and editing nodes, snap to guides and (when the grid "
-            "is shown) to the 10 mm grid lines. Drag from a ruler to add a guide; drag a "
-            "guide back onto the ruler to remove it.")
+            "While drawing, moving and editing nodes, snap to other shapes' nodes, to "
+            "guides and (when the grid is shown) to the 10 mm grid lines. Drag from a ruler "
+            "to add a guide; drag a guide back onto the ruler to remove it.")
         self.clear_guides_btn = QPushButton("Clear guides")
         self.clear_guides_btn.setObjectName("Tiny")
         self.clear_guides_btn.setToolTip("Remove every guide from the page")

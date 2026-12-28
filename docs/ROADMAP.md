@@ -15,9 +15,8 @@ Status: ☐ not started · ◐ in progress · ☑ done (moved to the README)
 | ◐ | Distort / envelope | Arch, Bulge, Pinch, Wave, Flag and Perspective presets done; free-form envelope editing with handles remains. |
 | ☐ | Arc text | Text on a circle by radius; mostly covered by Path Text. |
 | ◐ | Measure / dimension tools | Measure tool done; dimension lines as printable/cuttable artwork remain. |
-| ◐ | Guides and snapping | Guides and snapping to guides / grid done; snapping to other objects' nodes remains. |
 | ☐ | QR code | Needs an encoder (new dependency or a built-in implementation). |
-| ☐ | Vinyl colour palettes | Named palettes of common vinyl colours (generic names only). |
+| ◐ | Vinyl colour palettes | 16 generic vinyl colours in the colour picker done; named, switchable palettes remain. |
 | ☐ | Braille (Grade 2) | ADA sign Braille dots from text. |
 
 ## Printer and print-and-cut (future development)

@@ -1634,6 +1634,36 @@ class UITestCase(unittest.TestCase):
         wheel(combo, -1)
         self.assertNotEqual(combo.currentIndex(), idx)
 
+    def test_snap_to_nodes_and_vinyl_palette(self):
+        from PySide6.QtWidgets import QColorDialog
+        from plexisign.ui.widgets import VINYL_COLOURS
+        self.assertEqual(QColorDialog.customColor(2).name(), VINYL_COLOURS[2][1])
+        a = self.make_rect(50, 50, 150, 100)
+        corner = (a["subpaths"][0]["nodes"][2]["x"], a["subpaths"][0]["nodes"][2]["y"])
+        self.win.grid_chk.setChecked(False)
+        self.win.snap_chk.setChecked(True)
+        # a new line starting near the rectangle's corner starts exactly on it
+        self.win.set_tool("line")
+        self.drag(corner[0] + 2, corner[1] + 2, 250, 160)
+        line = self.win.doc["shapes"][-1]
+        start = line["subpaths"][0]["nodes"][0]
+        self.assertAlmostEqual(start["x"], corner[0], places=6)
+        self.assertAlmostEqual(start["y"], corner[1], places=6)
+        # node dragging snaps onto another shape's node but never onto itself
+        end = line["subpaths"][0]["nodes"][1]
+        self.win.set_selection([line["id"]])
+        self.win.set_tool("node")
+        target = a["subpaths"][0]["nodes"][1]
+        self.drag(end["x"], end["y"], target["x"] + 2, target["y"] - 2)
+        end = self.win.shape_by_id(line["id"])["subpaths"][0]["nodes"][1]
+        self.assertAlmostEqual(end["x"], target["x"], places=6)
+        self.assertAlmostEqual(end["y"], target["y"], places=6)
+        self.win.snap_chk.setChecked(False)
+        self.win.set_tool("line")
+        self.drag(corner[0] + 2, corner[1] + 2, 250, 200)
+        start = self.win.doc["shapes"][-1]["subpaths"][0]["nodes"][0]
+        self.assertGreater(abs(start["x"] - corner[0]), 1.0)
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

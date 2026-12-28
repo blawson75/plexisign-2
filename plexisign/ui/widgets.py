@@ -3,7 +3,26 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QComboBox, QPushButton
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QColorDialog, QComboBox,
+                               QPushButton)
+
+# Common sign-vinyl colours (generic names, approximate on-screen values).
+# They fill the 16 "Custom colors" slots of the colour picker.
+VINYL_COLOURS = (
+    ("White", "#ffffff"), ("Black", "#111111"), ("Signal red", "#c8102e"),
+    ("Burgundy", "#7a1f2b"), ("Orange", "#f26522"), ("Sunflower yellow", "#ffc72c"),
+    ("Lime green", "#7ac143"), ("Forest green", "#1f5d3a"), ("Sky blue", "#4fa3dc"),
+    ("Royal blue", "#1d4f91"), ("Navy", "#1b2a4a"), ("Purple", "#5b2c83"),
+    ("Brown", "#6b4423"), ("Light grey", "#b8bcc0"), ("Metallic silver", "#9ea2a6"),
+    ("Metallic gold", "#b5964d"),
+)
+
+
+def install_vinyl_palette():
+    """Put the vinyl colours in the colour picker's custom colour slots."""
+    for i, (_name, value) in enumerate(VINYL_COLOURS[:QColorDialog.customCount()]):
+        QColorDialog.setCustomColor(i, QColor(value))
 
 
 class WheelGuard(QObject):

@@ -230,7 +230,33 @@ class CanvasWidget(QWidget):
                 best = g
         return v if best is None else best
 
-    def snap_point(self, x, y):
+    def _snap_node(self, x, y, exclude_nodes=()):
+        """Nearest shape anchor within reach of (x, y), or None."""
+        tol = self._n(6)
+        best = None
+        best_d = tol
+        for sh in self.mw.doc["shapes"]:
+            if not sh.get("visible", True):
+                continue
+            sid = sh["id"]
+            for si, sub in enumerate(sh.get("subpaths", [])):
+                for ni, nd in enumerate(sub.get("nodes", [])):
+                    nx, ny = nd["x"], nd["y"]
+                    if abs(nx - x) > best_d or abs(ny - y) > best_d:
+                        continue
+                    if (sid, si, ni) in exclude_nodes:
+                        continue
+                    d = math.hypot(nx - x, ny - y)
+                    if d <= best_d:
+                        best, best_d = (nx, ny), d
+        return best
+
+    def snap_point(self, x, y, exclude_nodes=()):
+        """Snap a point to shape nodes, then guides / grid (when snapping is on)."""
+        if self.mw.snap_on:
+            hit = self._snap_node(x, y, exclude_nodes)
+            if hit is not None:
+                return hit
         return self._snap_value(x, "x"), self._snap_value(y, "y")
 
     def _snap_correction(self, values, axis):
@@ -1631,7 +1657,7 @@ class CanvasWidget(QWidget):
         dy = w.y() - d["start"][1]
         if mw.snap_on and d.get("anchor"):
             ax, ay = d["anchor"]
-            sx, sy = self.snap_point(ax + dx, ay + dy)
+            sx, sy = self.snap_point(ax + dx, ay + dy, exclude_nodes=mw.sel_nodes)
             dx, dy = sx - ax, sy - ay
         if abs(dx) < 1e-9 and abs(dy) < 1e-9 and not d["moved"]:
             return
