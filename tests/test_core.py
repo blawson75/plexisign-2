@@ -1582,6 +1582,52 @@ class PathEditTests(unittest.TestCase):
         u = self.poly([(0, 0), (10, 0), (10, 10), (0, 0.001)])
         self.assertTrue(self.pe.join_ends(u, "start", u, "end")["closed"])
 
+    def test_spans_curves_and_arcs(self):
+        pe = self.pe
+        ring = self.poly([(0, 0), (10, 0), (10, 10), (0, 10)], closed=True)
+        self.assertEqual(pe.span(ring, 3, 1), (3, 1, [0]))       # shorter way round
+        self.assertEqual(pe.span(self.poly([(0, 0), (1, 0), (2, 0)]), 2, 0), (0, 2, [1]))
+        zig = self.poly([(0, 0), (10, 8), (20, 10), (30, 8), (40, 0)])
+        self.assertTrue(pe.fit_curve_span(zig, 0, 4))
+        self.assertEqual(len(zig["nodes"]), 2)
+        mid = pe.span_points(zig, 0, 1)[12]
+        self.assertAlmostEqual(mid[1], 10, delta=1.5)               # follows the old shape
+        arc = self.poly([(0, 0), (10, 8), (20, 10), (30, 8), (40, 0)])
+        self.assertTrue(pe.three_point_arc_span(arc, 0, 4))
+        pts = pe.span_points(arc, 0, len(arc["nodes"]) - 1)
+        ys = [q[1] for q in pts]
+        self.assertAlmostEqual(max(ys), 10, delta=0.05)
+        circ = pe._arc_through((0, 0), (20, 10), (40, 0))
+        for q in pts:
+            self.assertAlmostEqual(math.dist(q, circ[:2]), circ[2], delta=0.02)
+        sm = self.poly([(-10, 0), (0, 0), (5, -8), (10, -10)])
+        self.assertTrue(pe.smooth_arc_span(sm, 1, 3))
+        start = sm["nodes"][1]
+        self.assertAlmostEqual(start["oy"] - start["y"], 0, places=6)  # leaves along the path
+        self.assertGreater(start["ox"] - start["x"], 0)
+        self.assertEqual((sm["nodes"][-1]["x"], sm["nodes"][-1]["y"]), (10, -10))
+        self.assertFalse(pe.smooth_arc_span(self.poly([(-10, 0), (0, 0), (10, 0)]), 1, 2))
+        seg = self.poly([(0, 0), (20, 0)])
+        self.assertTrue(pe.make_arc_segment(seg, 0))
+        bb = subpaths_bbox([seg])
+        self.assertAlmostEqual(bb[1], -10, places=3)                # half circle, r = 10
+        self.assertAlmostEqual(bb[3], 0, places=6)
+
+    def test_length_angle_and_align_to_line(self):
+        pe = self.pe
+        sub = self.poly([(0, 0), (10, 0), (20, 5)])
+        self.assertEqual(pe.segment_length_angle(sub, 0), (10.0, 0.0))
+        self.assertTrue(pe.apply_length_angle(sub, 0, 20, 90))
+        self.assertAlmostEqual(sub["nodes"][1]["x"], 0, places=9)
+        self.assertAlmostEqual(sub["nodes"][1]["y"], -20, places=9)
+        self.assertTrue(pe.apply_length_angle(sub, 0, length=5))
+        self.assertAlmostEqual(pe.segment_length_angle(sub, 0)[0], 5)
+        self.assertAlmostEqual(pe.segment_length_angle(sub, 0)[1], 90)
+        nodes = [model.node(0, 0), model.node(5, 7), model.node(10, 10)]
+        self.assertTrue(pe.align_to_line(nodes))
+        self.assertAlmostEqual(nodes[1]["x"], nodes[1]["y"], places=9)
+        self.assertFalse(pe.align_to_line(nodes[:2]))
+
     def test_align_straighten_and_corners(self):
         nodes = [model.node(0, 0), model.node(5, 4), model.node(9, 2)]
         self.pe.align_nodes(nodes, "h")

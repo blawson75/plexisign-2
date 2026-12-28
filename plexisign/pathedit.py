@@ -379,3 +379,304 @@ def remove_tiny(subpaths, size):
             continue
         keep.append(sub)
     return keep
+
+
+# ---------------------------------------------------------------------------
+# spans: the stretch of path between two points
+# ---------------------------------------------------------------------------
+
+def span(sub, a, b):
+    """``(start, end, inner)`` for the path between points ``a`` and ``b``.
+
+    ``inner`` lists the point indices strictly between them, walking forward
+    from ``start`` to ``end``.  On a closed path the shorter way round is used.
+    """
+    n = len(sub["nodes"])
+    if a == b:
+        return None
+    if not sub.get("closed"):
+        start, end = min(a, b), max(a, b)
+        return start, end, list(range(start + 1, end))
+    fwd = [(a + k) % n for k in range(1, (b - a) % n)]
+    back = [(b + k) % n for k in range(1, (a - b) % n)]
+    if len(fwd) <= len(back):
+        return a, b, fwd
+    return b, a, back
+
+
+def _segment_points(sub, i, steps=24):
+    nodes = sub["nodes"]
+    a, b = nodes[i], nodes[(i + 1) % len(nodes)]
+    p0, p1, p2, p3 = (a["x"], a["y"]), (a["ox"], a["oy"]), (b["ix"], b["iy"]), (b["x"], b["y"])
+    out = []
+    for k in range(1, steps + 1):
+        t = k / steps
+        mt = 1 - t
+        out.append((mt ** 3 * p0[0] + 3 * mt * mt * t * p1[0] + 3 * mt * t * t * p2[0] + t ** 3 * p3[0],
+                    mt ** 3 * p0[1] + 3 * mt * mt * t * p1[1] + 3 * mt * t * t * p2[1] + t ** 3 * p3[1]))
+    return out
+
+
+def span_points(sub, start, end):
+    """Sample points along the path from ``start`` to ``end`` (inclusive)."""
+    n = len(sub["nodes"])
+    pts = [(sub["nodes"][start]["x"], sub["nodes"][start]["y"])]
+    i = start
+    while i != end:
+        pts.extend(_segment_points(sub, i))
+        i = (i + 1) % n
+    return pts
+
+
+def _remove_inner(sub, start, end, inner, new_nodes=()):
+    """Delete ``inner`` points and put ``new_nodes`` between start and end."""
+    nodes = sub["nodes"]
+    keep_start, keep_end = nodes[start], nodes[end]
+    for i in sorted(inner, reverse=True):
+        nodes.pop(i)
+    s = nodes.index(keep_start)
+    nodes[s + 1:s + 1] = list(new_nodes)
+    if sub.get("closed") and nodes.index(keep_end) < s:
+        pass  # wrapped span: the new points sit after start, before index 0
+    return keep_start, keep_end
+
+
+def _unit(x, y):
+    d = math.hypot(x, y)
+    return (x / d, y / d) if d > KAPPA_EPS else (0.0, 0.0)
+
+
+def fit_curve_span(sub, a, b):
+    """Optimize by Curve: replace the path between two points with one curve.
+
+    The curve leaves ``start`` and arrives at ``end`` in the directions the
+    original path had there; the handle lengths are fitted to the original
+    shape by least squares.
+    """
+    sp = span(sub, a, b)
+    if sp is None:
+        return False
+    start, end, inner = sp
+    pts = span_points(sub, start, end)
+    if len(pts) < 3:
+        return False
+    p0, p3 = pts[0], pts[-1]
+    t0 = _unit(pts[1][0] - p0[0], pts[1][1] - p0[1])
+    t1 = _unit(pts[-2][0] - p3[0], pts[-2][1] - p3[1])
+    # chord-length parameters
+    d = [0.0]
+    for q0, q1 in zip(pts, pts[1:]):
+        d.append(d[-1] + math.dist(q0, q1))
+    total = d[-1] or 1.0
+    u = [v / total for v in d]
+    c00 = c01 = c11 = x0 = x1 = 0.0
+    for (px, py), t in zip(pts, u):
+        b0, b1, b2, b3 = (1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3
+        a1 = (t0[0] * b1, t0[1] * b1)
+        a2 = (t1[0] * b2, t1[1] * b2)
+        c00 += a1[0] * a1[0] + a1[1] * a1[1]
+        c01 += a1[0] * a2[0] + a1[1] * a2[1]
+        c11 += a2[0] * a2[0] + a2[1] * a2[1]
+        rx = px - (p0[0] * (b0 + b1) + p3[0] * (b2 + b3))
+        ry = py - (p0[1] * (b0 + b1) + p3[1] * (b2 + b3))
+        x0 += a1[0] * rx + a1[1] * ry
+        x1 += a2[0] * rx + a2[1] * ry
+    det = c00 * c11 - c01 * c01
+    chord = math.dist(p0, p3)
+    alpha0 = alpha1 = chord / 3.0
+    if abs(det) > 1e-12:
+        al0, al1 = (x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det
+        if al0 > 1e-6 and al1 > 1e-6:
+            alpha0, alpha1 = al0, al1
+    s_node, e_node = _remove_inner(sub, start, end, inner)
+    s_node["ox"], s_node["oy"] = p0[0] + t0[0] * alpha0, p0[1] + t0[1] * alpha0
+    e_node["ix"], e_node["iy"] = p3[0] + t1[0] * alpha1, p3[1] + t1[1] * alpha1
+    return True
+
+
+def arc_pieces(cx, cy, r, a0, sweep):
+    """Cubic pieces (p0, p1, p2, p3) of a circular arc (angles in radians)."""
+    n = max(1, int(math.ceil(abs(sweep) / (math.pi / 2) - 1e-9)))
+    step = sweep / n
+    k = 4.0 / 3.0 * math.tan(step / 4.0)
+    out = []
+    for i in range(n):
+        t0 = a0 + step * i
+        t1 = t0 + step
+        p0 = (cx + r * math.cos(t0), cy + r * math.sin(t0))
+        p3 = (cx + r * math.cos(t1), cy + r * math.sin(t1))
+        p1 = (p0[0] - k * r * math.sin(t0), p0[1] + k * r * math.cos(t0))
+        p2 = (p3[0] + k * r * math.sin(t1), p3[1] - k * r * math.cos(t1))
+        out.append((p0, p1, p2, p3))
+    return out
+
+
+def _splice_arc(sub, start, end, inner, pieces):
+    """Replace the span with the given arc pieces (which run start -> end)."""
+    new_nodes = []
+    for p0, p1, p2, p3 in pieces[:-1]:
+        new_nodes.append(node(p3[0], p3[1]))
+    s_node, e_node = _remove_inner(sub, start, end, inner, new_nodes)
+    s_node["ox"], s_node["oy"] = pieces[0][1]
+    for nd, (prev_piece, next_piece) in zip(new_nodes, zip(pieces, pieces[1:])):
+        nd["ix"], nd["iy"] = prev_piece[2]
+        nd["ox"], nd["oy"] = next_piece[1]
+        nd["s"] = True
+        nd["sym"] = True
+    e_node["ix"], e_node["iy"] = pieces[-1][2]
+
+
+def _arc_through(p0, p1, p2):
+    """Centre and radius of the circle through three points (None if in line)."""
+    ax, ay = p0
+    bx, by = p1
+    cx, cy = p2
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-12:
+        return None
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay)
+          + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx)
+          + (cx * cx + cy * cy) * (bx - ax)) / d
+    return ux, uy, math.hypot(ax - ux, ay - uy)
+
+
+def _sweep(cx, cy, p_start, p_end, p_via):
+    """Signed sweep from p_start to p_end around (cx, cy) passing p_via."""
+    a0 = math.atan2(p_start[1] - cy, p_start[0] - cx)
+    a1 = math.atan2(p_end[1] - cy, p_end[0] - cx)
+    av = math.atan2(p_via[1] - cy, p_via[0] - cx)
+    ccw = (a1 - a0) % (2 * math.pi)
+    via = (av - a0) % (2 * math.pi)
+    return a0, (ccw if via <= ccw else ccw - 2 * math.pi)
+
+
+def three_point_arc_span(sub, a, b):
+    """Optimize by 3-Point Arc: an arc through both points and the middle of
+    the original path between them."""
+    sp = span(sub, a, b)
+    if sp is None:
+        return False
+    start, end, inner = sp
+    pts = span_points(sub, start, end)
+    d = [0.0]
+    for q0, q1 in zip(pts, pts[1:]):
+        d.append(d[-1] + math.dist(q0, q1))
+    mid = pts[min(range(len(d)), key=lambda k: abs(d[k] - d[-1] / 2.0))]
+    circ = _arc_through(pts[0], mid, pts[-1])
+    if circ is None:
+        return False
+    cx, cy, r = circ
+    a0, sweep = _sweep(cx, cy, pts[0], pts[-1], mid)
+    _splice_arc(sub, start, end, inner, arc_pieces(cx, cy, r, a0, sweep))
+    return True
+
+
+def smooth_arc_span(sub, a, b):
+    """Optimize by Smooth Arc: an arc from the first point to the second that
+    continues smoothly from the path coming into the first point."""
+    sp = span(sub, a, b)
+    if sp is None:
+        return False
+    start, end, inner = sp
+    nodes = sub["nodes"]
+    s, e = nodes[start], nodes[end]
+    prev_i, _ = _neighbours(sub, start)
+    if _has_in(s):
+        tx, ty = _unit(s["x"] - s["ix"], s["y"] - s["iy"])
+    elif prev_i is not None and prev_i != end:
+        tx, ty = _unit(s["x"] - nodes[prev_i]["x"], s["y"] - nodes[prev_i]["y"])
+    else:  # the path starts here: use the original direction away from it
+        pts = span_points(sub, start, end)
+        tx, ty = _unit(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+    vx, vy = e["x"] - s["x"], e["y"] - s["y"]
+    nx, ny = -ty, tx
+    side = vx * nx + vy * ny
+    if abs(side) < 1e-9:
+        return False  # the second point lies straight ahead: no arc needed
+    r = (vx * vx + vy * vy) / (2.0 * side)
+    cx, cy = s["x"] + nx * r, s["y"] + ny * r
+    a0 = math.atan2(s["y"] - cy, s["x"] - cx)
+    a1 = math.atan2(e["y"] - cy, e["x"] - cx)
+    # travel in the direction of the tangent
+    ccw = (a1 - a0) % (2 * math.pi)
+    turning_ccw = (tx * (s["y"] - cy) - ty * (s["x"] - cx)) < 0  # y-down screen
+    sweep = ccw if turning_ccw else ccw - 2 * math.pi
+    _splice_arc(sub, start, end, inner, arc_pieces(cx, cy, abs(r), a0, sweep))
+    return True
+
+
+def make_arc_segment(sub, seg):
+    """Convert to Arc: turn one segment into a half circle on its chord.
+
+    It bulges to the side the segment already curved towards (left of the
+    direction of travel for a straight segment)."""
+    nodes = sub["nodes"]
+    a, b = nodes[seg], nodes[(seg + 1) % len(nodes)]
+    p0, p3 = (a["x"], a["y"]), (b["x"], b["y"])
+    chord = math.dist(p0, p3)
+    if chord < 1e-9:
+        return False
+    cx, cy = (p0[0] + p3[0]) / 2.0, (p0[1] + p3[1]) / 2.0
+    mid = _segment_points(sub, seg, steps=2)[0]
+    dx, dy = (p3[0] - p0[0]) / chord, (p3[1] - p0[1]) / chord
+    side = (mid[0] - cx) * -dy + (mid[1] - cy) * dx
+    bulge = (-dy, dx) if side > 1e-9 else (dy, -dx)  # straight: bulge left on screen
+    via = (cx + bulge[0] * chord / 2.0, cy + bulge[1] * chord / 2.0)
+    a0, sweep = _sweep(cx, cy, p0, p3, via)
+    pieces = arc_pieces(cx, cy, chord / 2.0, a0, sweep)
+    _splice_arc(sub, seg, (seg + 1) % len(nodes), [], pieces)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# lengths, angles and alignment
+# ---------------------------------------------------------------------------
+
+def segment_length_angle(sub, seg):
+    """Straight-line length and angle (degrees, counter-clockwise, y up)."""
+    nodes = sub["nodes"]
+    a, b = nodes[seg], nodes[(seg + 1) % len(nodes)]
+    dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+    return math.hypot(dx, dy), math.degrees(math.atan2(-dy, dx))
+
+
+def apply_length_angle(sub, seg, length=None, angle=None):
+    """Move the segment's end point so it has the given length and/or angle."""
+    nodes = sub["nodes"]
+    a, b = nodes[seg], nodes[(seg + 1) % len(nodes)]
+    cur_len, cur_ang = segment_length_angle(sub, seg)
+    new_len = cur_len if length is None else max(0.0, float(length))
+    new_ang = math.radians(cur_ang if angle is None else float(angle))
+    tx = a["x"] + new_len * math.cos(new_ang)
+    ty = a["y"] - new_len * math.sin(new_ang)
+    dx, dy = tx - b["x"], ty - b["y"]
+    if abs(dx) < 1e-12 and abs(dy) < 1e-12:
+        return False
+    for kx, ky in (("x", "y"), ("ix", "iy"), ("ox", "oy")):
+        b[kx] += dx
+        b[ky] += dy
+    return True
+
+
+def align_to_line(nodes):
+    """Move points onto the line through the two that are farthest apart."""
+    if len(nodes) < 3:
+        return False
+    best = None
+    for i in range(len(nodes)):
+        for j in range(i + 1, len(nodes)):
+            d = math.hypot(nodes[i]["x"] - nodes[j]["x"], nodes[i]["y"] - nodes[j]["y"])
+            if best is None or d > best[0]:
+                best = (d, i, j)
+    _, i, j = best
+    p, q = nodes[i], nodes[j]
+    ux, uy = _unit(q["x"] - p["x"], q["y"] - p["y"])
+    for nd in nodes:
+        t = (nd["x"] - p["x"]) * ux + (nd["y"] - p["y"]) * uy
+        dx = p["x"] + ux * t - nd["x"]
+        dy = p["y"] + uy * t - nd["y"]
+        for kx, ky in (("x", "y"), ("ix", "iy"), ("ox", "oy")):
+            nd[kx] += dx
+            nd[ky] += dy
+    return True

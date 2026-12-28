@@ -449,7 +449,8 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
                   "point-smooth", "point-symmetric", "seg-line", "seg-curve", "point-delete",
                   "point-break", "point-join", "point-align-h", "point-align-v",
                   "point-round", "point-sharpen", "point-right-angle", "point-straighten",
-                  "point-smooth-curve", "remove-tiny"):
+                  "point-smooth-curve", "remove-tiny", "point-align-line", "seg-length-angle",
+                  "seg-arc", "point-arc-smooth", "point-arc-3"):
         # Point-editing icons: squares are points, small circles are handles.
         def pt(x, y, r=2.2, filled=False):
             p.save()
@@ -584,6 +585,48 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
             poly([(3, 19), (8, 7), (14, 17), (21, 5)], close=False)
             p.setPen(_pen(color))
             curve((3, 19), (6, 4), (16, 21), (21, 5))
+        elif name == "point-align-line":
+            p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            line(2, 21, 22, 3)
+            p.setPen(_pen(color))
+            for x, y in ((4.5, 19), (12, 12), (19.5, 5)):
+                pt(x, y)
+        elif name == "seg-length-angle":
+            line(4, 20, 19, 6)
+            line(4, 20, 21, 20)
+            arc = QPainterPath()
+            arc.arcMoveTo(QRectF(-4, 12, 16, 16), 0)
+            arc.arcTo(QRectF(-4, 12, 16, 16), 0, 43)
+            p.setPen(_pen(color, 1.2))
+            p.drawPath(arc)
+            pt(4, 20)
+            pt(19, 6)
+        elif name == "seg-arc":
+            p.setPen(QPen(QColor(color), 1.1, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            line(3, 18, 21, 18)
+            p.setPen(_pen(color))
+            arc = QPainterPath()
+            arc.arcMoveTo(QRectF(3, 9, 18, 18), 180)
+            arc.arcTo(QRectF(3, 9, 18, 18), 180, -180)
+            p.drawPath(arc)
+            pt(3, 18)
+            pt(21, 18)
+        elif name == "point-arc-smooth":
+            line(2, 19, 9, 19)
+            arc = QPainterPath()
+            arc.moveTo(9, 19)
+            arc.cubicTo(15, 19, 20, 14, 20, 6)
+            p.drawPath(arc)
+            pt(9, 19)
+            pt(20, 6)
+        elif name == "point-arc-3":
+            arc = QPainterPath()
+            arc.arcMoveTo(QRectF(3, 6, 18, 18), 180)
+            arc.arcTo(QRectF(3, 6, 18, 18), 180, -180)
+            p.drawPath(arc)
+            pt(3, 15)
+            pt(21, 15)
+            pt(12, 6, filled=True)
         else:  # remove-tiny
             p.drawRect(QRectF(3, 6, 11, 11))
             p.setBrush(QColor(color))

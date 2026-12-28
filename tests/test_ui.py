@@ -2055,6 +2055,71 @@ class UITestCase(unittest.TestCase):
             win2.close()
             win2.deleteLater()
 
+    def test_point_selection_box_tab_and_more_point_commands(self):
+        from plexisign import pathedit
+        from plexisign.ui.dialogs import LengthAngleDialog
+        rect = self.make_rect(50, 50, 150, 100)
+        self.win.set_selection([rect["id"]])
+        self.win.set_tool("node")
+        # drag a box around the two top corners
+        self.drag(40, 40, 160, 60)
+        self.assertEqual({k[2] for k in self.win.sel_nodes}, {0, 1})
+        # Tab / Shift+Tab step along the path
+        self.win.sel_nodes = {(rect["id"], 0, 0)}
+        QTest.keyClick(self.c, Qt.Key_Tab)
+        self.assertEqual(self.win.sel_nodes, {(rect["id"], 0, 1)})
+        QTest.keyClick(self.c, Qt.Key_Backtab)
+        QTest.keyClick(self.c, Qt.Key_Backtab)
+        self.assertEqual(self.win.sel_nodes, {(rect["id"], 0, 3)})
+        self.assertIn("Point 4 of 4", self.win.hint_label.text())
+        # slanted box: Ctrl+press starts one; its edge, then its width, define it
+        self.win.sel_nodes = set()
+        self.press(300, 300, Qt.ControlModifier)
+        self.assertEqual(self.c.drag["kind"], "point-rubber")
+        self.assertTrue(self.c.drag["incline"])
+        self.release(300, 300)
+        self.win.set_selection([rect["id"]])
+        # a strip just below the bottom-left -> top-right diagonal of the rectangle
+        start, edge = (46.9, 108.5), (156.9, 48.5)
+        d = {"start": start, "edge": edge, "cur": (153.07, 41.48), "incline": True,
+             "additive": False}
+        self.assertEqual(len(self.c._point_rubber_polygon(d)), 4)
+        self.c._finish_point_rubber(d)
+        self.assertEqual({k[2] for k in self.win.sel_nodes}, {1, 3})  # (150,50) and (50,100)
+        # a click in empty space clears everything
+        self.click(400, 400)
+        self.assertEqual(self.win.selection, [])
+        # Convert to Arc, Apply Length and Angle, Align on a line
+        self.win.set_selection([rect["id"]])
+        self.win.sel_nodes = {(rect["id"], 0, 0), (rect["id"], 0, 1)}
+        self.win.refresh_node_buttons()
+        self.win.point_buttons["make-arc"].click()
+        sh = self.win.shape_by_id(rect["id"])
+        self.assertGreater(len(sh["subpaths"][0]["nodes"]), 4)
+        self.assertAlmostEqual(self.bbox(sh)[1], 50 - 50, delta=1.0)   # 100 mm chord, r = 50
+        self.win.undo()
+        self.win.sel_nodes = {(rect["id"], 0, 0), (rect["id"], 0, 1)}
+        self.win.refresh_node_buttons()
+
+        def accept(dlg):
+            self.assertAlmostEqual(dlg.length.value(), 100, delta=1.0)
+            dlg.length.setValue(60)
+            dlg.use_angle.setChecked(False)
+            return QDialog.Accepted
+        with mock.patch.object(LengthAngleDialog, "exec", accept):
+            self.win.point_buttons["length-angle"].click()
+        sub = self.win.shape_by_id(rect["id"])["subpaths"][0]
+        self.assertAlmostEqual(pathedit.segment_length_angle(sub, 0)[0], 60, places=6)
+        # Optimize by Curve / arcs need exactly two points on one path
+        self.win.sel_nodes = {(rect["id"], 0, 0)}
+        self.win.refresh_node_buttons()
+        self.win.point_buttons["three-point-arc"].click()
+        self.assertIn("Select two points", self.win.hint_label.text())
+        self.win.sel_nodes = {(rect["id"], 0, 0), (rect["id"], 0, 2)}
+        self.win.refresh_node_buttons()
+        self.win.point_buttons["smooth-curve"].click()
+        self.assertEqual(len(self.win.shape_by_id(rect["id"])["subpaths"][0]["nodes"]), 3)
+
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)
         self.win.set_selection([])

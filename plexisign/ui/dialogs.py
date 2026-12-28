@@ -281,6 +281,38 @@ class RhinestoneDialog(QDialog):
                 self.mode.currentData(), self._units.mm(self.clearance))
 
 
+class LengthAngleDialog(QDialog):
+    """Apply Length and Angle to segments."""
+
+    def __init__(self, parent=None, length=10.0, angle=0.0):
+        super().__init__(parent)
+        lay, form, self._units = _dialog_frame(
+            self, "Apply Length and Angle",
+            "Sets the straight-line length and/or angle of the selected segments by moving "
+            "each segment's end point. Angles are counter-clockwise from the right "
+            "(0° → right, 90° → up). The fields start with the first segment's values.")
+        self.use_length = QCheckBox("Length")
+        self.use_length.setChecked(True)
+        self.length = QDoubleSpinBox()
+        self._units.register(self.length, 0.0, 100000.0, 2, 1.0, float(length))
+        self.use_angle = QCheckBox("Angle")
+        self.use_angle.setChecked(True)
+        self.angle = QDoubleSpinBox()
+        self.angle.setRange(-360.0, 360.0)
+        self.angle.setDecimals(2)
+        self.angle.setSuffix(" °")
+        self.angle.setValue(float(angle))
+        self.use_length.toggled.connect(self.length.setEnabled)
+        self.use_angle.toggled.connect(self.angle.setEnabled)
+        form.addRow(self.use_length, self.length)
+        form.addRow(self.use_angle, self.angle)
+        _dialog_buttons(self, lay)
+
+    def values(self):
+        return (self._units.mm(self.length) if self.use_length.isChecked() else None,
+                self.angle.value() if self.use_angle.isChecked() else None)
+
+
 class SimplifyDialog(QDialog):
     def __init__(self, parent=None, initial=0.2):
         super().__init__(parent)

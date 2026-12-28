@@ -94,11 +94,24 @@ POINT_COMMANDS = [
      "into sharp points", "node_sharpen", True),
     ("right-angle", "point-right-angle", "Convert to Right Angle", "Replace the selected "
      "slanted segments with a horizontal and a vertical one", "node_right_angle", True),
+    ("align-line", "point-align-line", "Align Points on a Line", "Line the selected points "
+     "up along the slanted line through the two farthest apart", "node_align_line", True),
+    ("length-angle", "seg-length-angle", "Apply Length and Angle…", "Set the length and/or "
+     "angle of the selected segments (the end point moves)", "node_length_angle", True),
+    ("make-arc", "seg-arc", "Convert to Arc", "Turn the selected segments into half circles",
+     "node_make_arc", True),
+    ("smooth-arc", "point-arc-smooth", "Optimize by Smooth Arc", "Select two points: the path "
+     "between them becomes an arc that flows on from the path before the first point",
+     "node_smooth_arc", True),
+    ("three-point-arc", "point-arc-3", "Optimize by 3-Point Arc", "Select two points: the path "
+     "between them becomes an arc through both and the middle of the old path",
+     "node_three_point_arc", True),
     ("straighten", "point-straighten", "Straighten Points", "Remove points that sit in the "
      "middle of straight lines (the selected points, or whole selected shapes)",
      "node_straighten", False),
-    ("smooth-curve", "point-smooth-curve", "Optimize by Curve", "Run smooth curves through "
-     "the points (the selected points, or whole selected shapes)", "node_smooth_curve", False),
+    ("smooth-curve", "point-smooth-curve", "Optimize by Curve", "Select two points: the path "
+     "between them becomes one fitted curve. With other selections, runs smooth curves "
+     "through the points (or whole selected shapes)", "node_smooth_curve", False),
     ("remove-tiny", "remove-tiny", "Remove Tiny Objects…", "Delete specks smaller than a "
      "size from the selection (or the whole design)", "remove_tiny_objects", False),
 ]
@@ -3211,10 +3224,88 @@ class MainWindow(QMainWindow):
             self.undo_stack.pop()
         self._finish_point_edit(f"{done}: {count} point(s).", changed=bool(count))
 
+    def _two_points(self):
+        """The two selected points, which must be on the same path."""
+        targets = self._node_targets()
+        if len(targets) != 2 or targets[0][0] is not targets[1][0] \
+                or targets[0][1] != targets[1][1]:
+            return None
+        sh, si, a = targets[0]
+        return sh, si, a, targets[1][2]
+
+    def _span_command(self, fn, done):
+        pair = self._two_points()
+        if pair is None:
+            self.show_status("Select two points on the same path (Shift+click the second).")
+            return
+        sh, si, a, b = pair
+        self.push_undo()
+        self._prepare_path(sh)
+        if not fn(sh["subpaths"][si], a, b):
+            self.undo_stack.pop()
+            self.show_status(f"{done}: nothing to change between those points.")
+            return
+        self._finish_point_edit(f"{done} between the two points.")
+
+    def node_smooth_arc(self):
+        self._span_command(pathedit.smooth_arc_span, "Smooth arc")
+
+    def node_three_point_arc(self):
+        self._span_command(pathedit.three_point_arc_span, "3-point arc")
+
+    def node_make_arc(self):
+        self._segment_command(pathedit.make_arc_segment, "Converted to arcs")
+
+    def node_align_line(self):
+        targets = self._node_targets()
+        if len(targets) < 3:
+            self.show_status("Select three or more points: the two farthest apart set the line.")
+            return
+        self.push_undo()
+        for sh, _si, _ni in targets:
+            self._prepare_path(sh)
+        pathedit.align_to_line([sh["subpaths"][si]["nodes"][ni] for sh, si, ni in targets])
+        self._finish_point_edit(f"Aligned {len(targets)} points on a line.",
+                                keep_selection=True)
+
+    def node_length_angle(self, length=None, angle=None):
+        if not self._need_points("points or segments"):
+            return
+        groups = self._selected_by_subpath()
+        work = []
+        for (sid, si), (sh, idx) in groups.items():
+            for seg in pathedit.segment_indices(sh["subpaths"][si], idx):
+                work.append((sh, si, seg))
+        if not work:
+            self.show_status("Select the points at both ends of a segment.")
+            return
+        if length is None and angle is None:
+            from .dialogs import LengthAngleDialog
+            sh, si, seg = work[0]
+            cur_len, cur_ang = pathedit.segment_length_angle(sh["subpaths"][si], seg)
+            dlg = LengthAngleDialog(self, cur_len, cur_ang)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            length, angle = dlg.values()
+            if length is None and angle is None:
+                return
+        self.push_undo()
+        count = 0
+        for sh, si, seg in work:
+            self._prepare_path(sh)
+            count += bool(pathedit.apply_length_angle(sh["subpaths"][si], seg, length, angle))
+        if not count:
+            self.undo_stack.pop()
+        self._finish_point_edit(f"Applied to {count} segment(s).", changed=bool(count),
+                                keep_selection=True)
+
     def node_straighten(self):
         self._whole_or_points(pathedit.straighten, "Straightened, removed")
 
     def node_smooth_curve(self):
+        if self._two_points() is not None:
+            self._span_command(pathedit.fit_curve_span, "Replaced with one curve")
+            return
         self._whole_or_points(pathedit.smooth_curve, "Smoothed")
 
     def remove_tiny_objects(self, size=None):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QPainter, QPainterPath,
                            QPainterPathStroker, QPen, QPolygonF, QTransform)
 from PySide6.QtWidgets import QApplication, QWidget
@@ -356,6 +356,16 @@ class CanvasWidget(QWidget):
         if not d:
             return
         kind = d.get("kind")
+        if kind == "point-rubber":
+            poly = self._point_rubber_polygon(d)
+            pen = QPen(QColor(theme.SELECT))
+            pen.setCosmetic(True)
+            pen.setWidthF(1.2)
+            pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(QColor(37, 99, 235, 26))
+            p.drawPolygon(QPolygonF([QPointF(*q) for q in poly]))
+            return
         if kind == "text-box":
             (x0, y0), (x1, y1) = d["start"], d["cur"]
             pen = QPen(QColor(theme.SELECT))
@@ -1386,11 +1396,10 @@ class CanvasWidget(QWidget):
                 mw.refresh_node_buttons()
                 self.update()
             return
-        if not shift:
-            mw.set_selection([])
-        mw.sel_nodes = set()
-        self.drag = {"kind": "rubber", "start": (w.x(), w.y()), "cur": (w.x(), w.y()),
-                     "additive": shift}
+        # 4. empty space: drag a box around points (Ctrl+drag: a slanted box)
+        self.drag = {"kind": "point-rubber", "start": (w.x(), w.y()), "cur": (w.x(), w.y()),
+                     "additive": shift, "incline": bool(mods & Qt.ControlModifier),
+                     "edge": None}
         self.update()
 
     def _press_pen(self, w, mods):
@@ -1495,6 +1504,11 @@ class CanvasWidget(QWidget):
             self.update()
         elif kind == "guide":
             self._drag_guide(w, pos)
+        elif kind == "point-rubber":
+            if d["incline"] and d["edge"] is None and not (mods & Qt.ControlModifier):
+                d["edge"] = d["cur"]  # Ctrl released: the first edge is fixed
+            d["cur"] = (w.x(), w.y())
+            self.update()
         elif kind == "kern":
             self._drag_kern(w)
         elif kind == "erase":
@@ -1820,6 +1834,10 @@ class CanvasWidget(QWidget):
                 self._place_text(QPointF(x0, y0))
             self.update()
             return
+        if kind == "point-rubber":
+            self.drag = None
+            self._finish_point_rubber(d)
+            return
         if kind == "measure":
             self.drag = None
             self.measurement = (d["start"], d["cur"])
@@ -2047,6 +2065,85 @@ class CanvasWidget(QWidget):
             return []
         mw.set_selection([sh["id"]])
         return [s for s in reversed(mw.selected_shapes()) if not s.get("locked")]
+
+    @staticmethod
+    def _point_rubber_polygon(d):
+        """Corners of the selection box (axis-aligned, or slanted with Ctrl)."""
+        (x0, y0), (x1, y1) = d["start"], d["cur"]
+        if not d.get("incline"):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        ex, ey = d["edge"] if d.get("edge") is not None else d["cur"]
+        if d.get("edge") is None:  # still drawing the first edge
+            return [(x0, y0), (ex, ey), (ex, ey), (x0, y0)]
+        ux, uy = ex - x0, ey - y0
+        length = math.hypot(ux, uy) or 1.0
+        nx, ny = -uy / length, ux / length
+        width = (x1 - ex) * nx + (y1 - ey) * ny
+        return [(x0, y0), (ex, ey), (ex + nx * width, ey + ny * width),
+                (x0 + nx * width, y0 + ny * width)]
+
+    def _finish_point_rubber(self, d):
+        mw = self.mw
+        poly = self._point_rubber_polygon(d)
+        xs = [q[0] for q in poly]
+        ys = [q[1] for q in poly]
+        tiny = (max(xs) - min(xs)) * self.z < 3 and (max(ys) - min(ys)) * self.z < 3
+        if tiny:  # a plain click in empty space clears the selection
+            if not d.get("additive"):
+                mw.set_selection([])
+                mw.sel_nodes = set()
+                mw.refresh_node_buttons()
+            self.update()
+            return
+        ring = poly + [poly[0]]
+        shapes = mw.selected_shapes() or [s for s in mw.doc["shapes"]
+                                           if s.get("visible", True) and not s.get("locked")]
+        found = set()
+        for sh in shapes:
+            for si, sub in enumerate(sh.get("subpaths", [])):
+                for ni, nd in enumerate(sub.get("nodes", [])):
+                    if geometry.point_in_ring(nd["x"], nd["y"], ring):
+                        found.add((sh["id"], si, ni))
+        picked = found | (mw.sel_nodes if d.get("additive") else set())
+        ids = list(dict.fromkeys(list(mw.selection) + [k[0] for k in sorted(found)]))
+        mw.set_selection(ids)
+        mw.sel_nodes = {k for k in picked if k[0] in set(mw.selection)}
+        mw.refresh_node_buttons()
+        mw._sync_shape_panel()
+        mw.show_status(f"{len(mw.sel_nodes)} point(s) selected.")
+        self.update()
+
+    def step_selected_points(self, step):
+        """Tab / Shift+Tab: move the point selection along its path."""
+        mw = self.mw
+        out = set()
+        for sid, si, ni in mw.sel_nodes:
+            sh = mw.shape_by_id(sid)
+            if sh is None or si >= len(sh["subpaths"]):
+                continue
+            n = len(sh["subpaths"][si]["nodes"])
+            if n:
+                out.add((sid, si, (ni + step) % n))
+        if not out:
+            return False
+        mw.sel_nodes = out
+        mw.refresh_node_buttons()
+        if len(out) == 1:
+            sid, si, ni = next(iter(out))
+            n = len(mw.shape_by_id(sid)["subpaths"][si]["nodes"])
+            mw.show_status(f"Point {ni + 1} of {n}.")
+        self.update()
+        return True
+
+    def event(self, ev):
+        # Tab / Shift+Tab step through points instead of moving keyboard focus
+        if ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Tab, Qt.Key_Backtab) \
+                and self.mw.tool in ("node", "addpoint", "delpoint", "scissors", "startpoint") \
+                and self.mw.sel_nodes:
+            back = ev.key() == Qt.Key_Backtab or bool(ev.modifiers() & Qt.ShiftModifier)
+            self.step_selected_points(-1 if back else 1)
+            return True
+        return super().event(ev)
 
     def _press_point_tool(self, w, tool):
         """Add Point / Delete Point / Scissors / Change Start Point clicks."""

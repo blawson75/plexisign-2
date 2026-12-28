@@ -32,10 +32,20 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   **Symmetric** (in line, same length) points; **To Line** / **To Curve**
   segments; **Delete Points**; **Break Path**; **Join Points** (two end
   points; closes a path when both are its ends); **Align Points**
-  horizontally / vertically; **Round Corners…**, **Sharpen Corners** and
-  **Convert to Right Angle**; **Straighten Points**, **Optimize by Curve**
-  and **Remove Tiny Objects…** (these three also work on whole selected
-  shapes). Adding a point to a straight segment keeps it straight.
+  horizontally / vertically or **on a Line** (the slanted line through the
+  two farthest apart); **Round Corners…**, **Sharpen Corners** and
+  **Convert to Right Angle**; **Convert to Arc** (half circle) and **Apply
+  Length and Angle…**; **Optimize by Curve** (two points: the path between
+  them becomes one fitted curve), **Optimize by Smooth Arc** (an arc that
+  flows on from the path) and **Optimize by 3-Point Arc** (an arc through
+  both points and the middle of the old path) — on a closed path the shorter
+  way round between the points is replaced; **Straighten Points** and
+  **Remove Tiny Objects…** (also on whole selected shapes). Adding a point
+  to a straight segment keeps it straight.
+- **Selecting points** — with Select Point, drag in empty space to box-select
+  points (Shift adds); **Ctrl+drag** draws one edge of a slanted box —
+  release Ctrl and keep dragging to set its width. **Tab** / **Shift+Tab**
+  step the selection to the next / previous point along the path.
 - **Node tool** — drag anchors and Bezier handles (smooth nodes mirror their
   handles, Alt+drag breaks the pair), Shift+click to add or remove nodes from
   the selection, double-click a segment to insert a node with the curve
