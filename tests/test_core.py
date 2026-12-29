@@ -1808,6 +1808,34 @@ class FlexiTraceTests(unittest.TestCase):
         self.assertLess(bb[0], 0)
         self.assertGreater(bb[2], 200)
 
+    def test_picture_cut_patterns(self):
+        np, tr = self.np, self.tr
+        from shapely.geometry import box
+        img = np.full((100, 200, 3), 255, dtype=np.uint8)
+        img[:, 100:] = 0
+        frame = box(-3, -3, 203, 103)
+        for pattern, angle in (("lines", 30), ("waves", 0), ("waves", 60), ("dots", 0),
+                               ("dots", 45)):
+            out = tr.picture_cut(img, stripes=12, group=4, enhance=False, pattern=pattern,
+                                 angle=angle)
+            self.assertTrue(out, pattern)
+            g = geometry.evenodd_geometry([sp for o in out for sp in o.subpaths])
+            self.assertTrue(frame.contains(g), (pattern, angle))      # stays on the picture
+            left = g.intersection(box(10, 10, 90, 90)).area
+            right = g.intersection(box(110, 10, 190, 90)).area
+            self.assertGreater(right, left * 3, (pattern, angle))     # dark = more vinyl
+        # stripe groups are each one piece (held by their tab), even at an angle
+        for angle in (0, 30, -45, 90):
+            out = tr.picture_cut(img, stripes=12, group=4, enhance=False, angle=angle)
+            for o in out:
+                g = geometry.evenodd_geometry(o.subpaths)
+                self.assertEqual(g.geom_type, "Polygon", angle)
+        # dots are loose circles: 4 nodes each, sizes follow darkness
+        dots = tr.picture_cut(img, stripes=10, enhance=False, pattern="dots", group=100)
+        self.assertEqual({len(sp["nodes"]) for sp in dots[0].subpaths}, {4})
+        with self.assertRaises(tr.TraceError):
+            tr.picture_cut(img, pattern="spirals")
+
     def test_color_trace_preview_and_recolour(self):
         np, tr = self.np, self.tr
         post = tr.posterize(self.img, 4, "none")

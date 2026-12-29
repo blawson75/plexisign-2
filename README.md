@@ -220,12 +220,19 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   - **Centerline Trace** — single lines down the middle of strokes for
     engraving, routing or neon, with a minimum length, closed paths and an
     option to outline objects wider than a set width.
-  - **Picture Cut** — a photo becomes horizontal or vertical stripes whose
-    width follows the darkness, joined into groups by weeding tabs
-    (stripes, direction, brightness, enhance, stripes per tab). **Thinnest
-    stripe** and **Smallest gap** keep the light areas weedable and the dark
-    areas from running together, and **Tabs at both ends** holds long
-    stripes at each end.
+  - **Picture Cut** — a photo becomes vinyl whose amount follows the
+    darkness. **Pattern**: straight lines or wavy lines (thicker where the
+    picture is darker; wave height and length adjustable) or dots (a
+    halftone grid whose dots grow with the darkness). **Rows** sets how
+    many, **Angle** the direction (0° horizontal, 90° vertical, anything in
+    between for diagonal lines), plus brightness and enhance. **Thinnest**
+    and **Smallest gap** keep the light areas weedable and the dark areas
+    from running together. Stripes are joined into groups by weeding tabs
+    that run along the picture's edge where the stripes start (**Stripes
+    per tab**; **Tabs at both ends** holds long stripes at each end); dots
+    are loose pieces. A **live preview** of the cut shows over the bitmap
+    (the selected one, or the last one used) and updates as you change any
+    setting; press **Cut whole picture**, or drag a box over part of it.
 
   With any trace tool, **click** an object in the bitmap to trace just that
   object, **drag a box** to trace part of it (Shift: square), or

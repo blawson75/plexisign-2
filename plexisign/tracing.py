@@ -642,35 +642,69 @@ def centerline_trace(rgb, region=None, threshold=128, reverse=False, noise="less
     return outs
 
 
+PICTURE_CUT_PATTERNS = ("lines", "waves", "dots")
+
+
+def _area_mean(a, r):
+    """Mean over a (2r+1)-pixel square around every pixel (edges clamped)."""
+    r = int(max(0, r))
+    if r == 0:
+        return a.astype(np.float32)
+    p = np.pad(a.astype(np.float64), r + 1, mode="edge")
+    c = p.cumsum(0).cumsum(1)
+    k = 2 * r + 1
+    s = c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]
+    return (s[:a.shape[0], :a.shape[1]] / float(k * k)).astype(np.float32)
+
+
+def _sample(a, xs, ys):
+    """Nearest-pixel lookup of ``a`` at float coordinates (clamped to the edges)."""
+    h, w = a.shape
+    xi = np.clip(np.floor(xs).astype(np.int64), 0, w - 1)
+    yi = np.clip(np.floor(ys).astype(np.int64), 0, h - 1)
+    return a[yi, xi]
+
+
+def _circle_subpath(cx, cy, r):
+    k = 0.5522847498 * r
+    pts = [(cx + r, cy, 0, k), (cx, cy + r, -k, 0), (cx - r, cy, 0, -k), (cx, cy - r, k, 0)]
+    return {"nodes": [node(x, y, x - dx, y - dy, x + dx, y + dy, smooth=True)
+                      for x, y, dx, dy in pts], "closed": True}
+
+
 def picture_cut(rgb, region=None, stripes=40, horizontal=True, brightness=0,
                 enhance=True, reverse=False, group=8, color="#000000", min_width=None,
-                min_gap=None, both_tabs=False):
-    """Stripes whose thickness follows the picture's darkness, with weeding tabs.
+                min_gap=None, both_tabs=False, pattern="lines", angle=None, wave=1.0,
+                wavelength=10.0):
+    """Turn a photo into cuttable vinyl whose amount follows the picture's darkness.
+
+    ``pattern``: ``"lines"`` (stripes whose thickness varies), ``"waves"``
+    (the same along sine curves) or ``"dots"`` (a halftone grid of circles).
+    ``angle`` is the stripe direction in degrees (0 = horizontal, 90 =
+    vertical; default from ``horizontal``). ``stripes`` is the number of rows
+    across the picture. ``wave`` / ``wavelength`` are the wave height and
+    length in multiples of the row spacing.
 
     ``min_width`` / ``min_gap`` (traced pixels) keep every stripe thick enough
-    to weed and every gap open enough to cut; ``both_tabs`` adds a tab at each
-    end of a group so long stripes are held at both ends.
+    to weed and every gap open enough to cut (for dots: the smallest dot and
+    the gap between dots). Stripes in a group are held together by a weeding
+    tab along the picture's edge where they start; ``both_tabs`` adds one at
+    the far end too. Dots are loose pieces, so they get no tabs.
     """
-    from shapely.geometry import Polygon, box
-    from shapely.ops import unary_union
+    from shapely.geometry import LineString, Point, Polygon, box
+    from shapely.ops import substring, unary_union
     from .geometry import geometry_to_subpaths
+    if pattern not in PICTURE_CUT_PATTERNS:
+        raise TraceError(f"Unknown Picture Cut pattern: {pattern}")
     dark = darkness(rgb)
-    if region and region[0] in ("rect", "point"):
-        if region[0] == "point":
-            region = ("all",)
-        else:
-            m = region_mask(dark.shape, region)
-            ys, xs = np.nonzero(m)
-            if not len(ys):
-                raise TraceError("That box doesn't cover the picture.")
-            dark = dark[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-            ox, oy = float(xs.min()), float(ys.min())
-    else:
-        ox = oy = 0.0
-    if region is None or region[0] == "all":
-        ox = oy = 0.0
-    if not horizontal:
-        dark = dark.T
+    ox = oy = 0.0
+    if region and region[0] == "rect":
+        m = region_mask(dark.shape, region)
+        ys, xs = np.nonzero(m)
+        if not len(ys):
+            raise TraceError("That box doesn't cover the picture.")
+        dark = dark[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+        ox, oy = float(xs.min()), float(ys.min())
     if enhance:
         lo, hi = np.percentile(dark, 2), np.percentile(dark, 98)
         if hi - lo > 1e-6:
@@ -679,50 +713,129 @@ def picture_cut(rgb, region=None, stripes=40, horizontal=True, brightness=0,
     if reverse:
         dark = 1.0 - dark
     h, w = dark.shape
+    theta = math.radians((0.0 if horizontal else 90.0) if angle is None else float(angle))
+    ux, uy = math.cos(theta), math.sin(theta)        # along the stripes
+    nx, ny = -uy, ux                                 # across them
+    corners = [(0, 0), (w, 0), (w, h), (0, h)]
+    ss = [x * ux + y * uy for x, y in corners]
+    vs = [x * nx + y * ny for x, y in corners]
+    s0, s1, v0, v1 = min(ss), max(ss), min(vs), max(vs)
     n = max(2, min(400, int(stripes)))
-    band = h / float(n)
-    cols = max(8, min(w, 320))
-    xs = np.linspace(0, w, cols + 1)
+    band = (v1 - v0) / float(n)
+    if band <= 0:
+        raise TraceError("The picture is too small to cut.")
+    avg = _area_mean(dark, band / 2.0)
     gap = band * 0.08 if min_gap is None else max(0.0, float(min_gap))
-    max_half = max(band * 0.05, (band - min(gap, band * 0.9)) / 2.0)
     min_half = band * 0.04 if min_width is None else max(0.0, float(min_width) / 2.0)
-    min_half = min(min_half, max_half)
-    polys = []
-    for k in range(n):
-        y0, y1 = k * band, (k + 1) * band
-        rows = dark[int(y0):max(int(y0) + 1, int(math.ceil(y1)))]
-        cy = (y0 + y1) / 2.0
-        prof = []
-        for j in range(cols + 1):
-            x = xs[j]
-            a = int(min(w - 1, max(0, x - w / cols / 2)))
-            b = int(min(w, max(a + 1, x + w / cols / 2)))
-            prof.append(float(rows[:, a:b].mean()) if rows.size else 0.0)
-        prof = np.convolve(np.pad(prof, 2, mode="edge"), np.ones(5) / 5.0, mode="valid")
-        halves = min_half + np.clip(prof, 0, 1) * (max_half - min_half)
-        top = [(float(x), cy - hh) for x, hh in zip(xs, halves)]
-        bot = [(float(x), cy + hh) for x, hh in zip(xs, halves)]
-        polys.append(Polygon(top + bot[::-1]))
-    tab_w = max(1.0, w * 0.012)
-    outs = []
-    for g in range(0, n, max(1, int(group))):
-        members = polys[g:g + group]
-        y_top = g * band + band / 2.0
-        y_bot = (g + len(members) - 1) * band + band / 2.0
-        reach = max(min_half, band * 0.04)
-        tabs = [box(-tab_w, y_top - reach, tab_w * 0.25, y_bot + reach)]
-        if both_tabs:
-            tabs.append(box(w - tab_w * 0.25, y_top - reach, w + tab_w, y_bot + reach))
-        geom = unary_union(members + tabs).simplify(band * 0.02, preserve_topology=True)
-        subs = geometry_to_subpaths(geom)
-        if not horizontal:
-            subs = [{"nodes": [dict(nd, x=nd["y"], y=nd["x"], ix=nd["iy"], iy=nd["ix"],
-                                    ox=nd["oy"], oy=nd["ox"]) for nd in s["nodes"]],
-                     "closed": s["closed"]} for s in subs]
+    frame = box(0, 0, w, h)
+    group = max(1, int(group))
+
+    def finish(subs):
         if ox or oy:
             subs = [{"nodes": [dict(nd, x=nd["x"] + ox, y=nd["y"] + oy, ix=nd["ix"] + ox,
                                     iy=nd["iy"] + oy, ox=nd["ox"] + ox, oy=nd["oy"] + oy)
-                               for nd in s["nodes"]], "closed": s["closed"]} for s in subs]
+                               for nd in sp["nodes"]], "closed": sp["closed"]} for sp in subs]
+        return subs
+
+    if pattern == "dots":
+        max_r = max(band * 0.05, (band - min(gap, band * 0.9)) / 2.0)
+        cols = int(math.ceil((s1 - s0) / band))
+        if n * cols > 120000:
+            raise TraceError("Too many dots — use fewer rows or a box around part of "
+                             "the picture.")
+        sc = s0 + (np.arange(cols) + 0.5) * band
+        outs = []
+        for g in range(0, n, group):
+            subs = []
+            for k in range(g, min(n, g + group)):
+                vc = v0 + (k + 0.5) * band
+                px, py = sc * ux + vc * nx, sc * uy + vc * ny
+                inside = (px >= 0) & (px <= w) & (py >= 0) & (py <= h)
+                d = np.clip(_sample(avg, px, py), 0, 1)
+                rr = np.minimum(band * np.sqrt(d / math.pi), max_r)   # area ~ darkness
+                rr = np.minimum(rr, np.minimum(np.minimum(px, w - px),
+                                               np.minimum(py, h - py)))  # stay on the picture
+                for x, y, r, ok in zip(px, py, rr, inside):
+                    if ok and r >= max(min_half, band * 0.04):
+                        subs.append(_circle_subpath(float(x), float(y), float(r)))
+            if subs:
+                outs.append(TraceOutput(finish(subs), color,
+                                        f"Picture cut {g // group + 1}"))
+        return outs
+
+    steps = max(16, min(600, int(math.ceil((s1 - s0) / max(1.0, band / 3.0)))))
+    sv = np.linspace(s0, s1, steps + 1)
+    amp = band * float(wave) if pattern == "waves" else 0.0
+    lam = band * max(1.0, float(wavelength))
+    off = amp * np.sin(2 * math.pi * (sv - s0) / lam)
+    slope = amp * 2 * math.pi / lam * np.cos(2 * math.pi * (sv - s0) / lam)
+    norm = np.sqrt(1.0 + slope ** 2)
+    # local normal of the (wavy) centre line
+    lnx = (nx - slope * ux) / norm
+    lny = (ny - slope * uy) / norm
+    # parallel wavy lines get closer where they are steep: keep the gap there too
+    room = band / norm
+    max_half = np.maximum(band * 0.05, (room - np.minimum(gap, room * 0.9)) / 2.0)
+    lo_half = np.minimum(min_half, max_half)
+    extra = int(math.ceil(amp / band)) if amp else 0   # waves: rows to fill the edges
+    polys, ends = [], []
+    for k in range(-extra, n + extra):
+        vc = v0 + (k + 0.5) * band + off
+        cx, cy = sv * ux + vc * nx, sv * uy + vc * ny
+        d = np.clip(_sample(avg, cx, cy), 0, 1)
+        d = np.convolve(np.pad(d, 2, mode="edge"), np.ones(5) / 5.0, mode="valid")
+        hh = lo_half + d * (max_half - lo_half)
+        top = list(zip((cx + lnx * hh).tolist(), (cy + lny * hh).tolist()))
+        bot = list(zip((cx - lnx * hh).tolist(), (cy - lny * hh).tolist()))
+        poly = Polygon(top + bot[::-1])
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        poly = poly.intersection(frame)
+        if extra:   # drop crests that only just poke over the edge
+            poly = unary_union([q for q in getattr(poly, "geoms", [poly])
+                                if q.geom_type == "Polygon" and q.area >= band * band * 0.25])
+        polys.append(poly)
+        centre = LineString(list(zip(cx.tolist(), cy.tolist()))).intersection(frame)
+        pts = [q for part in getattr(centre, "geoms", [centre]) if not part.is_empty
+               and part.geom_type == "LineString" for q in (part.coords[0], part.coords[-1])]
+        pts.sort(key=lambda q: q[0] * ux + q[1] * uy)
+        ends.append((pts[0], pts[-1]) if pts else None)
+    tab_w = max(1.0, max(w, h) * 0.012)
+    sides = [((0, 0), (w, 0), (0, -1)), ((w, 0), (w, h), (1, 0)),
+             ((w, h), (0, h), (0, 1)), ((0, h), (0, 0), (-1, 0))]
+
+    def edge_line(start_side):
+        """The picture edges the stripes enter through (or leave through)."""
+        sign = -1 if start_side else 1
+        idx = [i for i, (_, _, nv) in enumerate(sides)
+               if sign * (nv[0] * ux + nv[1] * uy) > 1e-9]
+        if idx == [0, 3]:
+            idx = [3, 0]
+        pts = [sides[idx[0]][0]] + [sides[i][1] for i in idx]
+        return LineString(pts)
+
+    edges = [(0, edge_line(True))] + ([(1, edge_line(False))] if both_tabs else [])
+    eps = 1e-6 * max(w, h, 1.0)
+    outs = []
+    rows = len(polys)
+    for g in range(0, rows, group):
+        members = [p for p in polys[g:g + group] if not p.is_empty]
+        if not members:
+            continue
+        geom = unary_union(members)
+        for side, line in edges:
+            pos = []
+            for e in ends[g:g + group]:
+                if e is not None:
+                    pt = Point(e[side])
+                    if line.distance(pt) < eps:
+                        pos.append(line.project(pt))
+            if len(pos) >= 2 and max(pos) - min(pos) > 1e-6:
+                run = substring(line, min(pos), max(pos))
+                geom = unary_union([geom, run.buffer(tab_w * 0.6, cap_style="flat",
+                                                     join_style="mitre")])
+        geom = geom.simplify(band * 0.02, preserve_topology=True)
+        subs = geometry_to_subpaths(geom)
         if subs:
-            outs.append(TraceOutput(subs, color, f"Picture cut {g // group + 1}"))
+            outs.append(TraceOutput(finish(subs), color, f"Picture cut {g // group + 1}"))
     return outs

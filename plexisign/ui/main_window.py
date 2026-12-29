@@ -148,7 +148,7 @@ TOOL_HINTS = {
     "autotrace": "Autotrace: click an object in a bitmap to trace it · drag a box to trace part (Shift: square) · Ctrl+click traces everything · settings in Tool options",
     "colortrace": "Color Trace: click, drag a box or Ctrl+click a bitmap to find its colours · switch colours off or merge them in Tool options · then Apply",
     "centertrace": "Centerline Trace: click, drag a box or Ctrl+click a bitmap to trace single lines down the middle of its strokes",
-    "picturecut": "Picture Cut: drag a box over a photo (or Ctrl+click for all of it) to cut it into stripes",
+    "picturecut": "Picture Cut: the preview shows the cut over the photo; drag a box over part of it, Ctrl+click or press Cut whole picture",
     "measure": "Measure: drag between two points to read the distance, ΔX, ΔY and angle · Shift snaps to 45° · the result stays until you measure again or change tool",
     "rect": "Rectangle: drag to draw · Shift for a square · set Corner radius in Tool options before drawing or in the Shape panel after",
     "ellipse": "Ellipse: drag to draw · hold Shift for a circle",
@@ -227,6 +227,8 @@ class MainWindow(QMainWindow):
         self._color_pending = None   # (image id, region) for Color Trace
         self._trace_colors = {}      # palette index -> output colour chosen by the user
         self.trace_overlay = None    # (image id, QImage, scale): posterized preview on canvas
+        self.pcut_overlay = None     # (image id, QPainterPath, scale, colour): Picture Cut preview
+        self._last_trace_image = None
         self.handle_mode = "default"
         self._last_corner_radius = 5.0
         self.zoom = 1.0
@@ -1851,6 +1853,8 @@ class MainWindow(QMainWindow):
         self._sync_layers()
         self._update_sel_label()
         self.canvas.update()
+        if any(bitmaps.is_image(s) for s in self.selected_shapes()):
+            self._queue_pcut_preview()
 
     def _prune_selection(self):
         ids = {s["id"] for s in self.doc["shapes"]}
@@ -5186,8 +5190,29 @@ class MainWindow(QMainWindow):
         self.trace_stripes = QSpinBox()
         self.trace_stripes.setRange(4, 400)
         self.trace_stripes.setValue(40)
-        self.trace_direction = combo([("Horizontal", "h"), ("Vertical", "v")], "h",
-                                     "Direction of the stripes")
+        self.trace_stripes.setToolTip("Number of rows of stripes (or dots) across the picture")
+        self.trace_pattern = combo([("Straight lines", "lines"), ("Wavy lines", "waves"),
+                                    ("Dots (halftone)", "dots")], "lines",
+                                   "Lines and wavy lines vary in thickness with the picture; "
+                                   "dots vary in size")
+        self.trace_angle = QSpinBox()
+        self.trace_angle.setRange(-90, 90)
+        self.trace_angle.setSuffix("°")
+        self.trace_angle.setToolTip("Direction of the stripes or dot rows: 0° horizontal, "
+                                    "90° vertical, anything between for angled lines")
+        self.trace_wave = QSpinBox()
+        self.trace_wave.setRange(10, 400)
+        self.trace_wave.setValue(100)
+        self.trace_wave.setSuffix(" %")
+        self.trace_wave.setToolTip("Height of the waves, as a percentage of the spacing "
+                                   "between stripes")
+        self.trace_wavelength = QDoubleSpinBox()
+        self.trace_wavelength.setRange(2, 100)
+        self.trace_wavelength.setDecimals(1)
+        self.trace_wavelength.setValue(10)
+        self.trace_wavelength.setSuffix(" ×")
+        self.trace_wavelength.setToolTip("Length of one wave, in multiples of the spacing "
+                                         "between stripes")
         self.trace_brightness = QSpinBox()
         self.trace_brightness.setRange(-80, 80)
         self.trace_brightness.setSuffix(" %")
@@ -5210,15 +5235,47 @@ class MainWindow(QMainWindow):
         self.trace_both_tabs = QCheckBox("Tabs at both ends")
         self.trace_both_tabs.setToolTip("Hold every group of stripes at both ends, so long "
                                         "thin stripes don't stretch when weeding")
-        self.trace_pcut_box = row_grid([("Stripes", self.trace_stripes),
-                                        ("Direction", self.trace_direction),
-                                        ("Brightness", self.trace_brightness),
-                                        (None, self.trace_enhance),
-                                        ("Thinnest stripe", self.trace_min_stripe),
-                                        ("Smallest gap", self.trace_min_gap),
-                                        ("Stripes per tab", self.trace_group),
-                                        (None, self.trace_both_tabs)])
+        self.pcut_preview_chk = QCheckBox("Preview on the bitmap")
+        self.pcut_preview_chk.setChecked(True)
+        self.pcut_preview_chk.setToolTip("Show what will be cut over the picture (the selected "
+                                         "bitmap, or the last one used) as you change settings")
+        self.pcut_apply_btn = QPushButton("Cut whole picture")
+        self.pcut_apply_btn.setObjectName("Accent")
+        self.pcut_apply_btn.setToolTip("Picture Cut the previewed bitmap (or drag a box over "
+                                       "part of it on the canvas)")
+        self.pcut_apply_btn.clicked.connect(self.apply_picture_cut)
+        self._no_focus(self.pcut_apply_btn)
+        self.trace_pcut_box = QWidget()
+        pv = QVBoxLayout(self.trace_pcut_box)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(6)
+        pv.addWidget(row_grid([("Pattern", self.trace_pattern),
+                               ("Rows", self.trace_stripes),
+                               ("Angle", self.trace_angle)]))
+        self.pcut_wave_box = row_grid([("Wave height", self.trace_wave),
+                                       ("Wave length", self.trace_wavelength)])
+        pv.addWidget(self.pcut_wave_box)
+        pv.addWidget(row_grid([("Brightness", self.trace_brightness),
+                               (None, self.trace_enhance),
+                               ("Thinnest", self.trace_min_stripe),
+                               ("Smallest gap", self.trace_min_gap)]))
+        self.pcut_tab_box = row_grid([("Stripes per tab", self.trace_group),
+                                      (None, self.trace_both_tabs)])
+        pv.addWidget(self.pcut_tab_box)
+        pv.addWidget(row_grid([(None, self.pcut_preview_chk), (None, self.pcut_apply_btn)]))
         tl.addWidget(self.trace_pcut_box)
+        self.pcut_timer = QTimer(self)
+        self.pcut_timer.setSingleShot(True)
+        self.pcut_timer.setInterval(200)
+        self.pcut_timer.timeout.connect(self.update_pcut_preview)
+        for sig in (self.trace_stripes.valueChanged, self.trace_pattern.currentIndexChanged,
+                    self.trace_angle.valueChanged, self.trace_wave.valueChanged,
+                    self.trace_wavelength.valueChanged, self.trace_brightness.valueChanged,
+                    self.trace_enhance.toggled, self.trace_min_stripe.valueChanged,
+                    self.trace_min_gap.valueChanged, self.trace_group.valueChanged,
+                    self.trace_both_tabs.toggled, self.pcut_preview_chk.toggled,
+                    self.trace_reverse.toggled, self.trace_resolution.currentIndexChanged):
+            sig.connect(self._queue_pcut_preview)
         self.trace_info = self._muted("")
         tl.addWidget(self.trace_info)
         self.trace_colors_spin.valueChanged.connect(self._reposterize)
@@ -5233,6 +5290,11 @@ class MainWindow(QMainWindow):
         if (self.trace_overlay is not None) != (tool == "colortrace" and
                                                  self._color_post is not None):
             self._update_trace_preview()
+        if tool == "picturecut":
+            self._queue_pcut_preview()
+        elif self.pcut_overlay is not None:
+            self.pcut_overlay = None
+            self.canvas.update()
         if not on:
             return
         self.trace_basic_box.setVisible(tool != "picturecut")
@@ -5240,6 +5302,9 @@ class MainWindow(QMainWindow):
         self.trace_center_box.setVisible(tool == "centertrace")
         self.trace_pcut_box.setVisible(tool == "picturecut")
         self.trace_color_row.setVisible(tool != "colortrace")
+        pattern = self.trace_pattern.currentData()
+        self.pcut_wave_box.setVisible(pattern == "waves")
+        self.pcut_tab_box.setVisible(pattern != "dots")
         ready = self._color_post is not None
         for w in (self.trace_merge_btn, self.trace_unmerge_btn, self.trace_apply_btn,
                   self.trace_recolor_btn):
@@ -5251,6 +5316,7 @@ class MainWindow(QMainWindow):
         c = self._pick_color(self.trace_color_btn.color(), "#000000", "Trace colour")
         if c:
             self.trace_color_btn.set_color(c)
+            self._queue_pcut_preview()
 
     def trace_options(self):
         return {
@@ -5305,6 +5371,7 @@ class MainWindow(QMainWindow):
         """
         from .. import tracing
         tool = tool or (self.tool if self.tool in TRACE_TOOLS else "autotrace")
+        self._last_trace_image = sh["id"]
         try:
             rgb, factor = self._trace_pixels(sh)
             reg = self._trace_region(sh, region, factor)
@@ -5326,18 +5393,86 @@ class MainWindow(QMainWindow):
                     close_paths=self.trace_close.isChecked(), corners=o["corners"],
                     color=o["color"])
             else:
-                mm = self._mm_per_traced_px(sh, factor)
-                outs = tracing.picture_cut(
-                    rgb, reg, self.trace_stripes.value(),
-                    self.trace_direction.currentData() == "h", self.trace_brightness.value(),
-                    self.trace_enhance.isChecked(), o["reverse"], self.trace_group.value(),
-                    o["color"], min_width=self.units.mm(self.trace_min_stripe) / mm,
-                    min_gap=self.units.mm(self.trace_min_gap) / mm,
-                    both_tabs=self.trace_both_tabs.isChecked())
+                outs = tracing.picture_cut(rgb, reg, **self._picture_cut_args(sh, factor))
         except tracing.TraceError as exc:
             self.show_status(str(exc))
             return []
         return self._add_trace_outputs(sh, outs, factor, TOOL_LABELS[tool])
+
+    def _picture_cut_args(self, sh, factor):
+        mm = self._mm_per_traced_px(sh, factor)
+        return dict(stripes=self.trace_stripes.value(), angle=self.trace_angle.value(),
+                    brightness=self.trace_brightness.value(),
+                    enhance=self.trace_enhance.isChecked(),
+                    reverse=self.trace_reverse.isChecked(), group=self.trace_group.value(),
+                    color=self.trace_color_btn.color() or "#000000",
+                    min_width=self.units.mm(self.trace_min_stripe) / mm,
+                    min_gap=self.units.mm(self.trace_min_gap) / mm,
+                    both_tabs=self.trace_both_tabs.isChecked(),
+                    pattern=self.trace_pattern.currentData(),
+                    wave=self.trace_wave.value() / 100.0,
+                    wavelength=self.trace_wavelength.value())
+
+    # Picture Cut: live preview over the bitmap
+    def _pcut_target(self):
+        """The bitmap Picture Cut previews: selected, else last used, else the top one."""
+        for sh in self.selected_shapes():
+            if bitmaps.is_image(sh):
+                return sh
+        last = self.shape_by_id(self._last_trace_image) if self._last_trace_image else None
+        if last is not None and bitmaps.is_image(last):
+            return last
+        for sh in reversed(self.doc["shapes"]):
+            if bitmaps.is_image(sh) and sh.get("visible", True):
+                return sh
+        return None
+
+    def _queue_pcut_preview(self, *_):
+        if self.tool == "picturecut":
+            if hasattr(self, "pcut_wave_box"):
+                pattern = self.trace_pattern.currentData()
+                self.pcut_wave_box.setVisible(pattern == "waves")
+                self.pcut_tab_box.setVisible(pattern != "dots")
+            self.pcut_timer.start()
+
+    def update_pcut_preview(self):
+        """Work out the Picture Cut for the target bitmap and draw it over the picture."""
+        from .. import tracing
+        from PySide6.QtGui import QPainterPath
+        from .canvas import subpaths_to_qpath
+        self.pcut_timer.stop()
+        old = self.pcut_overlay
+        self.pcut_overlay = None
+        sh = self._pcut_target() if self.tool == "picturecut" else None
+        self.pcut_apply_btn.setEnabled(sh is not None)
+        if sh is not None and self.pcut_preview_chk.isChecked():
+            try:
+                rgb, factor = self._trace_pixels(sh)
+                outs = tracing.picture_cut(rgb, ("all",), **self._picture_cut_args(sh, factor))
+            except tracing.TraceError as exc:
+                self.trace_info.setText(str(exc))
+                outs, factor = [], 1.0
+            path = QPainterPath()
+            path.setFillRule(Qt.OddEvenFill)
+            pieces = 0
+            for o in outs:
+                path.addPath(subpaths_to_qpath(o.subpaths))
+                pieces += len(o.subpaths)
+            if outs:
+                self.pcut_overlay = (sh["id"], path, factor,
+                                     self.trace_color_btn.color() or "#000000")
+                self.trace_info.setText(f"Preview: {len(outs)} group(s), {pieces} piece(s). "
+                                        "Press Cut whole picture, or drag a box over part "
+                                        "of it.")
+        if old is not None or self.pcut_overlay is not None:
+            self.canvas.update()
+
+    def apply_picture_cut(self):
+        sh = self._pcut_target()
+        if sh is None:
+            self.show_status("Place a bitmap first (Trace Image).")
+            return []
+        return self.run_trace(sh, None, "picturecut")
 
     def _add_trace_outputs(self, sh, outs, factor, label):
         to_page = bitmaps.pixel_to_page_fn(sh, scale=factor)
@@ -5583,6 +5718,7 @@ class MainWindow(QMainWindow):
         self.doc.setdefault("images", {})[key] = b64
         self.doc["shapes"].append(sh)
         self.selection = [sh["id"]]
+        self._last_trace_image = sh["id"]
         self.sel_nodes = set()
         self.doc_changed()
         self.show_status(

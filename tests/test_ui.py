@@ -2932,6 +2932,53 @@ class UITestCase(unittest.TestCase):
                                     self.win.doc["settings"])
         self.assertGreater(tp["stats"]["contours"], 2)
 
+    def test_picture_cut_preview_patterns_and_apply(self):
+        img = self._placed_trace_png(colors=True)
+        bb = self.bbox(img)
+        self.win.set_selection([])
+        self.win.set_tool("picturecut")
+        self.win.update_pcut_preview()
+        ov = self.win.pcut_overlay
+        self.assertIsNotNone(ov)                      # last placed bitmap is previewed
+        self.assertEqual(ov[0], img["id"])
+        n = len(self.win.doc["shapes"])
+        self.assertEqual(n, 1)                        # preview adds nothing to the page
+        # changing a setting re-queues the preview
+        self.win.trace_stripes.setValue(10)
+        self.assertTrue(self.win.pcut_timer.isActive())
+        self.win.update_pcut_preview()
+        self.assertIsNot(self.win.pcut_overlay[1], ov[1])
+        # wave controls only for waves; tab controls hidden for dots
+        self.win.trace_pattern.setCurrentIndex(self.win.trace_pattern.findData("waves"))
+        self.assertTrue(self.win.pcut_wave_box.isVisible())
+        self.win.trace_pattern.setCurrentIndex(self.win.trace_pattern.findData("dots"))
+        self.assertFalse(self.win.pcut_wave_box.isVisible())
+        self.assertFalse(self.win.pcut_tab_box.isVisible())
+        made = self.win.apply_picture_cut()
+        self.assertTrue(made)
+        self.assertGreater(sum(len(s["subpaths"]) for s in made), 20)   # lots of dots
+        self.win.undo()
+        # angled straight lines, cut from the button
+        self.win.trace_pattern.setCurrentIndex(self.win.trace_pattern.findData("lines"))
+        self.win.trace_angle.setValue(30)
+        self.win.pcut_apply_btn.click()
+        cuts = [s for s in self.win.doc["shapes"] if s["name"].startswith("Picture Cut")]
+        self.assertTrue(cuts)
+        for c in cuts:
+            cb = self.bbox(c)
+            self.assertGreater(cb[0], bb[0] - 5)
+            self.assertLess(cb[2], bb[2] + 5)
+        # preview switches off with the checkbox and when leaving the tool
+        self.win.pcut_preview_chk.setChecked(False)
+        self.win.update_pcut_preview()
+        self.assertIsNone(self.win.pcut_overlay)
+        self.win.pcut_preview_chk.setChecked(True)
+        self.win.update_pcut_preview()
+        self.assertIsNotNone(self.win.pcut_overlay)
+        self.win.set_tool("select")
+        self.assertIsNone(self.win.pcut_overlay)
+        self.c.grab()                                 # paints without error
+
     def test_trace_bad_image_is_rejected(self):
         with tempfile.TemporaryDirectory() as td:
             bogus = os.path.join(td, "not_an_image.png")

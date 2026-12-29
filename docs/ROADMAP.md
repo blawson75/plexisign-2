@@ -17,7 +17,6 @@ Status: ☐ not started · ◐ in progress · ☑ done (moved to the README)
 | ☐ | QR code | Needs an encoder (new dependency or a built-in implementation). |
 | ◐ | Vinyl colour palettes | 16 generic vinyl colours in the colour picker done; named, switchable palettes remain. |
 | ☐ | Braille (Grade 2) | ADA sign Braille dots from text. |
-| ◐ | Trace tools | Autotrace, Color Trace (live preview, merge, recolour), Centerline Trace and Picture Cut (minimum stripe/gap, tabs at both ends) done; Picture Cut patterns other than straight stripes (dots, waves, angled lines) and a stripe preview before cutting remain. |
 
 ## Printer and print-and-cut (future development)
 

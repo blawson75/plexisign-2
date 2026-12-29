@@ -190,11 +190,34 @@ class CanvasWidget(QWidget):
         p.drawImage(QRectF(0, 0, w, h), img)
         p.restore()
 
+    def _paint_pcut_overlay(self, p, shape, path, scale, color):
+        """Picture Cut preview: the faded picture with the vinyl that will be cut on top."""
+        t = bitmaps.image_transform(shape)
+        if t is None:
+            return
+        p.save()
+        p.setTransform(t, True)
+        w, h = shape["px"]
+        p.fillRect(QRectF(0, 0, w, h), QColor("#ffffff"))
+        p.setOpacity(0.25)
+        img = bitmaps.qimage(self.mw.doc, shape.get("image"))
+        if img is not None:
+            p.drawImage(QRectF(0, 0, w, h), img)
+        p.setOpacity(1.0)
+        p.scale(scale, scale)
+        p.translate(0.5, 0.5)       # traced pixel centres sit on whole numbers
+        p.fillPath(path, QColor(color))
+        p.restore()
+
     def _paint_shape(self, p, shape):
         if bitmaps.is_image(shape):
             ov = getattr(self.mw, "trace_overlay", None)
             if ov is not None and ov[0] == shape.get("id"):
                 self._paint_trace_overlay(p, shape, ov[1], ov[2])
+                return
+            pc = getattr(self.mw, "pcut_overlay", None)
+            if pc is not None and pc[0] == shape.get("id"):
+                self._paint_pcut_overlay(p, shape, *pc[1:])
                 return
             if not bitmaps.paint_image(p, self.mw.doc, shape):
                 pen = QPen(QColor("#94a3b8"))
