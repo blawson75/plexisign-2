@@ -454,9 +454,42 @@ def _hex(rgb):
     return "#%02x%02x%02x" % tuple(int(v) for v in rgb)
 
 
+def colour_table(post, trace_colors=None):
+    """Final colour of every palette entry, after merges and colour changes."""
+    trace_colors = trace_colors or {}
+    mapping = post.mapping or list(range(len(post.palette)))
+    out = []
+    for i in range(len(post.palette)):
+        target = mapping[i]
+        out.append(trace_colors.get(target) or _hex(post.palette[target]))
+    return out
+
+
+def posterized_rgba(post, enabled=None, trace_colors=None, show_hidden=False):
+    """h x w x 4 preview of the posterized bitmap.
+
+    Colours that are switched off (and the background) are transparent unless
+    ``show_hidden``; merged colours show as the colour they merge into.
+    """
+    mapping = np.asarray(post.mapping or list(range(len(post.palette))), dtype=np.int32)
+    table = colour_table(post, trace_colors)
+    rgba = np.zeros((len(table), 4), dtype=np.uint8)
+    on = set(range(len(table))) if enabled is None else set(enabled)
+    for i, hexc in enumerate(table):
+        rgba[i, :3] = [int(hexc[k:k + 2], 16) for k in (1, 3, 5)]
+        target = int(mapping[i])
+        visible = show_hidden or (target in on and target != post.background)
+        rgba[i, 3] = 255 if visible else 0
+    return rgba[post.labels]
+
+
 def color_trace(post, region=None, enabled=None, tolerance=30, corners="more",
-                noise="less"):
-    """Trace each enabled posterized colour (after merges) as a filled shape."""
+                noise="less", trace_colors=None):
+    """Trace each enabled posterized colour (after merges) as a filled shape.
+
+    ``trace_colors`` maps a palette index to the colour its shapes get
+    (default: the colour found in the picture).
+    """
     mapping = post.mapping or list(range(len(post.palette)))
     labels = np.asarray(mapping, dtype=np.int32)[post.labels]
     enabled = set(range(len(post.palette))) if enabled is None else set(enabled)
@@ -481,8 +514,8 @@ def color_trace(post, region=None, enabled=None, tolerance=30, corners="more",
             continue
         subs = _loops_to_subpaths(mask_loops(mask), tolerance, corners, speck)
         if subs:
-            outs.append(TraceOutput(subs, _hex(post.palette[idx]),
-                                    f"Color trace {_hex(post.palette[idx])}"))
+            colour = (trace_colors or {}).get(idx) or _hex(post.palette[idx])
+            outs.append(TraceOutput(subs, colour, f"Color trace {colour}"))
     if not outs:
         raise TraceError("Nothing to trace — every colour in that area is the background or "
                          "switched off.")
@@ -610,8 +643,14 @@ def centerline_trace(rgb, region=None, threshold=128, reverse=False, noise="less
 
 
 def picture_cut(rgb, region=None, stripes=40, horizontal=True, brightness=0,
-                enhance=True, reverse=False, group=8, color="#000000"):
-    """Stripes whose thickness follows the picture's darkness, with weeding tabs."""
+                enhance=True, reverse=False, group=8, color="#000000", min_width=None,
+                min_gap=None, both_tabs=False):
+    """Stripes whose thickness follows the picture's darkness, with weeding tabs.
+
+    ``min_width`` / ``min_gap`` (traced pixels) keep every stripe thick enough
+    to weed and every gap open enough to cut; ``both_tabs`` adds a tab at each
+    end of a group so long stripes are held at both ends.
+    """
     from shapely.geometry import Polygon, box
     from shapely.ops import unary_union
     from .geometry import geometry_to_subpaths
@@ -642,23 +681,27 @@ def picture_cut(rgb, region=None, stripes=40, horizontal=True, brightness=0,
     h, w = dark.shape
     n = max(2, min(400, int(stripes)))
     band = h / float(n)
-    cols = max(8, min(w, 240))
+    cols = max(8, min(w, 320))
     xs = np.linspace(0, w, cols + 1)
-    min_half = band * 0.04
+    gap = band * 0.08 if min_gap is None else max(0.0, float(min_gap))
+    max_half = max(band * 0.05, (band - min(gap, band * 0.9)) / 2.0)
+    min_half = band * 0.04 if min_width is None else max(0.0, float(min_width) / 2.0)
+    min_half = min(min_half, max_half)
     polys = []
     for k in range(n):
         y0, y1 = k * band, (k + 1) * band
         rows = dark[int(y0):max(int(y0) + 1, int(math.ceil(y1)))]
         cy = (y0 + y1) / 2.0
-        top, bot = [], []
+        prof = []
         for j in range(cols + 1):
             x = xs[j]
             a = int(min(w - 1, max(0, x - w / cols / 2)))
             b = int(min(w, max(a + 1, x + w / cols / 2)))
-            d = float(rows[:, a:b].mean()) if rows.size else 0.0
-            half = max(min_half, d * band * 0.48)
-            top.append((x, cy - half))
-            bot.append((x, cy + half))
+            prof.append(float(rows[:, a:b].mean()) if rows.size else 0.0)
+        prof = np.convolve(np.pad(prof, 2, mode="edge"), np.ones(5) / 5.0, mode="valid")
+        halves = min_half + np.clip(prof, 0, 1) * (max_half - min_half)
+        top = [(float(x), cy - hh) for x, hh in zip(xs, halves)]
+        bot = [(float(x), cy + hh) for x, hh in zip(xs, halves)]
         polys.append(Polygon(top + bot[::-1]))
     tab_w = max(1.0, w * 0.012)
     outs = []
@@ -666,8 +709,11 @@ def picture_cut(rgb, region=None, stripes=40, horizontal=True, brightness=0,
         members = polys[g:g + group]
         y_top = g * band + band / 2.0
         y_bot = (g + len(members) - 1) * band + band / 2.0
-        tab = box(-tab_w, y_top - min_half, 0.0 + tab_w * 0.25, y_bot + min_half)
-        geom = unary_union(members + [tab]).simplify(band * 0.02, preserve_topology=True)
+        reach = max(min_half, band * 0.04)
+        tabs = [box(-tab_w, y_top - reach, tab_w * 0.25, y_bot + reach)]
+        if both_tabs:
+            tabs.append(box(w - tab_w * 0.25, y_top - reach, w + tab_w, y_bot + reach))
+        geom = unary_union(members + tabs).simplify(band * 0.02, preserve_topology=True)
         subs = geometry_to_subpaths(geom)
         if not horizontal:
             subs = [{"nodes": [dict(nd, x=nd["y"], y=nd["x"], ix=nd["iy"], iy=nd["ix"],

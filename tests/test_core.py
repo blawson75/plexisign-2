@@ -1792,6 +1792,38 @@ class FlexiTraceTests(unittest.TestCase):
         bb = subpaths_bbox(vert[0].subpaths)
         self.assertLess(bb[1], 0)                # the tab runs along the top edge
 
+    def test_picture_cut_min_width_gap_and_both_tabs(self):
+        np, tr = self.np, self.tr
+        from shapely.geometry import box
+        img = np.full((100, 200, 3), 255, dtype=np.uint8)
+        img[:, 100:] = 0
+        out = tr.picture_cut(img, stripes=10, group=10, enhance=False, min_width=4, min_gap=4)
+        g = geometry.evenodd_geometry(out[0].subpaths)
+        # light half: each of the 10 stripes is at least 4 px thick
+        self.assertGreaterEqual(g.intersection(box(20, 0, 80, 100)).area, 10 * 4 * 60 * 0.95)
+        # dark half: a 4 px gap stays open in each 10 px band
+        self.assertLessEqual(g.intersection(box(120, 0, 180, 100)).area, 10 * 6 * 60 * 1.05)
+        both = tr.picture_cut(img, stripes=10, group=10, enhance=False, both_tabs=True)
+        bb = subpaths_bbox(both[0].subpaths)
+        self.assertLess(bb[0], 0)
+        self.assertGreater(bb[2], 200)
+
+    def test_color_trace_preview_and_recolour(self):
+        np, tr = self.np, self.tr
+        post = tr.posterize(self.img, 4, "none")
+        red = min(range(len(post.palette)), key=lambda i: abs(post.palette[i][0] - 200)
+                  + post.palette[i][1] + post.palette[i][2])
+        rgba = tr.posterized_rgba(post)
+        self.assertEqual(rgba.shape, (120, 240, 4))
+        self.assertEqual(rgba[0, 0, 3], 0)                       # background is clear
+        self.assertEqual(rgba[60, 160, 3], 255)                  # the disc shows
+        off = tr.posterized_rgba(post, [i for i in range(4) if i != red])
+        self.assertEqual(off[60, 160, 3], 0)                     # unticked: drops out
+        outs = tr.color_trace(post, trace_colors={red: "#00ff00"})
+        self.assertIn("#00ff00", [o.color for o in outs])
+        self.assertEqual(tr.posterized_rgba(post, None, {red: "#00ff00"})[60, 160, :3].tolist(),
+                         [0, 255, 0])
+
     def test_qimage_and_resolution_helpers(self):
         tr = self.tr
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

@@ -225,6 +225,8 @@ class MainWindow(QMainWindow):
         self._trace_cache = {}
         self._color_post = None      # posterized bitmap waiting for Apply
         self._color_pending = None   # (image id, region) for Color Trace
+        self._trace_colors = {}      # palette index -> output colour chosen by the user
+        self.trace_overlay = None    # (image id, QImage, scale): posterized preview on canvas
         self.handle_mode = "default"
         self._last_corner_radius = 5.0
         self.zoom = 1.0
@@ -5124,10 +5126,28 @@ class MainWindow(QMainWindow):
         self.trace_unmerge_btn = QPushButton("Undo merge")
         self.trace_unmerge_btn.setObjectName("Tiny")
         self.trace_unmerge_btn.clicked.connect(self.unmerge_trace_colors)
+        self.trace_recolor_btn = QPushButton("Change colour…")
+        self.trace_recolor_btn.setObjectName("Tiny")
+        self.trace_recolor_btn.setToolTip("Choose the colour the current colour's shapes get "
+                                          "(you can also double-click a colour)")
+        self.trace_recolor_btn.clicked.connect(self.recolor_trace_color)
+        self.trace_color_list.itemDoubleClicked.connect(
+            lambda it: self.recolor_trace_color(it.data(Qt.UserRole)))
+        self.trace_color_list.itemChanged.connect(lambda *_: self._update_trace_preview())
+        self.trace_preview_chk = QCheckBox("Preview on the bitmap")
+        self.trace_preview_chk.setChecked(True)
+        self.trace_preview_chk.setToolTip("Show the reduced colours on the canvas; colours that "
+                                          "won't be traced show as white")
+        self.trace_preview_chk.toggled.connect(lambda *_: self._update_trace_preview())
+        self.trace_preview_lbl = QLabel()
+        self.trace_preview_lbl.setAlignment(Qt.AlignCenter)
+        self.trace_preview_lbl.setStyleSheet("background: #ffffff; border: 1px solid #cbd5e1;")
+        self.trace_preview_lbl.setVisible(False)
         self.trace_apply_btn = QPushButton("Apply")
         self.trace_apply_btn.setObjectName("Accent")
         self.trace_apply_btn.clicked.connect(self.apply_color_trace)
-        for b in (self.trace_merge_btn, self.trace_unmerge_btn, self.trace_apply_btn):
+        for b in (self.trace_merge_btn, self.trace_unmerge_btn, self.trace_apply_btn,
+                  self.trace_recolor_btn):
             self._no_focus(b)
         mrow = QWidget()
         mr = QHBoxLayout(mrow)
@@ -5137,7 +5157,10 @@ class MainWindow(QMainWindow):
         mr.addWidget(self.trace_unmerge_btn)
         self.trace_color_box = row_grid([("Colours", self.trace_colors_spin),
                                          ("Edge filter", self.trace_edge),
+                                         (None, self.trace_preview_lbl),
                                          (None, self.trace_color_list), (None, mrow),
+                                         (None, self.trace_recolor_btn),
+                                         (None, self.trace_preview_chk),
                                          (None, self.trace_apply_btn)])
         tl.addWidget(self.trace_color_box)
 
@@ -5176,11 +5199,25 @@ class MainWindow(QMainWindow):
         self.trace_group.setRange(1, 100)
         self.trace_group.setValue(8)
         self.trace_group.setToolTip("Stripes joined by one weeding tab")
+        self.trace_min_stripe = self._mm_spin(0, 50, 2, 0.1, value=0.3)
+        self.units.register(self.trace_min_stripe, 0, 50, 2, 0.1, 0.3)
+        self.trace_min_stripe.setToolTip("Thinnest a stripe gets in the lightest areas — keep "
+                                         "it thick enough for your vinyl to weed")
+        self.trace_min_gap = self._mm_spin(0, 50, 2, 0.1, value=0.3)
+        self.units.register(self.trace_min_gap, 0, 50, 2, 0.1, 0.3)
+        self.trace_min_gap.setToolTip("Narrowest gap left between stripes in the darkest areas, "
+                                      "so neighbouring stripes never touch")
+        self.trace_both_tabs = QCheckBox("Tabs at both ends")
+        self.trace_both_tabs.setToolTip("Hold every group of stripes at both ends, so long "
+                                        "thin stripes don't stretch when weeding")
         self.trace_pcut_box = row_grid([("Stripes", self.trace_stripes),
                                         ("Direction", self.trace_direction),
                                         ("Brightness", self.trace_brightness),
                                         (None, self.trace_enhance),
-                                        ("Stripes per tab", self.trace_group)])
+                                        ("Thinnest stripe", self.trace_min_stripe),
+                                        ("Smallest gap", self.trace_min_gap),
+                                        ("Stripes per tab", self.trace_group),
+                                        (None, self.trace_both_tabs)])
         tl.addWidget(self.trace_pcut_box)
         self.trace_info = self._muted("")
         tl.addWidget(self.trace_info)
@@ -5193,6 +5230,9 @@ class MainWindow(QMainWindow):
         tool = self.tool
         on = tool in TRACE_TOOLS
         self.trace_box.setVisible(on)
+        if (self.trace_overlay is not None) != (tool == "colortrace" and
+                                                 self._color_post is not None):
+            self._update_trace_preview()
         if not on:
             return
         self.trace_basic_box.setVisible(tool != "picturecut")
@@ -5201,7 +5241,8 @@ class MainWindow(QMainWindow):
         self.trace_pcut_box.setVisible(tool == "picturecut")
         self.trace_color_row.setVisible(tool != "colortrace")
         ready = self._color_post is not None
-        for w in (self.trace_merge_btn, self.trace_unmerge_btn, self.trace_apply_btn):
+        for w in (self.trace_merge_btn, self.trace_unmerge_btn, self.trace_apply_btn,
+                  self.trace_recolor_btn):
             w.setEnabled(ready)
         if not self.trace_info.text():
             self.trace_info.setText(TOOL_HINTS.get(tool, ""))
@@ -5285,11 +5326,14 @@ class MainWindow(QMainWindow):
                     close_paths=self.trace_close.isChecked(), corners=o["corners"],
                     color=o["color"])
             else:
+                mm = self._mm_per_traced_px(sh, factor)
                 outs = tracing.picture_cut(
                     rgb, reg, self.trace_stripes.value(),
                     self.trace_direction.currentData() == "h", self.trace_brightness.value(),
                     self.trace_enhance.isChecked(), o["reverse"], self.trace_group.value(),
-                    o["color"])
+                    o["color"], min_width=self.units.mm(self.trace_min_stripe) / mm,
+                    min_gap=self.units.mm(self.trace_min_gap) / mm,
+                    both_tabs=self.trace_both_tabs.isChecked())
         except tracing.TraceError as exc:
             self.show_status(str(exc))
             return []
@@ -5347,10 +5391,11 @@ class MainWindow(QMainWindow):
         self._color_post = tracing.posterize(rgb, self.trace_colors_spin.value(),
                                              self.trace_edge.currentData(), scale=factor)
         self._merge_history = []
+        self._trace_colors = {}
         self._fill_trace_colors()
         self._sync_trace_options()
-        self.show_status("Color Trace: untick colours to skip them, merge similar ones, then "
-                         "press Apply.")
+        self.show_status("Color Trace: untick colours to skip them, merge similar ones, "
+                         "double-click one to change its colour, then press Apply.")
 
     def _fill_trace_colors(self):
         from PySide6.QtGui import QIcon
@@ -5362,12 +5407,16 @@ class MainWindow(QMainWindow):
             lst.blockSignals(False)
             return
         total = float(sum(post.counts)) or 1.0
+        old_checks = getattr(self, "_trace_checks", {})
         for i, (rgb, count) in enumerate(zip(post.palette, post.counts)):
             hexc = "#%02x%02x%02x" % rgb
+            out = self._trace_colors.get(i)
             pm = QPixmap(16, 16)
-            pm.fill(QColor(hexc))
+            pm.fill(QColor(out or hexc))
             target = post.mapping[i]
             text = f"{hexc}   {count / total * 100:.1f}%"
+            if out:
+                text += f"   cut as {out}"
             if i == post.background:
                 text += "   (background)"
             if target != i:
@@ -5376,11 +5425,76 @@ class MainWindow(QMainWindow):
             item.setData(Qt.UserRole, i)
             flags = item.flags() | Qt.ItemIsUserCheckable
             item.setFlags(flags)
-            item.setCheckState(Qt.Unchecked if i == post.background else Qt.Checked)
+            checked = old_checks.get(i, i != post.background)
+            item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
             if target != i:
                 item.setFlags(flags & ~Qt.ItemIsEnabled)
             lst.addItem(item)
         lst.blockSignals(False)
+        self._update_trace_preview()
+
+    def _enabled_trace_colors(self):
+        lst = self.trace_color_list
+        return [lst.item(r).data(Qt.UserRole) for r in range(lst.count())
+                if lst.item(r).checkState() == Qt.Checked]
+
+    def _update_trace_preview(self):
+        """Show the posterized picture (as it will be traced) in the panel and on the canvas."""
+        import numpy as np
+        from .. import tracing
+        from PySide6.QtGui import QImage, QPainter
+        post = self._color_post
+        lst = self.trace_color_list
+        self._trace_checks = {lst.item(r).data(Qt.UserRole): lst.item(r).checkState() == Qt.Checked
+                              for r in range(lst.count())}
+        old = self.trace_overlay
+        if post is None or self._color_pending is None or self.shape_by_id(
+                self._color_pending[0]) is None:
+            self.trace_overlay = None
+            self.trace_preview_lbl.setVisible(False)
+        else:
+            rgba = tracing.posterized_rgba(post, self._enabled_trace_colors(), self._trace_colors)
+            rgba = np.ascontiguousarray(rgba)
+            h, w = rgba.shape[:2]
+            img = QImage(rgba.data, w, h, 4 * w, QImage.Format_RGBA8888).copy()
+            thumb = QPixmap(img.size())
+            thumb.fill(QColor("#ffffff"))
+            tp = QPainter(thumb)
+            tp.drawImage(0, 0, img)
+            tp.end()
+            self.trace_preview_lbl.setPixmap(thumb.scaled(220, 120, Qt.KeepAspectRatio,
+                                                          Qt.SmoothTransformation))
+            self.trace_preview_lbl.setVisible(True)
+            show = self.trace_preview_chk.isChecked() and self.tool == "colortrace"
+            self.trace_overlay = (self._color_pending[0], img, post.scale) if show else None
+        if old is not None or self.trace_overlay is not None:
+            self.canvas.update()
+
+    def clear_trace_preview(self):
+        self._color_post = None
+        self._color_pending = None
+        self._trace_colors = {}
+        self._fill_trace_colors()
+        self._update_trace_preview()
+
+    def recolor_trace_color(self, index=None):
+        post = self._color_post
+        if post is None:
+            return None
+        if index is None or isinstance(index, bool):
+            cur = self.trace_color_list.currentItem()
+            if cur is None:
+                self.show_status("Pick a colour in the list first.")
+                return None
+            index = cur.data(Qt.UserRole)
+        index = post.mapping[index]
+        start = self._trace_colors.get(index) or "#%02x%02x%02x" % post.palette[index]
+        c = self._pick_color(start, start, "Colour to cut")
+        if not c:
+            return None
+        self._trace_colors[index] = c
+        self._fill_trace_colors()
+        return c
 
     def merge_trace_colors(self):
         post = self._color_post
@@ -5415,14 +5529,12 @@ class MainWindow(QMainWindow):
         sh = self.shape_by_id(self._color_pending[0])
         if sh is None:
             return []
-        enabled = [self.trace_color_list.item(r).data(Qt.UserRole)
-                   for r in range(self.trace_color_list.count())
-                   if self.trace_color_list.item(r).checkState() == Qt.Checked]
+        enabled = self._enabled_trace_colors()
         reg = self._trace_region(sh, self._color_pending[1], post.scale)
         o = self.trace_options()
         try:
             outs = tracing.color_trace(post, reg, enabled, o["tolerance"], o["corners"],
-                                       o["noise"])
+                                       o["noise"], trace_colors=self._trace_colors)
         except tracing.TraceError as exc:
             self.show_status(str(exc))
             return []

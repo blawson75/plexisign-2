@@ -178,8 +178,24 @@ class CanvasWidget(QWidget):
             y += major
         p.restore()
 
+    def _paint_trace_overlay(self, p, shape, img, scale):
+        """Color Trace preview: the reduced colours on white, over the bitmap's frame."""
+        t = bitmaps.image_transform(shape)
+        if t is None:
+            return
+        p.save()
+        p.setTransform(t, True)
+        w, h = shape["px"]
+        p.fillRect(QRectF(0, 0, w, h), QColor("#ffffff"))
+        p.drawImage(QRectF(0, 0, w, h), img)
+        p.restore()
+
     def _paint_shape(self, p, shape):
         if bitmaps.is_image(shape):
+            ov = getattr(self.mw, "trace_overlay", None)
+            if ov is not None and ov[0] == shape.get("id"):
+                self._paint_trace_overlay(p, shape, ov[1], ov[2])
+                return
             if not bitmaps.paint_image(p, self.mw.doc, shape):
                 pen = QPen(QColor("#94a3b8"))
                 pen.setCosmetic(True)

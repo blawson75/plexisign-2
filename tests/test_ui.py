@@ -2886,10 +2886,30 @@ class UITestCase(unittest.TestCase):
         self.assertEqual(len(made), 1)
         self.win.unmerge_trace_colors()
         self.assertNotIn("→", lst.item(red).text())
+        # live preview on the canvas and in the panel; unticked colours drop out of it
+        self.assertIsNotNone(self.win.trace_overlay)
+        self.assertEqual(self.win.trace_overlay[0], img["id"])
+        self.assertFalse(self.win.trace_preview_lbl.pixmap().isNull())
+        ov = self.win.trace_overlay[1]
+        lst.item(red).setCheckState(Qt.Unchecked)
+        self.assertNotEqual(self.win.trace_overlay[1], ov)
+        lst.item(red).setCheckState(Qt.Checked)
+        # recolour: red is cut as green
+        with mock.patch.object(self.win, "_pick_color", return_value="#00ff00"):
+            self.assertEqual(self.win.recolor_trace_color(lst.item(red).data(Qt.UserRole)),
+                             "#00ff00")
+        self.assertIn("cut as #00ff00", lst.item(red).text())
+        self.win.trace_apply_btn.click()
+        made = [s for s in self.win.doc["shapes"] if s["name"].startswith("Color Trace")]
+        self.assertIn("#00ff00", [s["fill"] for s in made])
+        self.win.trace_preview_chk.setChecked(False)
+        self.assertIsNone(self.win.trace_overlay)
+        self.win.trace_preview_chk.setChecked(True)
         # Centerline Trace: open strokes, no fill
         self.win.set_tool("centertrace")
         QTest.mouseClick(self.c, Qt.LeftButton, Qt.ControlModifier, self.pt(*at(5, 5)))
         app.processEvents()
+        self.assertIsNone(self.win.trace_overlay)   # preview only while Color Trace is on
         cl = self.win.doc["shapes"][-1]
         self.assertIsNone(cl["fill"])
         self.assertTrue(cl["stroke"])
@@ -2900,6 +2920,12 @@ class UITestCase(unittest.TestCase):
         self.drag(*at(0, 0), *at(240, 180))
         cuts = [s for s in self.win.doc["shapes"] if s["name"].startswith("Picture Cut")]
         self.assertEqual(len(cuts), 2)
+        self.win.undo()
+        self.win.trace_both_tabs.setChecked(True)
+        self.drag(*at(0, 0), *at(240, 180))
+        cuts = [s for s in self.win.doc["shapes"] if s["name"].startswith("Picture Cut")]
+        self.assertEqual(len(cuts), 2)
+        self.assertGreater(self.bbox(cuts[0])[2], bb[2])   # second tab past the right edge
         # traced shapes cut; the bitmap doesn't
         from plexisign import cutters
         tp = cutters.build_toolpath(self.win.doc["shapes"], self.win.doc["page"],

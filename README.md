@@ -212,14 +212,20 @@ cut order, and send plotter output straight to a cutter over USB or serial.
     with sharp corners kept.
   - **Color Trace** — reduces the picture to N colours, skips the
     background, lists the colours (untick to skip, select and **Merge into
-    current**, **Undo merge**), then **Apply** traces each colour as a filled
-    shape in that colour (grouped).
+    current**, **Undo merge**, double-click or **Change colour…** to cut a
+    colour as a different one), then **Apply** traces each colour as a filled
+    shape in that colour (grouped). A live preview of the reduced colours
+    shows in the panel and over the bitmap on the canvas (colours that won't
+    be traced show white), and updates as you untick, merge and recolour.
   - **Centerline Trace** — single lines down the middle of strokes for
     engraving, routing or neon, with a minimum length, closed paths and an
     option to outline objects wider than a set width.
   - **Picture Cut** — a photo becomes horizontal or vertical stripes whose
     width follows the darkness, joined into groups by weeding tabs
-    (stripes, direction, brightness, enhance, stripes per tab).
+    (stripes, direction, brightness, enhance, stripes per tab). **Thinnest
+    stripe** and **Smallest gap** keep the light areas weedable and the dark
+    areas from running together, and **Tabs at both ends** holds long
+    stripes at each end.
 
   With any trace tool, **click** an object in the bitmap to trace just that
   object, **drag a box** to trace part of it (Shift: square), or
