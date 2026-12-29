@@ -60,7 +60,7 @@ def export_svg(doc, cut_only=False):
         f'viewBox="0 0 {_fmt(w)} {_fmt(h)}">',
     ]
     for shape in doc.get("shapes", []):
-        if not shape.get("visible", True):
+        if not shape.get("visible", True) or shape.get("type") == "image":
             continue
         d = subpaths_to_d(shape.get("subpaths", []))
         if not d:
@@ -93,7 +93,7 @@ def export_dxf(doc):
              "0", "ENDSEC",
              "0", "SECTION", "2", "ENTITIES"]
     for shape in doc.get("shapes", []):
-        if not shape.get("visible", True):
+        if not shape.get("visible", True) or shape.get("type") == "image":
             continue
         for sub in shape.get("subpaths", []):
             closed = bool(sub.get("closed"))
@@ -140,6 +140,10 @@ def _paint_document(painter, doc):
     from PySide6.QtGui import QColor, QPen
     for shape in doc.get("shapes", []):
         if not shape.get("visible", True):
+            continue
+        if shape.get("type") == "image":
+            from .bitmaps import paint_image
+            paint_image(painter, doc, shape)
             continue
         path = _subpaths_to_qpath(shape.get("subpaths", []))
         if path.isEmpty():
@@ -353,7 +357,7 @@ def export_eps(doc, path=None, title="PlexiSign artwork"):
         "1 setlinecap",
     ]
     for shape in doc.get("shapes", []):
-        if not shape.get("visible", True):
+        if not shape.get("visible", True) or shape.get("type") == "image":
             continue
         subpaths = shape.get("subpaths", [])
         ops = _ps_path_ops(subpaths)
@@ -399,6 +403,10 @@ def export_eps(doc, path=None, title="PlexiSign artwork"):
 # ---------------------------------------------------------------------------
 
 def save_project(doc, path):
+    from .bitmaps import prune_images
+    prune_images(doc)
+    if not doc.get("images"):
+        doc = {k: v for k, v in doc.items() if k != "images"}
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, indent=1)
 
@@ -423,6 +431,9 @@ def load_project(path):
     settings = dict(DEFAULT_SETTINGS)
     settings.update(data.get("settings", {}))
     doc["settings"] = settings
+    images = data.get("images")
+    if isinstance(images, dict):
+        doc["images"] = {str(k): str(v) for k, v in images.items()}
     guides = data.get("guides")
     if isinstance(guides, dict):
         clean = {}

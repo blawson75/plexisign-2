@@ -411,8 +411,8 @@ def build_toolpath(shapes, page, settings=None, tol=0.05):
 
     contours = []
     for shape in shapes:
-        if not shape.get("visible", True):
-            continue
+        if not shape.get("visible", True) or shape.get("type") == "image":
+            continue  # bitmaps are reference art and are never cut
         color = shape_cut_color(shape)
         for sub in shape.get("subpaths", []):
             closed = bool(sub.get("closed"))

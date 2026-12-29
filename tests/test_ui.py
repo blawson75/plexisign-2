@@ -1825,19 +1825,20 @@ class UITestCase(unittest.TestCase):
         n = len(self.win.doc["shapes"])
         self.win.undo()
         self.assertEqual(len(self.win.doc["shapes"]), n - 2)
-        # images go through Trace Image (both Open and Import)
+        # images are placed on the page as bitmaps (both Open and Import)
         img = os.path.join(d, "logo.png")
         from PySide6.QtGui import QImage
         im = QImage(64, 64, QImage.Format_RGB32)
         im.fill(QColor("#ffffff"))
         im.save(img)
-        with mock.patch.object(self.win, "trace_image_path", return_value=True) as tr:
-            self.assertTrue(self.win.import_path(img))
-            tr.assert_called_once_with(img)
-        with mock.patch.object(self.win, "trace_image_path", return_value=True) as tr:
-            self.win.dirty = False
-            self.win.open_path(img)
-            tr.assert_called_once_with(img)
+        before = len(self.win.doc["shapes"])
+        self.assertTrue(self.win.import_path(img))
+        placed = self.win.doc["shapes"][-1]
+        self.assertEqual(len(self.win.doc["shapes"]), before + 1)
+        self.assertEqual(placed["type"], "image")
+        self.win.dirty = False
+        self.assertTrue(self.win.open_path(img))
+        self.assertEqual([s["type"] for s in self.win.doc["shapes"]], ["image"])
         # broken files report an error instead of crashing
         bad = os.path.join(d, "broken.pdf")
         with open(bad, "wb") as fh:
@@ -2179,6 +2180,71 @@ class UITestCase(unittest.TestCase):
         # after another edit, Tab goes back to stepping through points
         self.win.nudge_selection(1, 0)
         self.assertFalse(self.win.can_swap_span_side())
+
+    def test_bitmap_objects_on_the_page(self):
+        from PySide6.QtGui import QImage
+        from plexisign import bitmaps, cutters, formats
+        path = os.path.join(self._prefs_tmp.name, "logo.png")
+        im = QImage(200, 100, QImage.Format_RGB32)
+        im.fill(QColor("#ffffff"))
+        p = QPainter(im)
+        p.fillRect(20, 20, 60, 60, QColor("#000000"))
+        p.end()
+        im.setDotsPerMeterX(int(100 / 0.0254))   # 100 dpi -> 50.8 mm wide
+        im.setDotsPerMeterY(int(100 / 0.0254))
+        im.save(path)
+        rect = self.make_rect(10, 10, 40, 40)
+        sh = self.win.place_image(path)
+        self.assertEqual(sh["type"], "image")
+        self.assertEqual(sh["px"], [200, 100])
+        bb = self.bbox(sh)
+        self.assertAlmostEqual(bb[2] - bb[0], 50.8, delta=0.1)
+        self.assertAlmostEqual(bb[3] - bb[1], 25.4, delta=0.1)
+        self.assertIn(sh["image"], self.win.doc["images"])
+        self.assertFalse(self.win.corner_box.isVisible())
+        # drawn on the canvas, selectable by clicking it, never cut
+        img = self.c.grab().toImage()
+        centre = self.pt(bb[0] + 8, bb[1] + 8)
+        self.assertEqual(img.pixelColor(centre).name(), "#000000")
+        self.win.set_selection([])
+        self.click((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+        self.assertEqual(self.win.selection, [sh["id"]])
+        tp = cutters.build_toolpath(self.win.doc["shapes"], self.win.doc["page"],
+                                    self.win.doc["settings"])
+        self.assertEqual(tp["stats"]["contours"], 1)     # just the rectangle
+        self.assertNotIn("logo", formats.export_dxf(self.win.doc))
+        self.assertEqual(formats.export_dxf(self.win.doc).count("POLYLINE"), 1)
+        # move / scale work through the frame; undo snapshots skip the pixels
+        self.win.nudge_selection(5, 0)
+        self.assertAlmostEqual(self.bbox(self.win.shape_by_id(sh["id"]))[0], bb[0] + 5)
+        pixels = self.win.doc["images"][sh["image"]]
+        self.assertNotIn(pixels[:60], self.win.undo_stack[-1])  # the pixel data isn't copied
+        self.win.undo()
+        self.assertIn(sh["image"], self.win.doc["images"])
+        # geometry tools leave bitmaps alone
+        rect2 = self.make_rect(30, 30, 60, 60)
+        self.win.set_selection([sh["id"], rect["id"], rect2["id"]])
+        self.win._apply_boolean("weld")
+        self.assertEqual(self.win.shape_by_id(sh["id"])["type"], "image")
+        self.assertIsNone(self.win.shape_by_id(rect["id"]))     # the rectangles welded
+        self.win.undo()
+        # saved and reopened with the picture embedded; unused pictures pruned
+        proj = os.path.join(self._prefs_tmp.name, "with-image.plexisign")
+        self.win.doc.setdefault("images", {})["img_unused"] = "AAAA"
+        formats.save_project(self.win.doc, proj)
+        loaded = formats.load_project(proj)
+        self.assertEqual(set(loaded["images"]), {sh["image"]})
+        bitmaps._qimage_cache.clear()
+        self.assertFalse(bitmaps.qimage(loaded, sh["image"]).isNull())
+        # page <-> pixel mapping follows the frame
+        s2 = self.win.shape_by_id(sh["id"])
+        b2 = self.bbox(s2)
+        px = bitmaps.page_to_pixel(s2, b2[0] + (b2[2] - b2[0]) / 2, b2[1])
+        self.assertAlmostEqual(px[0], 100, delta=0.01)
+        self.assertAlmostEqual(px[1], 0, delta=0.01)
+        back = bitmaps.pixel_to_page_fn(s2)(200, 100)
+        self.assertAlmostEqual(back[0], b2[2], places=6)
+        self.assertAlmostEqual(back[1], b2[3], places=6)
 
     def test_double_click_shape_switches_to_node_tool(self):
         sh = self.make_rect(50, 50, 150, 100)

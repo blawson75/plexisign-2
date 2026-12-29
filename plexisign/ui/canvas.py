@@ -10,7 +10,7 @@ from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QPainter, QPainterPat
                            QPainterPathStroker, QPen, QPolygonF, QTransform)
 from PySide6.QtWidgets import QApplication, QWidget
 
-from .. import cutters, fonts, geometry, model, pathedit, textpath
+from .. import bitmaps, cutters, fonts, geometry, model, pathedit, textpath
 from ..model import (ellipse_subpaths, flatten_cubic, iter_segments, line_subpaths, node,
                      rect_subpaths, subpaths_bbox, translate_subpaths)
 from . import theme
@@ -179,6 +179,15 @@ class CanvasWidget(QWidget):
         p.restore()
 
     def _paint_shape(self, p, shape):
+        if bitmaps.is_image(shape):
+            if not bitmaps.paint_image(p, self.mw.doc, shape):
+                pen = QPen(QColor("#94a3b8"))
+                pen.setCosmetic(True)
+                pen.setStyle(Qt.DashLine)
+                p.setPen(pen)
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(subpaths_to_qpath(shape.get("subpaths", [])))
+            return
         path = subpaths_to_qpath(shape.get("subpaths", []))
         if path.isEmpty():
             return
@@ -735,7 +744,7 @@ class CanvasWidget(QWidget):
                 continue
             path = subpaths_to_qpath(shape.get("subpaths", []))
             fill = shape.get("fill")
-            if fill and fill != "none" and path.contains(w):
+            if (fill and fill != "none" or bitmaps.is_image(shape)) and path.contains(w):
                 return shape["id"]
             sw = float(shape.get("stroke_width") or 0.0)
             stroke = shape.get("stroke")
@@ -756,7 +765,7 @@ class CanvasWidget(QWidget):
             sh = self.mw.shape_by_id(self.pen["sid"])
             return [sh] if sh is not None else []
         shapes = self.mw.selected_shapes()
-        if len(shapes) == 1 and shapes[0].get("type") != "text":
+        if len(shapes) == 1 and shapes[0].get("type") not in ("text", "image"):
             return [shapes[0]]
         return []
 
@@ -831,7 +840,7 @@ class CanvasWidget(QWidget):
         if len(shapes) != 1:
             return None
         sh = shapes[0]
-        if sh.get("type") == "text":
+        if sh.get("type") in ("text", "image"):
             return None
         d = self.drag
         if d is not None and d.get("kind") == "corner-radius":
@@ -1090,7 +1099,8 @@ class CanvasWidget(QWidget):
         stroker = QPainterPathStroker()
         stroker.setWidth(tol * 2)
         for shape in reversed(self.mw.doc["shapes"]):
-            if not shape.get("visible", True) or shape.get("locked") or shape.get("type") == "text":
+            if not shape.get("visible", True) or shape.get("locked") or \
+                    shape.get("type") in ("text", "image"):
                 continue
             path = subpaths_to_qpath(shape.get("subpaths", []))
             if not path.isEmpty() and stroker.createStroke(path).contains(w):
@@ -1342,7 +1352,7 @@ class CanvasWidget(QWidget):
         shift = bool(mods & Qt.ShiftModifier)
         mw = self.mw
         z = self.z
-        shapes = list(reversed(mw.selected_shapes()))
+        shapes = list(reversed(bitmaps.vector_only(mw.selected_shapes())))
         # 1. handles of selected nodes
         for (sid, si, ni) in list(mw.sel_nodes):
             sh = mw.shape_by_id(sid)
@@ -2065,7 +2075,8 @@ class CanvasWidget(QWidget):
     def _path_tool_targets(self, w):
         """Shapes the point tools act on: the selection, else the shape clicked."""
         mw = self.mw
-        shapes = [s for s in reversed(mw.selected_shapes()) if not s.get("locked")]
+        shapes = [s for s in reversed(bitmaps.vector_only(mw.selected_shapes()))
+                  if not s.get("locked")]
         if shapes:
             return shapes
         hit = self.hit_shape(w)
@@ -2076,7 +2087,8 @@ class CanvasWidget(QWidget):
         if sh is None:
             return []
         mw.set_selection([sh["id"]])
-        return [s for s in reversed(mw.selected_shapes()) if not s.get("locked")]
+        return [s for s in reversed(bitmaps.vector_only(mw.selected_shapes()))
+                if not s.get("locked")]
 
     @staticmethod
     def _point_rubber_polygon(d):
@@ -2243,7 +2255,7 @@ class CanvasWidget(QWidget):
     def _node_double_click(self, w):
         mw = self.mw
         z = self.z
-        shapes = list(reversed(mw.selected_shapes()))
+        shapes = list(reversed(bitmaps.vector_only(mw.selected_shapes())))
         # node hit -> toggle smooth / corner
         for sh in shapes:
             for si, sub in enumerate(sh["subpaths"]):

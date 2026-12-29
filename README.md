@@ -312,7 +312,10 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   PDF, AI, EPS (and `.ps`), plus PNG / WebP / JPG / BMP / GIF / TIFF images.
   **Open** starts a new untitled document (with the file's page size for
   PDF / AI / EPS) so saving never overwrites the original; **Import** adds the
-  artwork to the current design. Images go through **Trace Image**.
+  artwork to the current design. Images are placed on the page as
+  **bitmaps**: reference pictures you can move, scale, rotate and trace.
+  Bitmaps are saved inside the project but never cut and never exported to
+  DXF / EPS / cutter files (PNG and PDF export include them).
 - **SVG** — paths (including arcs and cubic/quadratic curves),
   transforms, style attributes, `rect`, `circle`, `ellipse`, `line`,
   `polyline`, `polygon`; unsupported elements are reported in the status bar.

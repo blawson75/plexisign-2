@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter,
                                QSpinBox, QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
-from .. import (APP_NAME, __version__, cutters, fonts, formats, geometry, importers, model,
-               pathedit, preferences, serial_send, textpath, updater)
+from .. import (APP_NAME, __version__, bitmaps, cutters, fonts, formats, geometry, importers,
+               model, pathedit, preferences, serial_send, textpath, updater)
 from . import theme
 from .canvas import CanvasWidget
 from .cutter_preview import CutterPreviewDialog
@@ -166,7 +166,7 @@ OPEN_FILTERS = ";;".join([
     "PDF documents (*.pdf)",
     "Adobe Illustrator (*.ai)",
     "EPS / PostScript (*.eps *.ps)",
-    f"Images to trace ({_IMAGE_GLOBS})",
+    f"Images / bitmaps ({_IMAGE_GLOBS})",
     "All files (*)",
 ])
 
@@ -1848,7 +1848,9 @@ class MainWindow(QMainWindow):
     # ==================================================================
     @staticmethod
     def _snap(doc):
-        return json.dumps(doc, separators=(",", ":"))
+        # pictures never change once placed, so undo snapshots leave them out
+        return json.dumps({k: v for k, v in doc.items() if k != "images"},
+                          separators=(",", ":"))
 
     def push_undo(self, clear_redo=True):
         snap = self._snap(self.doc)
@@ -1875,7 +1877,10 @@ class MainWindow(QMainWindow):
         self.show_status("Redo.")
 
     def _restore(self, snap):
+        images = self.doc.get("images")
         self.doc = json.loads(snap)
+        if images:
+            self.doc["images"] = images
         self.canvas.drag = None
         self.canvas.pen = None
         self._prune_selection()
@@ -1945,7 +1950,7 @@ class MainWindow(QMainWindow):
 
             is_text = single is not None and single.get("type") == "text"
             self.text_box.setVisible(is_text)
-            is_rect = (single is not None and not is_text
+            is_rect = (single is not None and not is_text and not bitmaps.is_image(single)
                        and model.rect_corners(single.get("subpaths", [])) is not None)
             self.corner_box.setVisible(is_rect)
             if is_rect:
@@ -2816,7 +2821,7 @@ class MainWindow(QMainWindow):
         """Put the selected text on the outline of the other selected shape."""
         shapes = self.selected_shapes()
         texts = [s for s in shapes if s.get("type") == "text"]
-        guides = [s for s in shapes if s.get("type") != "text"]
+        guides = [s for s in shapes if s.get("type") not in ("text", "image")]
         if len(texts) != 1 or len(guides) != 1:
             self.show_status("Select one text object and one shape or path, then choose Text on Path.")
             return
@@ -3429,7 +3434,7 @@ class MainWindow(QMainWindow):
     # modify / arrange operations
     # ==================================================================
     def _apply_boolean(self, op):
-        shapes = self.selected_shapes()
+        shapes = bitmaps.vector_only(self.selected_shapes())
         if len(shapes) < 2:
             self.show_status("Select at least two shapes for this operation (Shift+click or drag a box around them).")
             return
@@ -3464,7 +3469,7 @@ class MainWindow(QMainWindow):
         self.doc_changed()
 
     def outline_selection(self):
-        shapes = self.selected_shapes()
+        shapes = bitmaps.vector_only(self.selected_shapes())
         if not shapes:
             self.show_status("Select one or more closed shapes to outline.")
             return
@@ -3491,7 +3496,7 @@ class MainWindow(QMainWindow):
             f"{self.units.display(dist):+.2f} {self.units.suffix().strip()}.")
 
     def simplify_selection(self):
-        shapes = self.selected_shapes()
+        shapes = bitmaps.vector_only(self.selected_shapes())
         if not shapes:
             self.show_status("Select one or more shapes to simplify.")
             return
@@ -3565,7 +3570,7 @@ class MainWindow(QMainWindow):
         self.doc_changed()
 
     def toggle_closed(self):
-        shapes = self.selected_shapes()
+        shapes = bitmaps.vector_only(self.selected_shapes())
         if not shapes:
             self.show_status("Select a path to close or open.")
             return
@@ -3590,7 +3595,7 @@ class MainWindow(QMainWindow):
         self.show_status(f"Toggled {len(target_subs)} path(s).")
 
     def reverse_selection(self):
-        shapes = self.selected_shapes()
+        shapes = bitmaps.vector_only(self.selected_shapes())
         if not shapes:
             self.show_status("Select a path to reverse.")
             return
@@ -3954,8 +3959,9 @@ class MainWindow(QMainWindow):
     def _edit_targets(self):
         shapes = self.selected_shapes()
         if shapes:
-            return [s for s in shapes if not s.get("locked")]
-        return [s for s in self.doc["shapes"] if s.get("visible", True) and not s.get("locked")]
+            return [s for s in bitmaps.vector_only(shapes) if not s.get("locked")]
+        return [s for s in bitmaps.vector_only(self.doc["shapes"])
+                if s.get("visible", True) and not s.get("locked")]
 
     def knife_cut(self, p0, p1):
         """Cut shapes along the segment p0–p1 into separate pieces."""
@@ -4025,7 +4031,7 @@ class MainWindow(QMainWindow):
     # distort / envelope
     # ------------------------------------------------------------------
     def distort_selection(self, style=None, amount=None):
-        shapes = self.selected_shapes()
+        shapes = bitmaps.vector_only(self.selected_shapes())
         if not shapes:
             self.show_status("Select the artwork or text to distort.")
             return
@@ -4074,7 +4080,7 @@ class MainWindow(QMainWindow):
     # stripes / rhinestones
     # ------------------------------------------------------------------
     def stripe_selection(self, stripe=None, gap=None, angle=0.0):
-        shapes = [s for s in self.selected_shapes() if not s.get("locked")]
+        shapes = [s for s in bitmaps.vector_only(self.selected_shapes()) if not s.get("locked")]
         if not shapes:
             self.show_status("Select closed shapes or text to stripe.")
             return
@@ -4102,7 +4108,7 @@ class MainWindow(QMainWindow):
                          f"stripes, {self.units.label(gap, 2)} gaps at {angle:g}°.")
 
     def rhinestone_selection(self, stone=None, gap=None, mode="outline", clearance=0.2):
-        shapes = self.selected_shapes()
+        shapes = bitmaps.vector_only(self.selected_shapes())
         if not shapes:
             self.show_status("Select the artwork or text to turn into a rhinestone template.")
             return
@@ -4194,7 +4200,7 @@ class MainWindow(QMainWindow):
     # shadow
     # ------------------------------------------------------------------
     def add_shadow(self, style=None, dx=None, dy=None, color=None, knockout=True):
-        shapes = self.selected_shapes()
+        shapes = bitmaps.vector_only(self.selected_shapes())
         if not shapes:
             self.show_status("Select the shapes or text to add a shadow to.")
             return
@@ -4849,7 +4855,7 @@ class MainWindow(QMainWindow):
         self._reset_editor_state()
         self.set_tool("select")
         if ext in importers.IMAGE_EXTENSIONS:
-            ok = self.trace_image_path(path)
+            ok = self.place_image(path) is not None
         elif ext == ".svg":
             ok = self.import_svg_path(path)
         else:
@@ -4875,7 +4881,7 @@ class MainWindow(QMainWindow):
         if ext == ".svg":
             return self.import_svg_path(path)
         if ext in importers.IMAGE_EXTENSIONS:
-            return self.trace_image_path(path)
+            return self.place_image(path) is not None
         if ext == ".plexisign":
             try:
                 other = formats.load_project(path)
@@ -4956,6 +4962,37 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # bitmap tracing
     # ------------------------------------------------------------------
+    def place_image(self, path, width_mm=None):
+        """Put a picture on the page as a bitmap object (for tracing / reference)."""
+        try:
+            key, b64, pw, ph, dpi = bitmaps.load_image_file(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Place image", f"Could not read {path} as an image:\n{exc}")
+            return None
+        page = self.doc["page"]
+        if width_mm is None:
+            width_mm = pw / (dpi or bitmaps.DEFAULT_DPI) * 25.4
+            # keep it to a comfortable size on the page
+            fit = min(float(page["w"]) * 0.8 / width_mm,
+                      float(page["h"]) * 0.8 / (width_mm * ph / pw), 1.0)
+            width_mm *= fit
+        height_mm = width_mm * ph / pw
+        x = (float(page["w"]) - width_mm) / 2.0
+        y = (float(page["h"]) - height_mm) / 2.0
+        sh = bitmaps.make_image_shape(key, pw, ph, x, y, width_mm,
+                                      name=f"Bitmap: {os.path.basename(path)}")
+        self.push_undo()
+        self.doc.setdefault("images", {})[key] = b64
+        self.doc["shapes"].append(sh)
+        self.selection = [sh["id"]]
+        self.sel_nodes = set()
+        self.doc_changed()
+        self.show_status(
+            f"Placed {os.path.basename(path)} ({pw} × {ph} px, "
+            f"{self.units.label(width_mm, 1)} × {self.units.label(height_mm, 1)}). "
+            "Bitmaps are never cut — trace them to make cut lines.")
+        return sh
+
     def trace_image_dialog(self):
         start_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
         path, _ = QFileDialog.getOpenFileName(
