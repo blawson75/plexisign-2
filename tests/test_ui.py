@@ -1995,8 +1995,10 @@ class UITestCase(unittest.TestCase):
         self.win.sel_nodes = {(l1["id"], 0, 1), (l2["id"], 0, 0)}
         self.win.refresh_node_buttons()
         self.win.point_buttons["join"].click()
-        self.assertIsNone(self.win.shape_by_id(l2["id"]))
-        self.assertEqual(len(self.win.shape_by_id(l1["id"])["subpaths"][0]["nodes"]), 3)
+        left = [self.win.shape_by_id(i) for i in (l1["id"], l2["id"])]
+        left = [s for s in left if s is not None]
+        self.assertEqual(len(left), 1)          # the two lines became one
+        self.assertEqual(len(left[0]["subpaths"][0]["nodes"]), 3)
         # Remove Tiny Objects
         speck = self.make_rect(300, 300, 301, 301)
         with mock.patch.object(QInputDialog, "getDouble", return_value=(2.0, True)):

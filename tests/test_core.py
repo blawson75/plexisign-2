@@ -1681,6 +1681,131 @@ class PathEditTests(unittest.TestCase):
         self.assertEqual(len(self.pe.remove_tiny(specks, 1.0)), 1)
 
 
+class FlexiTraceTests(unittest.TestCase):
+    """Autotrace, Color Trace, Centerline and Picture Cut (plexisign.tracing)."""
+
+    def setUp(self):
+        import numpy as np
+        from plexisign import tracing
+        self.np = np
+        self.tr = tracing
+        img = np.full((120, 240, 3), 255, dtype=np.uint8)
+        img[20:80, 20:80] = (0, 0, 0)            # black square
+        img[40:60, 40:60] = (255, 255, 255)      # with a hole
+        yy, xx = np.mgrid[0:120, 0:240]
+        img[(xx - 160) ** 2 + (yy - 60) ** 2 < 35 ** 2] = (200, 0, 0)   # red disc
+        img[100:104, 20:220] = (0, 0, 200)       # thin blue bar
+        img[5, 200] = (0, 0, 0)                  # a speck of dust
+        self.img = img
+
+    def test_components_and_specks(self):
+        np = self.np
+        m = np.zeros((10, 10), dtype=bool)
+        m[1:3, 1:3] = True
+        m[5:9, 5:9] = True
+        m[3, 3] = True                           # touches the first block diagonally
+        labels, sizes = self.tr.label_components(m)
+        self.assertEqual(len(sizes) - 1, 2)
+        self.assertEqual(sorted(sizes[1:]), [5, 16])
+        m2 = m.copy()
+        m2[6, 6] = False                         # pinhole
+        cleaned = self.tr.remove_specks(m2, 6)
+        self.assertTrue(cleaned[6, 6])           # hole filled
+        self.assertFalse(cleaned[1, 1])          # small blob removed
+
+    def test_autotrace_regions_curves_and_corners(self):
+        tr = self.tr
+        out = tr.autotrace(self.img, threshold=100, noise="less")
+        subs = out[0].subpaths
+        boxes = sorted(tuple(round(v) for v in subpaths_bbox([s])) for s in subs)
+        self.assertIn((20, 20, 79, 79), boxes)   # outer square
+        self.assertIn((40, 40, 59, 59), boxes)   # its hole
+        self.assertFalse(any(b[0] >= 199 and b[1] <= 6 for b in boxes))  # speck removed
+        disc = [s for s in subs if subpaths_bbox([s])[0] > 120]
+        self.assertTrue(any(n["s"] for n in disc[0]["nodes"]))           # smooth curve
+        square = [s for s in subs if tuple(round(v) for v in subpaths_bbox([s]))
+                  == (20, 20, 79, 79)][0]
+        self.assertTrue(all(not n["s"] for n in square["nodes"]))        # sharp corners
+        one = tr.autotrace(self.img, region=("point", 30, 30), threshold=100)[0].subpaths
+        self.assertEqual(len(one), 2)            # the square and its hole only
+        inside_hole = tr.autotrace(self.img, region=("point", 50, 50), threshold=100)
+        self.assertEqual(len(inside_hole[0].subpaths), 2)
+        boxed = tr.autotrace(self.img, region=("rect", 120, 0, 240, 95), threshold=100)
+        self.assertEqual(len(boxed[0].subpaths), 1)
+        with self.assertRaises(tr.TraceError):
+            tr.autotrace(self.img, region=("point", 230, 10))
+        light = tr.autotrace(self.img, threshold=100, reverse=True)[0].subpaths
+        self.assertGreaterEqual(len(light), 1)
+
+    def test_color_trace_background_toggle_and_merge(self):
+        tr = self.tr
+        post = tr.posterize(self.img, colors=4, edge_filter="none")
+        self.assertEqual(post.palette[post.background], (255, 255, 255))
+        outs = tr.color_trace(post, noise="less")
+        colors = {o.color for o in outs}
+        self.assertEqual(len(outs), 3)           # black, red and blue; no background
+        reds = [o for o in outs if o.color.startswith("#c")]
+        self.assertEqual(len(reds), 1)
+        red_i = post.palette.index(next(c for c in post.palette if c[0] > 150 and c[1] < 50))
+        blue_i = post.palette.index(next(c for c in post.palette if c[2] > 150 and c[0] < 50))
+        off = tr.color_trace(post, enabled=[i for i in range(len(post.palette)) if i != red_i])
+        self.assertEqual(len(off), 2)
+        post.mapping[blue_i] = red_i             # merge blue into red
+        merged = tr.color_trace(post)
+        self.assertEqual(len(merged), 2)
+        red_out = [o for o in merged if o.color == tr._hex(post.palette[red_i])][0]
+        self.assertGreater(subpaths_bbox(red_out.subpaths)[3], 100)   # now includes the bar
+        self.assertTrue(colors)
+
+    def test_centerline_and_outline_wide(self):
+        np, tr = self.np, self.tr
+        img = np.full((60, 200, 3), 255, dtype=np.uint8)
+        img[28:33, 20:180] = 0                   # a 5 px line
+        out = tr.centerline_trace(img, threshold=100, min_length=10)
+        lines = [o for o in out if not o.filled]
+        self.assertEqual(len(lines), 1)
+        sub = lines[0].subpaths[0]
+        self.assertFalse(sub["closed"])
+        ys = [n["y"] for n in sub["nodes"]]
+        self.assertTrue(all(abs(y - 30) <= 1.0 for y in ys))
+        xs = [n["x"] for n in sub["nodes"]]
+        self.assertGreater(max(xs) - min(xs), 140)
+        img[5:55, 185:198] = 0                   # a wide blob
+        out = tr.centerline_trace(img, threshold=100, outline_wide=True, max_width=8)
+        names = [o.name for o in out]
+        self.assertIn("Centerline outlines", names)
+        self.assertIn("Centerline", names)
+
+    def test_picture_cut_stripes_follow_darkness(self):
+        np, tr = self.np, self.tr
+        img = np.full((100, 200, 3), 255, dtype=np.uint8)
+        img[:, 100:] = 0                         # right half black
+        out = tr.picture_cut(img, stripes=10, group=5, enhance=False)
+        self.assertEqual(len(out), 2)            # two groups joined by tabs
+        from shapely.geometry import box
+        g = geometry.evenodd_geometry(out[0].subpaths)
+        left = g.intersection(box(10, 0, 90, 100))
+        right = g.intersection(box(110, 0, 190, 100))
+        self.assertGreater(right.area, left.area * 5)                    # dark = thick
+        vert = tr.picture_cut(img, stripes=10, group=10, horizontal=False)
+        self.assertEqual(len(vert), 1)
+        bb = subpaths_bbox(vert[0].subpaths)
+        self.assertLess(bb[1], 0)                # the tab runs along the top edge
+
+    def test_qimage_and_resolution_helpers(self):
+        tr = self.tr
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        im = QImage(4, 2, QImage.Format_ARGB32)
+        im.fill(QColor(0, 0, 0, 0))              # fully transparent -> white
+        self.assertTrue((tr.qimage_to_rgb(im) == 255).all())
+        self.assertEqual(tr.resolution_factor("1/4", 100, 100), 4)
+        self.assertEqual(tr.resolution_factor("optimal", 5000, 100), 8)
+        self.assertEqual(tr.downsample(self.img, 2).shape, (60, 120, 3))
+
+
 class PathTextTests(unittest.TestCase):
     """Text laid out along a path or inside a shape (plexisign.textpath)."""
 
