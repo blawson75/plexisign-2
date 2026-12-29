@@ -367,6 +367,16 @@ class CanvasWidget(QWidget):
         if not d:
             return
         kind = d.get("kind")
+        if kind == "trace-box":
+            (x0, y0), (x1, y1) = d["start"], d["cur"]
+            pen = QPen(QColor("#ea580c"))
+            pen.setCosmetic(True)
+            pen.setWidthF(1.3)
+            pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(QColor(234, 88, 12, 24))
+            p.drawRect(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+            return
         if kind == "point-rubber":
             poly = self._point_rubber_polygon(d)
             pen = QPen(QColor(theme.SELECT))
@@ -962,6 +972,10 @@ class CanvasWidget(QWidget):
             self._press_point_tool(w, tool)
         elif tool == "makearc":
             self._press_make_arc(w)
+        elif tool in ("autotrace", "colortrace", "centertrace", "picturecut"):
+            self.drag = {"kind": "trace-box", "start": (w.x(), w.y()), "cur": (w.x(), w.y()),
+                         "ctrl": bool(event.modifiers() & Qt.ControlModifier)}
+            self.update()
         elif tool == "pen":
             self._press_pen(w, event.modifiers())
         elif tool in ("rect", "ellipse", "line", "polygon", "star", "arrow"):
@@ -1520,6 +1534,15 @@ class CanvasWidget(QWidget):
             self._drag_guide(w, pos)
         elif kind == "make-arc":
             self._drag_make_arc(w, self._shift_active(mods))
+        elif kind == "trace-box":
+            x0, y0 = d["start"]
+            x1, y1 = w.x(), w.y()
+            if self._shift_active(mods):  # square box
+                side = max(abs(x1 - x0), abs(y1 - y0))
+                x1 = x0 + math.copysign(side, x1 - x0 or 1)
+                y1 = y0 + math.copysign(side, y1 - y0 or 1)
+            d["cur"] = (x1, y1)
+            self.update()
         elif kind == "point-rubber":
             if d["incline"] and d["edge"] is None and not (mods & Qt.ControlModifier):
                 d["edge"] = d["cur"]  # Ctrl released: the first edge is fixed
@@ -1860,6 +1883,11 @@ class CanvasWidget(QWidget):
             if d.get("moved"):
                 mw.doc_changed()
             return
+        if kind == "trace-box":
+            self.drag = None
+            self._finish_trace_box(d)
+            self.update()
+            return
         if kind == "measure":
             self.drag = None
             self.measurement = (d["start"], d["cur"])
@@ -2172,6 +2200,23 @@ class CanvasWidget(QWidget):
             self.step_selected_points(-1 if back else 1)
             return True
         return super().event(ev)
+
+    def _finish_trace_box(self, d):
+        """Click = trace one object, Ctrl+click = trace everything, drag = trace a box."""
+        mw = self.mw
+        (x0, y0), (x1, y1) = d["start"], d["cur"]
+        dragged = max(abs(x1 - x0), abs(y1 - y0)) * self.z >= 4
+        if dragged:
+            sh = mw.image_at(x0, y0) or mw.image_in_box(x0, y0, x1, y1)
+            region = ("rect", min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        else:
+            sh = mw.image_at(x0, y0)
+            region = ("all",) if d.get("ctrl") else ("point", x0, y0)
+        if sh is None:
+            mw.show_status("Click on a bitmap (place one with Trace Image or Import), or drag "
+                           "a box over it.")
+            return
+        mw.run_trace(sh, region)
 
     def _press_make_arc(self, w):
         """Make Arc: grab a segment; dragging sideways bends it into an arc."""
@@ -2520,7 +2565,8 @@ class CanvasWidget(QWidget):
             return
         if tool in ("rect", "ellipse", "line", "polygon", "star", "arrow", "text", "knife",
                     "eraser", "measure", "vtext", "blocktext", "arctext", "addpoint",
-                    "delpoint", "scissors", "startpoint", "makearc"):
+                    "delpoint", "scissors", "startpoint", "makearc", "autotrace", "colortrace",
+                    "centertrace", "picturecut"):
             self._set_cursor(Qt.CrossCursor)
             return
         if tool in ("pathtext", "vpathtext"):

@@ -22,7 +22,7 @@ from .. import (APP_NAME, __version__, bitmaps, cutters, fonts, formats, geometr
 from . import theme
 from .canvas import CanvasWidget
 from .cutter_preview import CutterPreviewDialog
-from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, TraceDialog, UpdateWorker
+from .dialogs import OffsetDialog, SendWorker, SimplifyDialog, UpdateWorker
 from .rulers import RULER_THICKNESS, RulerWidget
 from .theme import checked_icon, make_icon
 from .units import SYSTEMS, UnitManager
@@ -58,6 +58,13 @@ TOOL_DEFS = [
     ("vpathtext", "Vertical Path Text",
      "Vertical path text — click a shape or path to stack upright characters along it"),
     ("measure", "Measure", "Measure distances and angles (M)"),
+    ("autotrace", "Autotrace", "Autotrace — click an object in a bitmap, drag a box, or "
+     "Ctrl+click to trace everything"),
+    ("colortrace", "Color Trace", "Color Trace — reduce a bitmap to a few colours and trace "
+     "each one as a filled shape"),
+    ("centertrace", "Centerline Trace", "Centerline Trace — one line down the middle of "
+     "strokes, for engraving, routing and neon"),
+    ("picturecut", "Picture Cut", "Picture Cut — turn a photo into cuttable stripes"),
 ]
 
 SHAPE_TOOLS = ("rect", "ellipse", "polygon", "star", "arrow")
@@ -65,6 +72,8 @@ SHAPE_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in SHAPE_TOOLS]
 TOOL_LABELS = {key: label for key, label, _tip in TOOL_DEFS}
 SHAPE_SHORTCUTS = {"rect": "R", "ellipse": "E", "polygon": "G", "star": "S", "arrow": "W"}
 TEXT_TOOLS = ("text", "vtext", "blocktext", "arctext", "pathtext", "vpathtext")
+TRACE_TOOLS = ("autotrace", "colortrace", "centertrace", "picturecut")
+TRACE_TOOL_DEFS = [d for d in TOOL_DEFS if d[0] in TRACE_TOOLS]
 PATH_EDIT_TOOLS = ("node", "addpoint", "delpoint", "scissors", "startpoint", "makearc",
                    "knife")
 # Path Edit tools that show and work on points (everything but the Cleaver)
@@ -136,6 +145,10 @@ TOOL_HINTS = {
     "pen": "Pen: click for corners, click-drag for curves · click the first node to close · Enter or double-click finishes · Esc cancels",
     "knife": "Knife: drag a line right across the shapes to cut them into pieces · acts on the selection, or on every shape the line crosses when nothing is selected · Shift snaps to 45°",
     "eraser": "Eraser: drag over shapes to erase with a round brush (set its size in Tool options) · acts on the selection, or on every shape you touch when nothing is selected",
+    "autotrace": "Autotrace: click an object in a bitmap to trace it · drag a box to trace part (Shift: square) · Ctrl+click traces everything · settings in Tool options",
+    "colortrace": "Color Trace: click, drag a box or Ctrl+click a bitmap to find its colours · switch colours off or merge them in Tool options · then Apply",
+    "centertrace": "Centerline Trace: click, drag a box or Ctrl+click a bitmap to trace single lines down the middle of its strokes",
+    "picturecut": "Picture Cut: drag a box over a photo (or Ctrl+click for all of it) to cut it into stripes",
     "measure": "Measure: drag between two points to read the distance, ΔX, ΔY and angle · Shift snaps to 45° · the result stays until you measure again or change tool",
     "rect": "Rectangle: drag to draw · Shift for a square · set Corner radius in Tool options before drawing or in the Shape panel after",
     "ellipse": "Ellipse: drag to draw · hold Shift for a circle",
@@ -208,6 +221,10 @@ class MainWindow(QMainWindow):
         self._shape_tool = "rect"
         self._text_tool = "text"
         self._path_tool = "node"
+        self._trace_tool = "autotrace"
+        self._trace_cache = {}
+        self._color_post = None      # posterized bitmap waiting for Apply
+        self._color_pending = None   # (image id, region) for Color Trace
         self.handle_mode = "default"
         self._last_corner_radius = 5.0
         self.zoom = 1.0
@@ -395,7 +412,10 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._toolbar_button(
             "Import", "Add artwork from a file to this design: PlexiSign, SVG, DXF, PDF, AI, "
             "EPS, or an image (PNG, WebP, JPG…) to trace", self.import_file))
-        lay.addWidget(self._toolbar_button("Trace Image", "Convert a bitmap (PNG, JPG…) into cut outlines", self.trace_image_dialog))
+        lay.addWidget(self._toolbar_button(
+            "Trace Image", "Place a bitmap (PNG, JPG…) on the page and trace it into cut "
+            "lines with Autotrace, Color Trace, Centerline Trace or Picture Cut",
+            self.trace_image_dialog))
         save_btn = self._toolbar_button(
             "Save", "Save project or choose the file format (Ctrl+S)", self.save_project)
         save_menu = QMenu(save_btn)
@@ -470,6 +490,8 @@ class MainWindow(QMainWindow):
         self.shape_actions = {}
         self.text_actions = {}
         self.path_edit_actions = {}
+        self.trace_actions = {}
+        trace_added = False
         shapes_added = False
         text_added = False
         path_added = False
@@ -478,6 +500,11 @@ class MainWindow(QMainWindow):
                 if not path_added:
                     self._build_path_edit_tool(lay)
                     path_added = True
+                continue
+            if key in TRACE_TOOLS:
+                if not trace_added:
+                    self._build_trace_tool(lay)
+                    trace_added = True
                 continue
             if key in SHAPE_TOOLS:
                 if not shapes_added:
@@ -607,6 +634,41 @@ class MainWindow(QMainWindow):
         self.tool_group.addButton(btn)
         lay.addWidget(btn)
 
+    def _build_trace_tool(self, lay):
+        """Build the Trace dropdown (Autotrace, Color Trace, Centerline, Picture Cut)."""
+        btn = QToolButton()
+        btn.setObjectName("ShapesTool")
+        btn.setCheckable(True)
+        btn.setIconSize(QSize(22, 22))
+        btn.setFixedSize(42, 42)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFocusPolicy(Qt.NoFocus)
+        menu = QMenu(btn)
+        menu.setObjectName("ShapesMenu")
+        menu.setToolTipsVisible(True)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for key, label, tip in TRACE_TOOL_DEFS:
+            act = QAction(make_icon(key), label, menu)
+            act.setCheckable(True)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda checked=False, k=key: self._choose_trace_tool(k))
+            group.addAction(act)
+            menu.addAction(act)
+            self.trace_actions[key] = act
+        btn.setMenu(menu)
+        btn.clicked.connect(lambda checked=False: self._choose_trace_tool(self._trace_tool))
+        self.trace_menu = menu
+        self.trace_tool_btn = btn
+        self.tool_group.addButton(btn)
+        lay.addWidget(btn)
+
+    def _choose_trace_tool(self, key):
+        if key in TRACE_TOOLS:
+            self._trace_tool = key
+            self.set_tool(key)
+
     def _choose_path_edit_tool(self, key):
         if key not in PATH_EDIT_TOOLS:
             return
@@ -642,6 +704,14 @@ class MainWindow(QMainWindow):
             "use the arrow to choose another shape")
         for key, act in self.shape_actions.items():
             act.setChecked(key == self._shape_tool)
+        if hasattr(self, "trace_tool_btn"):
+            self.trace_tool_btn.setChecked(self.tool in TRACE_TOOLS)
+            self.trace_tool_btn.setIcon(checked_icon(self._trace_tool))
+            self.trace_tool_btn.setToolTip(
+                f"Trace: {TOOL_LABELS.get(self._trace_tool, 'Autotrace')} — click to use; the "
+                "arrow lists Autotrace, Color Trace, Centerline Trace and Picture Cut")
+            for key, act in self.trace_actions.items():
+                act.setChecked(key == self._trace_tool)
         if hasattr(self, "path_edit_btn"):
             self.path_edit_btn.setChecked(self.tool in PATH_EDIT_TOOLS)
             plabel = TOOL_LABELS.get(self._path_tool, "Select Point")
@@ -893,6 +963,7 @@ class MainWindow(QMainWindow):
         etb.addWidget(self.eraser_size_spin, 0, 1)
         etb.setColumnStretch(1, 1)
         tob.addWidget(self.eraser_tool_box)
+        self._build_trace_options(tob)
         self.tool_options_box.setVisible(False)
         lay.addWidget(self.tool_options_box)
 
@@ -1735,6 +1806,8 @@ class MainWindow(QMainWindow):
             self._text_tool = tool
         if tool in PATH_EDIT_TOOLS:
             self._path_tool = tool
+        if tool in TRACE_TOOLS:
+            self._trace_tool = tool
         if tool == self.tool:
             self._sync_tool_buttons()
             return
@@ -1905,7 +1978,7 @@ class MainWindow(QMainWindow):
             shapes = self.selected_shapes()
             n = len(shapes)
             editing_path_text = n == 1 and bool(shapes[0].get("path_text"))
-            show_tool_opts = (self.tool in ("rect", "polygon", "star", "eraser")
+            show_tool_opts = (self.tool in ("rect", "polygon", "star", "eraser") + TRACE_TOOLS
                               or (self.tool in PATH_TEXT_TOOLS and not editing_path_text))
             self.tool_options_box.setVisible(show_tool_opts)
             self.rect_tool_box.setVisible(self.tool == "rect")
@@ -1913,6 +1986,7 @@ class MainWindow(QMainWindow):
             self.star_tool_box.setVisible(self.tool == "star")
             self.pathtext_tool_box.setVisible(self.tool in PATH_TEXT_TOOLS)
             self.eraser_tool_box.setVisible(self.tool == "eraser")
+            self._sync_trace_options()
             self.shape_empty_lbl.setVisible(n == 0 and not show_tool_opts)
             # the new / selected shape's properties show under the tool options
             self.shape_box.setVisible(n > 0)
@@ -4962,6 +5036,418 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # bitmap tracing
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Flexi-style trace tools
+    # ------------------------------------------------------------------
+    def _build_trace_options(self, tob):
+        self.trace_box = QWidget()
+        tl = QVBoxLayout(self.trace_box)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(6)
+
+        def combo(items, current, tip):
+            cb = QComboBox()
+            for label, value in items:
+                cb.addItem(label, value)
+            cb.setCurrentIndex(max(0, cb.findData(current)))
+            cb.setToolTip(tip)
+            return cb
+
+        def row_grid(rows):
+            box = QWidget()
+            g = QGridLayout(box)
+            g.setContentsMargins(0, 0, 0, 0)
+            g.setHorizontalSpacing(6)
+            g.setVerticalSpacing(6)
+            for r, (text, w) in enumerate(rows):
+                if text is None:
+                    g.addWidget(w, r, 0, 1, 2)
+                    continue
+                lbl = QLabel(text)
+                lbl.setObjectName("Muted")
+                g.addWidget(lbl, r, 0)
+                g.addWidget(w, r, 1)
+            g.setColumnStretch(1, 1)
+            return box
+
+        levels = [("None", "none"), ("Less", "less"), ("More", "more"), ("Most", "most")]
+        self.trace_threshold = QSpinBox()
+        self.trace_threshold.setRange(1, 254)
+        self.trace_threshold.setValue(128)
+        self.trace_threshold.setToolTip("Pixels darker than this are traced (lighter when "
+                                        "Reverse image is ticked)")
+        self.trace_noise = combo(levels, "less", "How much speckle and dust is ignored")
+        self.trace_corners = combo(levels, "more", "How strongly sharp corners are kept "
+                                   "(None: everything becomes smooth curves)")
+        self.trace_tolerance = QSpinBox()
+        self.trace_tolerance.setRange(0, 100)
+        self.trace_tolerance.setValue(30)
+        self.trace_tolerance.setSuffix(" %")
+        self.trace_tolerance.setToolTip("Low: follow the bitmap closely (more points). "
+                                        "High: smoother curves, fewer points")
+        self.trace_basic_box = row_grid([("Threshold", self.trace_threshold),
+                                         ("Noise reduction", self.trace_noise),
+                                         ("Corners", self.trace_corners),
+                                         ("Tolerance", self.trace_tolerance)])
+        tl.addWidget(self.trace_basic_box)
+        self.trace_resolution = combo([("Optimal", "optimal"), ("Full", "full"), ("1/2", "1/2"),
+                                       ("1/4", "1/4"), ("1/8", "1/8")], "optimal",
+                                      "Resolution the bitmap is traced at — lower is quicker "
+                                      "with fewer points")
+        self.trace_color_btn = ColorButton(default="#000000")
+        self.trace_color_btn.setToolTip("Colour of the traced shapes")
+        self.trace_color_btn.clicked.connect(self._on_trace_color)
+        self.trace_reverse = QCheckBox("Reverse image")
+        self.trace_reverse.setToolTip("Trace the light areas instead of the dark ones")
+        tl.addWidget(row_grid([("Resolution", self.trace_resolution)]))
+        self.trace_color_row = row_grid([("Colour", self.trace_color_btn)])
+        tl.addWidget(self.trace_color_row)
+        tl.addWidget(row_grid([(None, self.trace_reverse)]))
+
+        # Color Trace
+        self.trace_colors_spin = QSpinBox()
+        self.trace_colors_spin.setRange(2, 16)
+        self.trace_colors_spin.setValue(6)
+        self.trace_colors_spin.setToolTip("Number of colours to reduce the bitmap to — use one "
+                                          "or two more than you need to keep every colour")
+        self.trace_edge = combo(levels, "less", "How much noise is removed while reducing "
+                                "the colours")
+        self.trace_color_list = QListWidget()
+        self.trace_color_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.trace_color_list.setMaximumHeight(150)
+        self.trace_color_list.setToolTip(
+            "Ticked colours are traced (the background is skipped). Select colours and press "
+            "Merge to trace them as the current (highlighted) colour")
+        self.trace_merge_btn = QPushButton("Merge into current")
+        self.trace_merge_btn.setObjectName("Tiny")
+        self.trace_merge_btn.clicked.connect(self.merge_trace_colors)
+        self.trace_unmerge_btn = QPushButton("Undo merge")
+        self.trace_unmerge_btn.setObjectName("Tiny")
+        self.trace_unmerge_btn.clicked.connect(self.unmerge_trace_colors)
+        self.trace_apply_btn = QPushButton("Apply")
+        self.trace_apply_btn.setObjectName("Accent")
+        self.trace_apply_btn.clicked.connect(self.apply_color_trace)
+        for b in (self.trace_merge_btn, self.trace_unmerge_btn, self.trace_apply_btn):
+            self._no_focus(b)
+        mrow = QWidget()
+        mr = QHBoxLayout(mrow)
+        mr.setContentsMargins(0, 0, 0, 0)
+        mr.setSpacing(4)
+        mr.addWidget(self.trace_merge_btn)
+        mr.addWidget(self.trace_unmerge_btn)
+        self.trace_color_box = row_grid([("Colours", self.trace_colors_spin),
+                                         ("Edge filter", self.trace_edge),
+                                         (None, self.trace_color_list), (None, mrow),
+                                         (None, self.trace_apply_btn)])
+        tl.addWidget(self.trace_color_box)
+
+        # Centerline Trace
+        self.trace_min_len = self._mm_spin(0, 1000, 1, 0.5, value=2.0)
+        self.units.register(self.trace_min_len, 0, 1000, 1, 0.5, 2.0)
+        self.trace_min_len.setToolTip("Lines shorter than this are left out")
+        self.trace_close = QCheckBox("Close paths")
+        self.trace_close.setChecked(True)
+        self.trace_close.setToolTip("Lines that go all the way round become closed paths")
+        self.trace_outline_wide = QCheckBox("Outline large objects")
+        self.trace_outline_wide.setToolTip("Objects wider than the width below are outlined "
+                                           "instead of getting a centre line")
+        self.trace_max_width = self._mm_spin(0.1, 1000, 1, 0.5, value=3.0)
+        self.units.register(self.trace_max_width, 0.1, 1000, 1, 0.5, 3.0)
+        self.trace_center_box = row_grid([("Minimum length", self.trace_min_len),
+                                          (None, self.trace_close),
+                                          (None, self.trace_outline_wide),
+                                          ("Wider than", self.trace_max_width)])
+        tl.addWidget(self.trace_center_box)
+
+        # Picture Cut
+        self.trace_stripes = QSpinBox()
+        self.trace_stripes.setRange(4, 400)
+        self.trace_stripes.setValue(40)
+        self.trace_direction = combo([("Horizontal", "h"), ("Vertical", "v")], "h",
+                                     "Direction of the stripes")
+        self.trace_brightness = QSpinBox()
+        self.trace_brightness.setRange(-80, 80)
+        self.trace_brightness.setSuffix(" %")
+        self.trace_brightness.setToolTip("Lighter or darker finished picture")
+        self.trace_enhance = QCheckBox("Enhance image")
+        self.trace_enhance.setChecked(True)
+        self.trace_enhance.setToolTip("Stretch the contrast before cutting the stripes")
+        self.trace_group = QSpinBox()
+        self.trace_group.setRange(1, 100)
+        self.trace_group.setValue(8)
+        self.trace_group.setToolTip("Stripes joined by one weeding tab")
+        self.trace_pcut_box = row_grid([("Stripes", self.trace_stripes),
+                                        ("Direction", self.trace_direction),
+                                        ("Brightness", self.trace_brightness),
+                                        (None, self.trace_enhance),
+                                        ("Stripes per tab", self.trace_group)])
+        tl.addWidget(self.trace_pcut_box)
+        self.trace_info = self._muted("")
+        tl.addWidget(self.trace_info)
+        self.trace_colors_spin.valueChanged.connect(self._reposterize)
+        self.trace_edge.currentIndexChanged.connect(self._reposterize)
+        self.trace_resolution.currentIndexChanged.connect(self._reposterize)
+        tob.addWidget(self.trace_box)
+
+    def _sync_trace_options(self):
+        tool = self.tool
+        on = tool in TRACE_TOOLS
+        self.trace_box.setVisible(on)
+        if not on:
+            return
+        self.trace_basic_box.setVisible(tool != "picturecut")
+        self.trace_color_box.setVisible(tool == "colortrace")
+        self.trace_center_box.setVisible(tool == "centertrace")
+        self.trace_pcut_box.setVisible(tool == "picturecut")
+        self.trace_color_row.setVisible(tool != "colortrace")
+        ready = self._color_post is not None
+        for w in (self.trace_merge_btn, self.trace_unmerge_btn, self.trace_apply_btn):
+            w.setEnabled(ready)
+        if not self.trace_info.text():
+            self.trace_info.setText(TOOL_HINTS.get(tool, ""))
+
+    def _on_trace_color(self):
+        c = self._pick_color(self.trace_color_btn.color(), "#000000", "Trace colour")
+        if c:
+            self.trace_color_btn.set_color(c)
+
+    def trace_options(self):
+        return {
+            "threshold": self.trace_threshold.value(),
+            "noise": self.trace_noise.currentData(),
+            "corners": self.trace_corners.currentData(),
+            "tolerance": self.trace_tolerance.value(),
+            "resolution": self.trace_resolution.currentData(),
+            "reverse": self.trace_reverse.isChecked(),
+            "color": self.trace_color_btn.color() or "#000000",
+        }
+
+    def _trace_pixels(self, sh):
+        """``(rgb, factor)`` for an image shape at the chosen resolution (cached)."""
+        from .. import tracing
+        img = bitmaps.qimage(self.doc, sh.get("image"))
+        if img is None:
+            raise tracing.TraceError("The picture data for this bitmap is missing.")
+        factor = tracing.resolution_factor(self.trace_resolution.currentData(),
+                                           img.width(), img.height())
+        key = (sh.get("image"), factor)
+        rgb = self._trace_cache.get(key)
+        if rgb is None:
+            rgb = tracing.downsample(tracing.qimage_to_rgb(img), factor)
+            self._trace_cache = {key: rgb}  # keep just the picture in use
+        return rgb, factor
+
+    def _trace_region(self, sh, region, factor):
+        """Page-space region -> traced-pixel region for the engine."""
+        if region is None or region[0] == "all":
+            return ("all",)
+        if region[0] == "point":
+            px = bitmaps.page_to_pixel(sh, region[1], region[2])
+            return ("point", px[0] / factor - 0.5, px[1] / factor - 0.5)
+        x0, y0, x1, y1 = region[1:]
+        pts = [bitmaps.page_to_pixel(sh, x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1),
+                                                             (x0, y1))]
+        xs = [p[0] / factor for p in pts]
+        ys = [p[1] / factor for p in pts]
+        return ("rect", min(xs), min(ys), max(xs), max(ys))
+
+    def _mm_per_traced_px(self, sh, factor):
+        corners = bitmaps.frame_corners(sh)
+        width_mm = math.dist(corners[0], corners[1])
+        return width_mm / (sh["px"][0] / float(factor))
+
+    def run_trace(self, sh, region=None, tool=None):
+        """Trace image shape ``sh`` with ``tool`` over a page-space ``region``.
+
+        ``region``: None / ("all",) / ("point", x, y) / ("rect", x0, y0, x1, y1).
+        Returns the new shapes (Color Trace only analyses; see apply_color_trace).
+        """
+        from .. import tracing
+        tool = tool or (self.tool if self.tool in TRACE_TOOLS else "autotrace")
+        try:
+            rgb, factor = self._trace_pixels(sh)
+            reg = self._trace_region(sh, region, factor)
+            o = self.trace_options()
+            if tool == "colortrace":
+                self._color_pending = (sh["id"], region)
+                self._reposterize()
+                return []
+            if tool == "autotrace":
+                outs = tracing.autotrace(rgb, reg, o["threshold"], o["reverse"], o["noise"],
+                                         o["corners"], o["tolerance"], o["color"])
+            elif tool == "centertrace":
+                mm = self._mm_per_traced_px(sh, factor)
+                outs = tracing.centerline_trace(
+                    rgb, reg, o["threshold"], o["reverse"], o["noise"], o["tolerance"],
+                    min_length=self.units.mm(self.trace_min_len) / mm,
+                    outline_wide=self.trace_outline_wide.isChecked(),
+                    max_width=self.units.mm(self.trace_max_width) / mm,
+                    close_paths=self.trace_close.isChecked(), corners=o["corners"],
+                    color=o["color"])
+            else:
+                outs = tracing.picture_cut(
+                    rgb, reg, self.trace_stripes.value(),
+                    self.trace_direction.currentData() == "h", self.trace_brightness.value(),
+                    self.trace_enhance.isChecked(), o["reverse"], self.trace_group.value(),
+                    o["color"])
+        except tracing.TraceError as exc:
+            self.show_status(str(exc))
+            return []
+        return self._add_trace_outputs(sh, outs, factor, TOOL_LABELS[tool])
+
+    def _add_trace_outputs(self, sh, outs, factor, label):
+        to_page = bitmaps.pixel_to_page_fn(sh, scale=factor)
+
+        def conv(x, y):
+            return to_page(x + 0.5, y + 0.5)  # traced pixel centres sit on integers
+        base = sh.get("name", "Bitmap").replace("Bitmap: ", "")
+        shapes = []
+        for o in outs:
+            subs = model.map_subpaths(o.subpaths, conv)
+            if not subs:
+                continue
+            if o.filled:
+                new = model.make_shape(subpaths=subs, name=f"{label}: {base}", fill=o.color,
+                                       stroke=None, stroke_width=0.0)
+            else:
+                new = model.make_shape(subpaths=subs, name=f"{label}: {base}", fill=None,
+                                       stroke=o.color, stroke_width=0.3)
+            shapes.append(new)
+        if not shapes:
+            self.show_status("Nothing was traced.")
+            return []
+        if len(shapes) > 1:
+            gid = model.new_id("g")
+            for new in shapes:
+                new["group"] = gid
+        self.push_undo()
+        self.doc["shapes"].extend(shapes)
+        self.selection = [s["id"] for s in shapes]
+        self.sel_nodes = set()
+        self.doc_changed()
+        nodes = sum(len(sp["nodes"]) for s in shapes for sp in s["subpaths"])
+        contours = sum(len(s["subpaths"]) for s in shapes)
+        msg = (f"{label}: {contours} contour(s), {nodes} points"
+               + (f" in {len(shapes)} colours" if label == "Color Trace" else "")
+               + ". Hide or delete the bitmap before cutting if it's in the way.")
+        self.show_status(msg)
+        self.trace_info.setText(msg)
+        return shapes
+
+    # Color Trace: analyse -> adjust colours -> Apply
+    def _reposterize(self, *_):
+        from .. import tracing
+        if self._color_pending is None:
+            return
+        sh = self.shape_by_id(self._color_pending[0])
+        if sh is None:
+            self._color_pending = None
+            return
+        rgb, factor = self._trace_pixels(sh)
+        self._color_post = tracing.posterize(rgb, self.trace_colors_spin.value(),
+                                             self.trace_edge.currentData(), scale=factor)
+        self._merge_history = []
+        self._fill_trace_colors()
+        self._sync_trace_options()
+        self.show_status("Color Trace: untick colours to skip them, merge similar ones, then "
+                         "press Apply.")
+
+    def _fill_trace_colors(self):
+        from PySide6.QtGui import QIcon
+        post = self._color_post
+        lst = self.trace_color_list
+        lst.blockSignals(True)
+        lst.clear()
+        if post is None:
+            lst.blockSignals(False)
+            return
+        total = float(sum(post.counts)) or 1.0
+        for i, (rgb, count) in enumerate(zip(post.palette, post.counts)):
+            hexc = "#%02x%02x%02x" % rgb
+            pm = QPixmap(16, 16)
+            pm.fill(QColor(hexc))
+            target = post.mapping[i]
+            text = f"{hexc}   {count / total * 100:.1f}%"
+            if i == post.background:
+                text += "   (background)"
+            if target != i:
+                text += f"   → {'#%02x%02x%02x' % post.palette[target]}"
+            item = QListWidgetItem(QIcon(pm), text)
+            item.setData(Qt.UserRole, i)
+            flags = item.flags() | Qt.ItemIsUserCheckable
+            item.setFlags(flags)
+            item.setCheckState(Qt.Unchecked if i == post.background else Qt.Checked)
+            if target != i:
+                item.setFlags(flags & ~Qt.ItemIsEnabled)
+            lst.addItem(item)
+        lst.blockSignals(False)
+
+    def merge_trace_colors(self):
+        post = self._color_post
+        cur = self.trace_color_list.currentItem()
+        if post is None or cur is None:
+            return
+        active = cur.data(Qt.UserRole)
+        picked = [it.data(Qt.UserRole) for it in self.trace_color_list.selectedItems()
+                  if it.data(Qt.UserRole) != active]
+        if not picked:
+            self.show_status("Select the colours to merge, then the one to merge them into last.")
+            return
+        self._merge_history.append(list(post.mapping))
+        for i in picked:
+            for j, t in enumerate(post.mapping):
+                if t == i:
+                    post.mapping[j] = active
+        self._fill_trace_colors()
+        self.show_status(f"Merged {len(picked)} colour(s).")
+
+    def unmerge_trace_colors(self):
+        if self._color_post is not None and getattr(self, "_merge_history", None):
+            self._color_post.mapping = self._merge_history.pop()
+            self._fill_trace_colors()
+
+    def apply_color_trace(self):
+        from .. import tracing
+        post = self._color_post
+        if post is None or self._color_pending is None:
+            self.show_status("Click a bitmap with Color Trace first.")
+            return []
+        sh = self.shape_by_id(self._color_pending[0])
+        if sh is None:
+            return []
+        enabled = [self.trace_color_list.item(r).data(Qt.UserRole)
+                   for r in range(self.trace_color_list.count())
+                   if self.trace_color_list.item(r).checkState() == Qt.Checked]
+        reg = self._trace_region(sh, self._color_pending[1], post.scale)
+        o = self.trace_options()
+        try:
+            outs = tracing.color_trace(post, reg, enabled, o["tolerance"], o["corners"],
+                                       o["noise"])
+        except tracing.TraceError as exc:
+            self.show_status(str(exc))
+            return []
+        return self._add_trace_outputs(sh, outs, post.scale, "Color Trace")
+
+    def image_at(self, x, y):
+        """Topmost visible bitmap whose frame contains page point (x, y)."""
+        from PySide6.QtCore import QPointF
+        from .canvas import subpaths_to_qpath
+        for sh in reversed(self.doc["shapes"]):
+            if bitmaps.is_image(sh) and sh.get("visible", True) and \
+                    subpaths_to_qpath(sh["subpaths"]).contains(QPointF(x, y)):
+                return sh
+        return None
+
+    def image_in_box(self, x0, y0, x1, y1):
+        for sh in reversed(self.doc["shapes"]):
+            if not (bitmaps.is_image(sh) and sh.get("visible", True)):
+                continue
+            bb = model.subpaths_bbox(sh["subpaths"])
+            if bb and not (bb[2] < min(x0, x1) or bb[0] > max(x0, x1)
+                           or bb[3] < min(y0, y1) or bb[1] > max(y0, y1)):
+                return sh
+        return None
+
     def place_image(self, path, width_mm=None):
         """Put a picture on the page as a bitmap object (for tracing / reference)."""
         try:
@@ -5003,43 +5489,15 @@ class MainWindow(QMainWindow):
         self.trace_image_path(path)
 
     def trace_image_path(self, path, width_mm=None):
-        """Open the trace dialog for ``path`` and add the result on accept."""
-        if QPixmap(path).isNull():
-            QMessageBox.warning(self, "Trace Image", f"Could not read {path} as an image.")
+        """Place a picture and pick up the trace tools, ready to trace it."""
+        sh = self.place_image(path, width_mm)
+        if sh is None:
             return False
-        page = self.doc["page"]
-        initial = float(width_mm) if width_mm else max(10.0, min(100.0, float(page["w"]) * 0.5))
-        dlg = TraceDialog(self, path, initial_width=initial)
-        if dlg.exec() != QDialog.Accepted:
-            return False
-        res = dlg.values()
-        if res is None:
-            return False
-        self.add_traced_shape(res, path)
-        return True
-
-    def add_traced_shape(self, result, source_path):
-        base = os.path.basename(source_path)
-        sh = model.make_shape(subpaths=copy.deepcopy(result.subpaths), name=f"Trace: {base}",
-                              fill="#334155", stroke=None, stroke_width=0.0)
-        bb = model.subpaths_bbox(sh["subpaths"])
-        if bb:
-            page = self.doc["page"]
-            dx = (float(page["w"]) - (bb[2] - bb[0])) / 2.0 - bb[0]
-            dy = (float(page["h"]) - (bb[3] - bb[1])) / 2.0 - bb[1]
-            model.translate_shape(sh, dx, dy)
-        self.push_undo()
-        self.doc["shapes"].append(sh)
-        self.selection = [sh["id"]]
-        self.sel_nodes = set()
-        self._text_undo_pushed = False
-        self.doc_changed()
-        noun = "contour" if result.contours == 1 else "contours"
+        self.set_tool(self._trace_tool)
         self.show_status(
-            f"Traced {result.contours} {noun} ({result.nodes} nodes) from {base} — "
-            f"{self.units.label(result.width_mm, 1)} × "
-            f"{self.units.label(result.height_mm, 1)}, centred on the page. "
-            "Change the fill colour, simplify or weld as needed.")
+            f"Placed {os.path.basename(path)} — click an object in it to trace that object, "
+            "drag a box to trace part of it, or Ctrl+click to trace everything. Change the "
+            "trace type with the Trace button on the left.")
         return True
 
     def export_svg(self):

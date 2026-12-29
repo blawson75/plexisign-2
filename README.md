@@ -202,14 +202,29 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   left/right roller margins, job position, job size and copy spacing fields) for display and editing
   while keeping geometry and cutter settings stored in millimetres; speed and
   force are never converted.
-- **Trace Image (bitmap → vectors)** — load PNG, JPEG, BMP, GIF, WebP or TIFF
-  artwork, adjust threshold / invert / smoothing / simplify / target width,
-  and watch the live preview of the traced contours over the source image.
-  The result is placed centred on the page as an editable path shape (outer
-  contours and holes, even-odd filled) that you can scale, weld, offset, cut
-  or recolour like any other shape. Transparency is composited over white.
+- **Trace tools (bitmap → vectors)** — modelled on Flexi's trace flyout.
+  **Trace Image** (or Import / Open) places the picture on the page as a
+  bitmap; the **Trace** button in the left rail is a dropdown of four tools,
+  with their settings in Tool options:
+  - **Autotrace** — an outline around each object: threshold, noise
+    reduction, corner recovery, tolerance (close fit ↔ smooth curves),
+    resolution, colour and reverse image. Results are smooth Bezier curves
+    with sharp corners kept.
+  - **Color Trace** — reduces the picture to N colours, skips the
+    background, lists the colours (untick to skip, select and **Merge into
+    current**, **Undo merge**), then **Apply** traces each colour as a filled
+    shape in that colour (grouped).
+  - **Centerline Trace** — single lines down the middle of strokes for
+    engraving, routing or neon, with a minimum length, closed paths and an
+    option to outline objects wider than a set width.
+  - **Picture Cut** — a photo becomes horizontal or vertical stripes whose
+    width follows the darkness, joined into groups by weeding tabs
+    (stripes, direction, brightness, enhance, stripes per tab).
 
-### Cutter output
+  With any trace tool, **click** an object in the bitmap to trace just that
+  object, **drag a box** to trace part of it (Shift: square), or
+  **Ctrl+click** to trace everything. Traced shapes land exactly on top of
+  the bitmap, which is never cut.
 - **Profiles** — Generic HP-GL, Vinyl Express Lynx S-60, Roland CAMM-1
   (RML-1), Graphtec GP-GL, Summa HP-GL and G-code (CNC / pen plotter), each
   with its own speed/force ranges, units and default roller/track side
@@ -419,9 +434,10 @@ it:
    a badge, choose **Path Text** (`Shift+T`), click the top of a circle, type,
    then click its bottom with Side *Inside* and tick **Flip**; drag the ◆
    handle to slide either line along the circle.
-5. Have a logo only as a bitmap? Press **Trace Image**, choose the file, tune
-   threshold / smoothing / simplify / width in the live preview and place the
-   traced outlines on the page.
+5. Have a logo only as a bitmap? Press **Trace Image** and choose the file: it
+   is placed on the page with Autotrace ready. Click an object in it, drag a
+   box, or Ctrl+click to trace everything (Color Trace, Centerline Trace and
+   Picture Cut are in the same Trace dropdown).
 6. In *Cut / Output* pick the cutter language (tick **Make Default** to use it
    for future launches), speed, force, overcut and origin. Switch on
    **Toolpath preview** to check order and travel, and tick **Separate passes

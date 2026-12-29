@@ -9,10 +9,11 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import (QCoreApplication, QEvent, QItemSelectionModel, QPoint, QPointF,  # noqa: E402
+                            QRectF, Qt, QTimer)
 from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -2776,68 +2777,134 @@ class UITestCase(unittest.TestCase):
         p.end()
         img.save(path)
 
-    def test_trace_dialog_defaults_and_live_update(self):
-        from plexisign import trace
-        from plexisign.ui.dialogs import TraceDialog
-        with tempfile.TemporaryDirectory() as td:
-            path = os.path.join(td, "logo.png")
-            self._make_trace_png(path)
-            dlg = TraceDialog(self.win, path, initial_width=80.0)
-            app.processEvents()
-            self.assertIsNotNone(dlg.values())
-            self.assertEqual(dlg.values().contours, 3)
-            self.assertAlmostEqual(dlg.values().width_mm, 80.0, places=1)
-            self.assertTrue(dlg.ok_btn.isEnabled())
-            self.assertIn("3 contours", dlg.info.text())
-            # raising the simplification tolerance reduces node count
-            nodes_before = dlg.values().nodes
-            dlg.simplify.setValue(2.0)
-            dlg._timer.stop()
-            dlg._run()
-            self.assertLess(dlg.values().nodes, nodes_before)
-            self.assertEqual(dlg.values().contours, 3)
-            # inverting a mostly-white logo traces the white background instead
-            dlg.invert.setChecked(True)
-            dlg._timer.stop()
-            dlg._run()
-            self.assertIsNotNone(dlg.values())
-            dlg.close()
+    def _placed_trace_png(self, colors=False):
+        path = os.path.join(self._prefs_tmp.name, "logo.png")
+        self._make_trace_png(path)
+        if colors:  # recolour the rectangle red
+            im = QImage(path)
+            p = QPainter(im)
+            p.fillRect(QRectF(150, 40, 60, 90), QColor("#dd0000"))
+            p.end()
+            im.save(path)
+        sh = self.win.place_image(path, width_mm=120.0)
+        return sh
 
-    def test_trace_image_path_adds_centred_shape_and_undo(self):
-        with tempfile.TemporaryDirectory() as td:
-            path = os.path.join(td, "logo.png")
-            self._make_trace_png(path)
+    def test_trace_image_places_bitmap_and_picks_trace_tool(self):
+        from plexisign.ui.main_window import TRACE_TOOLS
+        with mock.patch.object(QFileDialog, "getOpenFileName",
+                               return_value=(os.path.join(self._prefs_tmp.name, "logo.png"), "")):
+            self._make_trace_png(os.path.join(self._prefs_tmp.name, "logo.png"))
+            self.win.trace_image_dialog()
+        self.assertEqual(self.win.doc["shapes"][-1]["type"], "image")
+        self.assertEqual(self.win.tool, "autotrace")
+        self.assertTrue(self.win.trace_box.isVisible())
+        self.assertIn("Ctrl+click", self.win.hint_label.text())
+        self.assertEqual(list(self.win.trace_actions), list(TRACE_TOOLS))
+        for key, act in self.win.trace_actions.items():
+            act.trigger()
+            self.assertEqual(self.win.tool, key)
+            self.assertTrue(self.win.trace_tool_btn.isChecked())
+        self.win.set_tool("colortrace")
+        self.assertTrue(self.win.trace_color_box.isVisible())
+        self.assertFalse(self.win.trace_center_box.isVisible())
+        self.win.set_tool("picturecut")
+        self.assertTrue(self.win.trace_pcut_box.isVisible())
+        self.assertFalse(self.win.trace_basic_box.isVisible())
 
-            def accept_modal():
-                dlg = app.activeModalWidget()
-                if dlg is not None:
-                    dlg.accept()
+    def test_autotrace_click_box_and_ctrl_click(self):
+        img = self._placed_trace_png()
+        bb = self.bbox(img)
+        mm = (bb[2] - bb[0]) / 240.0          # 0.5 mm per pixel
+        def at(px, py):
+            return bb[0] + px * mm, bb[1] + py * mm
+        self.win.set_tool("autotrace")
+        self.click(*at(180, 85))                # click the rectangle -> just that object
+        traced = self.win.doc["shapes"][-1]
+        self.assertEqual(traced["type"], "path")
+        self.assertTrue(traced["name"].startswith("Autotrace: logo.png"))
+        self.assertEqual(len(traced["subpaths"]), 1)
+        tb = self.bbox(traced)
+        self.assertBBoxAlmost(tb, (*at(150, 40), *at(210, 130)), delta=1.0)  # on the bitmap
+        self.assertEqual(self.win.tool, "autotrace")                          # stays active
+        self.win.undo()
+        self.assertEqual(self.win.doc["shapes"][-1]["id"], img["id"])
+        # Ctrl+click: everything (ring with its hole + rectangle)
+        QTest.mouseClick(self.c, Qt.LeftButton, Qt.ControlModifier, self.pt(*at(5, 5)))
+        app.processEvents()
+        everything = self.win.doc["shapes"][-1]
+        self.assertEqual(len(everything["subpaths"]), 3)
+        self.win.undo()
+        # drag a box around the ring only
+        self.drag(*at(10, 10), *at(130, 150))
+        ring = self.win.doc["shapes"][-1]
+        self.assertEqual(len(ring["subpaths"]), 2)
+        self.assertLess(self.bbox(ring)[2], at(140, 0)[0])
+        # the trace colour setting is used
+        self.win.undo()
+        self.win.trace_color_btn.set_color("#00aa00")
+        self.click(*at(180, 85))
+        self.assertEqual(self.win.doc["shapes"][-1]["fill"], "#00aa00")
+        # clicking off the bitmap explains what to do
+        n = len(self.win.doc["shapes"])
+        self.click(500, 500)
+        self.assertEqual(len(self.win.doc["shapes"]), n)
+        self.assertIn("Click on a bitmap", self.win.hint_label.text())
 
-            QTimer.singleShot(250, accept_modal)
-            ok = self.win.trace_image_path(path, width_mm=120.0)
-            app.processEvents()
-            self.assertTrue(ok)
-            shapes = self.win.doc["shapes"]
-            self.assertEqual(len(shapes), 1)
-            sh = shapes[0]
-            self.assertEqual(sh["type"], "path")
-            self.assertEqual(sh["name"], "Trace: logo.png")
-            self.assertEqual(len(sh["subpaths"]), 3)
-            bb = self.bbox(sh)
-            # width is close to the requested 120 mm (simplify can pull in extremes)
-            self.assertAlmostEqual(bb[2] - bb[0], 120.0, delta=1.5)
-            # centred on the 600 x 600 page
-            self.assertAlmostEqual((bb[0] + bb[2]) / 2.0, 300.0, delta=1.0)
-            self.assertAlmostEqual((bb[1] + bb[3]) / 2.0, 300.0, delta=1.0)
-            self.assertEqual(self.win.selection, [sh["id"]])
-            self.assertIn("Traced 3 contours", self.win.hint_label.text())
-            self.assertTrue(self.win.dirty)
-            self.assertTrue(self.win.shape_box.isVisible())
-            # undo removes the traced shape again
-            self.win.undo()
-            self.assertEqual(self.win.doc["shapes"], [])
-            self.win.redo()
-            self.assertEqual(len(self.win.doc["shapes"]), 1)
+    def test_color_centerline_and_picture_cut_tools(self):
+        img = self._placed_trace_png(colors=True)
+        bb = self.bbox(img)
+        mm = (bb[2] - bb[0]) / 240.0
+        def at(px, py):
+            return bb[0] + px * mm, bb[1] + py * mm
+        # Color Trace: analyse, then Apply
+        self.win.set_tool("colortrace")
+        self.win.trace_colors_spin.setValue(3)
+        QTest.mouseClick(self.c, Qt.LeftButton, Qt.ControlModifier, self.pt(*at(5, 5)))
+        app.processEvents()
+        lst = self.win.trace_color_list
+        self.assertEqual(lst.count(), 3)
+        self.assertTrue(self.win.trace_apply_btn.isEnabled())
+        bg = [lst.item(r) for r in range(lst.count()) if "background" in lst.item(r).text()]
+        self.assertEqual(len(bg), 1)
+        self.assertEqual(bg[0].checkState(), Qt.Unchecked)
+        self.win.trace_apply_btn.click()
+        made = [s for s in self.win.doc["shapes"] if s["name"].startswith("Color Trace")]
+        self.assertEqual(len(made), 2)              # black and red, grouped
+        self.assertEqual(made[0]["group"], made[1]["group"])
+        fills = sorted(s["fill"] for s in made)
+        self.assertTrue(fills[0].startswith("#0") and fills[1].startswith("#d"))
+        # merge red into black -> one colour
+        self.win.undo()
+        black = next(r for r in range(lst.count()) if lst.item(r).text().startswith("#0"))
+        red = next(r for r in range(lst.count()) if lst.item(r).text().startswith("#d"))
+        lst.item(red).setSelected(True)
+        lst.setCurrentRow(black, QItemSelectionModel.Select)
+        self.win.merge_trace_colors()
+        self.assertIn("→", lst.item(red).text())
+        self.win.trace_apply_btn.click()
+        made = [s for s in self.win.doc["shapes"] if s["name"].startswith("Color Trace")]
+        self.assertEqual(len(made), 1)
+        self.win.unmerge_trace_colors()
+        self.assertNotIn("→", lst.item(red).text())
+        # Centerline Trace: open strokes, no fill
+        self.win.set_tool("centertrace")
+        QTest.mouseClick(self.c, Qt.LeftButton, Qt.ControlModifier, self.pt(*at(5, 5)))
+        app.processEvents()
+        cl = self.win.doc["shapes"][-1]
+        self.assertIsNone(cl["fill"])
+        self.assertTrue(cl["stroke"])
+        # Picture Cut on a box: stripe groups with tabs
+        self.win.set_tool("picturecut")
+        self.win.trace_stripes.setValue(12)
+        self.win.trace_group.setValue(6)
+        self.drag(*at(0, 0), *at(240, 180))
+        cuts = [s for s in self.win.doc["shapes"] if s["name"].startswith("Picture Cut")]
+        self.assertEqual(len(cuts), 2)
+        # traced shapes cut; the bitmap doesn't
+        from plexisign import cutters
+        tp = cutters.build_toolpath(self.win.doc["shapes"], self.win.doc["page"],
+                                    self.win.doc["settings"])
+        self.assertGreater(tp["stats"]["contours"], 2)
 
     def test_trace_bad_image_is_rejected(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2848,6 +2915,7 @@ class UITestCase(unittest.TestCase):
                 self.assertFalse(self.win.trace_image_path(bogus))
             warn.assert_called_once()
             self.assertEqual(self.win.doc["shapes"], [])
+            self.assertEqual(self.win.tool, "select")
 
     def test_color_separation_checkbox_preview_and_output(self):
         a = self.make_rect(50, 50, 120, 100)

@@ -643,6 +643,51 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
             for x, y in ((18, 6), (20, 11), (17.5, 16), (21, 19)):
                 p.drawEllipse(QPointF(x, y), 1.0, 1.0)
             p.setBrush(Qt.NoBrush)
+    elif name in ("autotrace", "colortrace", "centertrace", "picturecut"):
+        # a little "photo" (mountains under a sun) with what the trace makes of it
+        mono = color == checked_color
+        frame = QColor(color)
+        p.setPen(_pen(color, 1.3))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(2.5, 3.5, 13, 11))
+        sky = QPainterPath()
+        sky.moveTo(3.5, 13.5)
+        sky.lineTo(7.5, 8)
+        sky.lineTo(10, 10.5)
+        sky.lineTo(12, 8.5)
+        sky.lineTo(14.5, 13.5)
+        sky.closeSubpath()
+        p.fillPath(sky, frame if mono else QColor("#16a34a"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(frame if mono else QColor("#f59e0b"))
+        p.drawEllipse(QPointF(12.2, 6.3), 1.4, 1.4)
+        if name == "autotrace":
+            # a traced outline with nodes
+            p.setPen(_pen(color if mono else "#2563eb", 1.6))
+            p.setBrush(Qt.NoBrush)
+            poly([(11, 21), (15.5, 13.5), (18, 17), (20, 14.5), (22.5, 21)])
+            p.setBrush(QColor("#ffffff"))
+            for x, y in ((15.5, 13.5), (20, 14.5)):
+                p.drawRect(QRectF(x - 1.2, y - 1.2, 2.4, 2.4))
+        elif name == "colortrace":
+            for i, c in enumerate(("#dc2626", "#2563eb", "#facc15")):
+                p.setPen(_pen(color, 0.9))
+                p.setBrush(frame if mono else QColor(c))
+                p.drawRect(QRectF(11.5 + i * 3.8, 16.5, 3.2, 5.5))
+        elif name == "centertrace":
+            p.setPen(_pen(color if mono else "#2563eb", 1.8))
+            p.setBrush(Qt.NoBrush)
+            path = QPainterPath()
+            path.moveTo(11, 21.5)
+            path.cubicTo(13, 14, 17, 22, 19, 15.5)
+            path.lineTo(22.5, 14.5)
+            p.drawPath(path)
+        else:  # picturecut: stripes of varying width
+            p.setPen(Qt.NoPen)
+            p.setBrush(frame if mono else QColor("#111827"))
+            for i, wdt in enumerate((1.0, 2.2, 1.6)):
+                y = 15.5 + i * 2.8
+                p.drawRoundedRect(QRectF(10.5, y - wdt / 2, 12, wdt), 0.6, 0.6)
     elif name == "measure":
         # a ruler laid diagonally
         p.save()
