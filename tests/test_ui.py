@@ -2789,13 +2789,18 @@ class UITestCase(unittest.TestCase):
         sh = self.win.place_image(path, width_mm=120.0)
         return sh
 
-    def test_trace_image_places_bitmap_and_picks_trace_tool(self):
+    def test_import_image_places_bitmap_and_trace_tools(self):
         from plexisign.ui.main_window import TRACE_TOOLS
         with mock.patch.object(QFileDialog, "getOpenFileName",
                                return_value=(os.path.join(self._prefs_tmp.name, "logo.png"), "")):
             self._make_trace_png(os.path.join(self._prefs_tmp.name, "logo.png"))
-            self.win.trace_image_dialog()
+            self.win.import_file()
         self.assertEqual(self.win.doc["shapes"][-1]["type"], "image")
+        self.assertIn("Trace button", self.win.hint_label.text())
+        from PySide6.QtWidgets import QAbstractButton
+        buttons = [b.text() for b in self.win.findChildren(QAbstractButton)]
+        self.assertNotIn("Trace Image", buttons)
+        self.win.set_tool("autotrace")
         self.assertEqual(self.win.tool, "autotrace")
         self.assertTrue(self.win.trace_box.isVisible())
         self.assertIn("Ctrl+click", self.win.hint_label.text())
@@ -2985,7 +2990,7 @@ class UITestCase(unittest.TestCase):
             with open(bogus, "wb") as fh:
                 fh.write(b"not a png")
             with mock.patch("plexisign.ui.main_window.QMessageBox.warning") as warn:
-                self.assertFalse(self.win.trace_image_path(bogus))
+                self.assertFalse(self.win.import_path(bogus))
             warn.assert_called_once()
             self.assertEqual(self.win.doc["shapes"], [])
             self.assertEqual(self.win.tool, "select")

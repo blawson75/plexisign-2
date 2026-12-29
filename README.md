@@ -203,8 +203,8 @@ cut order, and send plotter output straight to a cutter over USB or serial.
   while keeping geometry and cutter settings stored in millimetres; speed and
   force are never converted.
 - **Trace tools (bitmap → vectors)** — modelled on Flexi's trace flyout.
-  **Trace Image** (or Import / Open) places the picture on the page as a
-  bitmap; the **Trace** button in the left rail is a dropdown of four tools,
+  **Import** (or Open) a picture (PNG, JPG, WebP, BMP, GIF, TIFF) to place
+  it on the page as a bitmap; the **Trace** button in the left rail is a dropdown of four tools,
   with their settings in Tool options:
   - **Autotrace** — an outline around each object: threshold, noise
     reduction, corner recovery, tolerance (close fit ↔ smooth curves),
@@ -365,9 +365,9 @@ cut order, and send plotter output straight to a cutter over USB or serial.
 | --- | --- |
 | ![Node editing](docs/screenshots/nodes.png) | ![Toolpath preview](docs/screenshots/preview.png) |
 
-| Trace Image dialog | Colour-separated cut passes |
+| Color Trace with live preview | Colour-separated cut passes |
 | --- | --- |
-| ![Trace Image](docs/screenshots/trace.png) | ![Colour passes](docs/screenshots/color_passes.png) |
+| ![Color Trace](docs/screenshots/trace.png) | ![Colour passes](docs/screenshots/color_passes.png) |
 
 ## Roadmap
 
@@ -447,10 +447,10 @@ it:
    a badge, choose **Path Text** (`Shift+T`), click the top of a circle, type,
    then click its bottom with Side *Inside* and tick **Flip**; drag the ◆
    handle to slide either line along the circle.
-5. Have a logo only as a bitmap? Press **Trace Image** and choose the file: it
-   is placed on the page with Autotrace ready. Click an object in it, drag a
-   box, or Ctrl+click to trace everything (Color Trace, Centerline Trace and
-   Picture Cut are in the same Trace dropdown).
+5. Have a logo only as a bitmap? **Import** it to place it on the page, then
+   pick a tool from the **Trace** dropdown in the left rail (Autotrace, Color
+   Trace, Centerline Trace or Picture Cut). Click an object in the picture,
+   drag a box, or Ctrl+click to trace everything.
 6. In *Cut / Output* pick the cutter language (tick **Make Default** to use it
    for future launches), speed, force, overcut and origin. Switch on
    **Toolpath preview** to check order and travel, and tick **Separate passes
@@ -586,7 +586,7 @@ toolpath sorting, plus a tracing example:
 - `demo.plt` — HP-GL cutter file (30 contours, ~4.1 m of cutting)
 - `demo.gcode` — the same toolpath as RS-274 G-code
 - `demo.svg`, `demo.dxf` — SVG and DXF exports
-- `sample-logo.png` — a bitmap emblem to experiment with **Trace Image**
+- `sample-logo.png` — a bitmap emblem to Import and experiment with the Trace tools
 - `traced-logo.plexisign` — that bitmap already auto-traced (6 contours,
   126 nodes) into editable vectors
 
@@ -624,7 +624,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
   defaults, Metric/Imperial fields, poll/Show Me and applying settings to
   output/undo), startup preference persistence
   across windows/new documents, manual update check/install and save-before-
-  restart prompts, SVG import, Trace Image dialog and placement, project
+  restart prompts, SVG import, bitmap placement and the trace tools, project
   round-trip, zoom/pan and keyboard shortcuts.
 
 ## Project layout
@@ -667,11 +667,9 @@ docs/screenshots/        rendered application screenshots
 - Vendor-native cutter dialects beyond standard HP-GL (`PU/PD/VS/FS`) and
   RS-274 G-code — such as RML-1 `^` commands or GP-GL `!` framing — are not
   implemented; the Roland, Graphtec and Summa profiles are HP-GL variants.
-- Trace Image extracts filled outlines on a pixel grid: it works well for
-  logos, silhouettes, stencils and line art with clear contrast, but it is not
-  a centre-line tracer (single-pixel strokes become thin filled outlines) and
-  photographs trace as noisy blobs. Results are simplified polygons, not
-  fitted Bezier curves.
+- The trace tools work best on logos, silhouettes, stencils and line art with
+  clear contrast; photographs trace as noisy shapes with Autotrace and Color
+  Trace (use Picture Cut for photos).
 - Colour separation orders passes inside one cutter file (pen changes for
   HP-GL, `M0` pauses for G-code); it does not split the job into one file per
   colour automatically.

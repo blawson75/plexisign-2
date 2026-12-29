@@ -13,7 +13,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from plexisign.ui import theme  # noqa: E402
-from plexisign.ui.dialogs import TraceDialog  # noqa: E402
 from plexisign.ui.main_window import MainWindow  # noqa: E402
 from scripts.build_demo import build_demo_doc  # noqa: E402
 
@@ -83,14 +82,20 @@ def main():
     win.preview_btn.setChecked(False)
     app.processEvents()
 
-    # 6. The Trace Image dialog working on the sample logo bitmap
+    # 6. Color Trace on the imported sample logo, with the live colour preview
     logo = os.path.join(ROOT, "examples", "sample-logo.png")
     if os.path.isfile(logo):
-        dlg = TraceDialog(win, logo, initial_width=150.0)
-        dlg.show()
+        win.dirty = False
+        win.new_document()
+        sh = win.place_image(logo, width_mm=150.0)
+        win.set_tool("colortrace")
+        win.run_trace(sh, None, "colortrace")
         app.processEvents()
-        dlg.grab().save(os.path.join(out_dir, "plexisign_trace.png"))
-        dlg.close()
+        bar.setValue(win.trace_box.mapTo(win.sidebar_scroll.widget(), win.trace_box.rect()
+                                         .topLeft()).y() - 40)
+        app.processEvents()
+        win.grab().save(os.path.join(out_dir, "plexisign_trace.png"))
+        win.clear_trace_preview()
         app.processEvents()
 
     win.dirty = False

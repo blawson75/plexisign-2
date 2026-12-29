@@ -2252,7 +2252,7 @@ class CanvasWidget(QWidget):
             sh = mw.image_at(x0, y0)
             region = ("all",) if d.get("ctrl") else ("point", x0, y0)
         if sh is None:
-            mw.show_status("Click on a bitmap (place one with Trace Image or Import), or drag "
+            mw.show_status("Click on a bitmap (Import a picture to place one), or drag "
                            "a box over it.")
             return
         mw.run_trace(sh, region)

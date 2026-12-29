@@ -416,10 +416,6 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._toolbar_button(
             "Import", "Add artwork from a file to this design: PlexiSign, SVG, DXF, PDF, AI, "
             "EPS, or an image (PNG, WebP, JPG…) to trace", self.import_file))
-        lay.addWidget(self._toolbar_button(
-            "Trace Image", "Place a bitmap (PNG, JPG…) on the page and trace it into cut "
-            "lines with Autotrace, Color Trace, Centerline Trace or Picture Cut",
-            self.trace_image_dialog))
         save_btn = self._toolbar_button(
             "Save", "Save project or choose the file format (Ctrl+S)", self.save_project)
         save_menu = QMenu(save_btn)
@@ -5470,7 +5466,7 @@ class MainWindow(QMainWindow):
     def apply_picture_cut(self):
         sh = self._pcut_target()
         if sh is None:
-            self.show_status("Place a bitmap first (Trace Image).")
+            self.show_status("Import a picture first (PNG, JPG…).")
             return []
         return self.run_trace(sh, None, "picturecut")
 
@@ -5724,29 +5720,9 @@ class MainWindow(QMainWindow):
         self.show_status(
             f"Placed {os.path.basename(path)} ({pw} × {ph} px, "
             f"{self.units.label(width_mm, 1)} × {self.units.label(height_mm, 1)}). "
-            "Bitmaps are never cut — trace them to make cut lines.")
+            "Bitmaps are never cut — use the Trace button on the left (Autotrace, Color "
+            "Trace, Centerline Trace, Picture Cut) to make cut lines.")
         return sh
-
-    def trace_image_dialog(self):
-        start_dir = os.path.dirname(self.current_path) if self.current_path else os.path.expanduser("~")
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Trace Image", start_dir,
-            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff);;All files (*)")
-        if not path:
-            return
-        self.trace_image_path(path)
-
-    def trace_image_path(self, path, width_mm=None):
-        """Place a picture and pick up the trace tools, ready to trace it."""
-        sh = self.place_image(path, width_mm)
-        if sh is None:
-            return False
-        self.set_tool(self._trace_tool)
-        self.show_status(
-            f"Placed {os.path.basename(path)} — click an object in it to trace that object, "
-            "drag a box to trace part of it, or Ctrl+click to trace everything. Change the "
-            "trace type with the Trace button on the left.")
-        return True
 
     def export_svg(self):
         path = self._choose_export_path(
