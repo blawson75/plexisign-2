@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPainterPath, QPalette,
+from PySide6.QtGui import (QImage, QColor, QFont, QIcon, QPainter, QPainterPath, QPalette,
                            QPen, QPixmap, QPolygonF)
 
 # palette -------------------------------------------------------------------
@@ -150,8 +150,104 @@ def _pen(color, width=1.8):
     return QPen(QColor(color), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
 
 
+# --- icon colours ----------------------------------------------------------
+# Icons are drawn as dark line art; in normal (unselected) state they are then
+# coloured in, sign-software style: ICON_TINT recolours an icon's lines, and
+# ICON_FILLS paints the closed areas inside its outline (areas are taken in
+# reading order, cycling through the list, so multi-part icons get several
+# colours). Selected tools (white on blue) stay plain white.
+_BLUE, _LBLUE = "#2563eb", "#93c5fd"
+_YELLOW, _LYELLOW = "#facc15", "#fde68a"
+_ORANGE, _LORANGE = "#ea580c", "#fdba74"
+_RED, _LRED = "#dc2626", "#fca5a5"
+_GREEN, _LGREEN = "#16a34a", "#86efac"
+_PURPLE, _LPURPLE = "#9333ea", "#d8b4fe"
+_GOLD, _GREY = "#ca8a04", "#cbd5e1"
+
+ICON_TINT = {
+    "text": _BLUE, "vtext": _BLUE, "blocktext": _BLUE, "arctext": _BLUE, "pathtext": _BLUE,
+    "vpathtext": _BLUE, "text-path": _BLUE, "undo": _BLUE, "redo": _BLUE, "line": _BLUE,
+    "align-left": _BLUE, "align-hcenter": _BLUE, "align-right": _BLUE, "align-top": _BLUE,
+    "align-vcenter": _BLUE, "align-bottom": _BLUE, "distribute-h": _BLUE, "distribute-v": _BLUE,
+    "rot-cw": _ORANGE, "rot-ccw": _ORANGE, "reverse": _ORANGE, "exclude": _BLUE,
+    "addpoint": _GREEN, "delpoint": _RED, "point-delete": _RED, "startpoint": _BLUE,
+    "point-cusp": _BLUE, "point-smooth": _BLUE, "point-symmetric": _BLUE, "seg-line": _BLUE,
+    "seg-curve": _BLUE, "seg-arc": _BLUE, "makearc": _BLUE, "seg-length-angle": _BLUE,
+    "point-break": _ORANGE, "point-join": _GREEN, "point-align-h": _BLUE,
+    "point-align-v": _BLUE, "point-align-line": _BLUE, "point-round": _BLUE,
+    "point-sharpen": _BLUE, "point-right-angle": _BLUE, "point-straighten": _BLUE,
+    "point-smooth-curve": _BLUE, "point-arc-smooth": _BLUE, "point-arc-3": _BLUE,
+    "simplify": _BLUE, "to-curves": _BLUE, "close-open": _BLUE, "center": _BLUE,
+    "eye": _BLUE, "eye-off": _BLUE, "layer-top": _BLUE, "layer-up": _BLUE,
+    "layer-down": _BLUE, "layer-bottom": _BLUE, "handle-default": _BLUE,
+    "handle-independent": _BLUE, "rhinestone": _GOLD, "nest": _BLUE, "front": _BLUE,
+    "back": _BLUE, "flip-h": _BLUE, "flip-v": _BLUE, "preview": _GREEN,
+}
+ICON_FILLS = {
+    "node": [_LBLUE], "pen": [_LBLUE], "rect": [_LBLUE], "ellipse": [_LYELLOW],
+    "polygon": [_LGREEN], "star": [_YELLOW], "arrow": [_LORANGE],
+    "weld": [_LBLUE], "subtract": [_LRED], "intersect": [_LBLUE, _LYELLOW],
+    "exclude": [_LYELLOW], "group": [_LBLUE, _LYELLOW], "ungroup": [_LBLUE, _LYELLOW],
+    "scissors": [_LRED], "measure": [_YELLOW], "knife": [_GREY], "eraser": [_LRED],
+    "distort": [_LBLUE], "stripes": [_LBLUE], "nest": [_LYELLOW],
+    "step-repeat": [_LBLUE, _LYELLOW, _LGREEN, _LRED, _LPURPLE, _LORANGE],
+    "outline": [_LBLUE, _LORANGE], "break-apart": [_LBLUE, _LYELLOW],
+    "rename": [_YELLOW], "lock": [_YELLOW], "unlock": [_YELLOW], "trash": [_LRED],
+    "front": [_LYELLOW], "back": [_LYELLOW], "remove-tiny": [_LBLUE],
+    "flip-h": [_LBLUE, _LORANGE], "flip-v": [_LBLUE, _LORANGE], "shadow": [_LBLUE],
+    "file": [_LBLUE],
+}
+
+
+def _fill_regions(pm, colors, min_pixels=6):
+    """Paint the transparent areas fully enclosed by the icon's lines."""
+    img = pm.toImage().convertToFormat(QImage.Format_ARGB32)
+    w, h = img.width(), img.height()
+    alpha = [[img.pixelColor(x, y).alpha() < 70 for x in range(w)] for y in range(h)]
+    seen = [[False] * w for _ in range(h)]
+
+    def flood(x0, y0):
+        stack, out = [(x0, y0)], []
+        seen[y0][x0] = True
+        touches_edge = False
+        while stack:
+            x, y = stack.pop()
+            out.append((x, y))
+            if x in (0, w - 1) or y in (0, h - 1):
+                touches_edge = True
+            for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if 0 <= nx < w and 0 <= ny < h and alpha[ny][nx] and not seen[ny][nx]:
+                    seen[ny][nx] = True
+                    stack.append((nx, ny))
+        return out, touches_edge
+
+    regions = []
+    for y in range(h):
+        for x in range(w):
+            if alpha[y][x] and not seen[y][x]:
+                pts, edge = flood(x, y)
+                if not edge and len(pts) >= min_pixels:
+                    regions.append(pts)
+    if not regions:
+        return pm
+    for k, pts in enumerate(regions):
+        fill = QColor(colors[k % len(colors)])
+        for x, y in pts:
+            old = img.pixelColor(x, y)
+            a = old.alphaF()
+            img.setPixelColor(x, y, QColor.fromRgbF(
+                old.redF() * a + fill.redF() * (1 - a), old.greenF() * a + fill.greenF() * (1 - a),
+                old.blueF() * a + fill.blueF() * (1 - a), 1.0))
+    out = QPixmap.fromImage(img)
+    out.setDevicePixelRatio(pm.devicePixelRatio())
+    return out
+
+
 def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
-    """Paint a simple 24x24 grid icon into a QIcon."""
+    """Paint a simple 24x24 grid icon into a QIcon (coloured unless selected)."""
+    mono = color.lower() in ("#ffffff", checked_color.lower())
+    if not mono and name in ICON_TINT:
+        color = ICON_TINT[name]
     dpr = 2.0
     pm = QPixmap(int(size * dpr), int(size * dpr))
     pm.setDevicePixelRatio(dpr)
@@ -893,6 +989,8 @@ def make_icon(name, color="#334155", size=20, checked_color="#ffffff"):
     elif name == "chevron-down":
         poly([(5, 9), (12, 16), (19, 9)], close=False)
     p.end()
+    if not mono and name in ICON_FILLS:
+        pm = _fill_regions(pm, ICON_FILLS[name])
     icon = QIcon(pm)
     return icon
 
